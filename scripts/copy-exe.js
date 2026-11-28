@@ -15,20 +15,29 @@ if (!fs.existsSync(srcExe)) {
   process.exit(1);
 }
 
-try {
-  fs.copyFileSync(srcExe, destExe);
-} catch (err) {
-  if (err.code === 'EBUSY') {
-    console.log('[build:exe] Jarvis.exe is currently running. Closing running process to replace binary...');
+function copyWithStopAndRetry(src, dest) {
+  try {
+    fs.copyFileSync(src, dest);
+    return;
+  } catch (err) {
+    if (err.code !== 'EBUSY' && err.code !== 'EPERM') throw err;
+  }
+  console.log('[build:exe] Jarvis.exe is currently running. Closing running process to replace binary...');
+  try {
+    execSync('taskkill /f /im Jarvis.exe /im jarvis.exe', { stdio: 'ignore' });
+  } catch {}
+  for (let attempt = 1; attempt <= 6; attempt++) {
+    execSync('powershell -Command "Start-Sleep -Milliseconds 600"');
     try {
-      execSync('taskkill /f /im Jarvis.exe /im jarvis.exe', { stdio: 'ignore' });
-    } catch {}
-    execSync('powershell -Command "Start-Sleep -Milliseconds 500"');
-    fs.copyFileSync(srcExe, destExe);
-  } else {
-    throw err;
+      fs.copyFileSync(src, dest);
+      return;
+    } catch (err) {
+      if (attempt === 6) throw err;
+    }
   }
 }
+
+copyWithStopAndRetry(srcExe, destExe);
 
 if (fs.existsSync(srcDll)) {
   try {

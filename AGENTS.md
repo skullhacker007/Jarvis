@@ -13,7 +13,7 @@ This document outlines the cognitive architecture of JARVIS, the rules governing
 | **Speaker Verification** | **ECAPA-TDNN** (`voice/ecapa_verifier.py`) | Open Access (Unenrolled) | 192-d SpeechBrain speaker embeddings with anti-spoofing liveness checks. |
 | **Speech-to-Text (STT)** | **Deepgram Flux** | **Faster-Whisper / Web Speech** (Local) | Real-time streaming transcription with conversational boundary awareness. |
 | **Text-to-Speech (TTS)** | **Cartesia Sonic** | **Kokoro-82M ONNX + Piper TTS** | Primary: ~90ms conversational audio. Fallback: studio-quality local neural synthesis. |
-| **Core LLM** | **Groq LPU** (`qwen/qwen3.8-27b`) / **NVIDIA NIM** (`llama-3.3-70b-instruct`) | **Gemini Flash** → **Ollama** (`llama3.2:3b`) | Multi-tier reasoning, Socratic debate, and local offline execution. |
+| **Core LLM** | **Groq LPU** (`qwen/qwen3.8-27b`) / **NVIDIA NIM** (`llama-3.3-70b-instruct`) | **Gemini Flash** → **Ollama** (`qwen3.6:35b-a3b` / `gemma4:26b` / `llama3.2:3b`) | Multi-tier reasoning, Socratic debate, and local offline execution. |
 | **Database & Vectors** | **PostgreSQL + pgvector** *(OCI Hyderabad)* | Local Buffer + Dead-Letter Sync Queue | Enterprise hybrid search (Full-Text + Vector), relational memory, and citations. |
 | **Long-Term Memory** | **Mem0** *(PostgreSQL Backend)* | Local JSONL Write-Ahead Log | Extracts facts, preferences, and user profile data across sessions with sync. |
 | **RAG & Citations** | **LlamaIndex** *(Hybrid Engine)* | Local Document Cache | Vector similarity + SQL full-text search with strict page/document citations. |
@@ -36,7 +36,7 @@ flowchart TD
     
     BrainRouter -- Tier 1 (Primary) --> GroqNvidia[Groq LPU / NVIDIA NIM\nqwen3.8-27b / llama-3.3-70b-instruct]
     BrainRouter -- Tier 2 (Backup) --> GeminiBackup[Google Gemini Flash\ngemini-3.5-flash-lite]
-    BrainRouter -- Tier 3 (Offline) --> OllamaFallback[Ollama Local Engine\nllama3.2:3b]
+    BrainRouter -- Tier 3 (Offline) --> OllamaFallback[Ollama Local Engine\nqwen3.6:35b-a3b / gemma4:26b / llama3.2:3b]
 
     GroqNvidia --> Dispatcher[Multi-Agent Action Dispatcher]
     GeminiBackup --> Dispatcher
@@ -56,7 +56,7 @@ flowchart TD
 * **Role:** High-speed cloud failover when primary providers hit rate limits or circuit-breaker cooldowns.
 
 ### 3. Tier 3 (Offline Fallback): Ollama
-* **Endpoint:** `http://127.0.0.1:11434` (`llama3.2:3b`).
+* **Endpoint:** `http://127.0.0.1:11434` (`qwen3.6:35b-a3b`, `gemma4:26b`, `llama3.2:3b`).
 * **Role:** Instant local failover for 100% offline operation.
 
 ---
@@ -116,3 +116,20 @@ flowchart LR
 ### Agent 10: Dynamic Skills & Browser Automation Agent
 * **Locations:** [`core/skills_registry.py`](file:///C:/Users/Chowdary/Desktop/Project/Jarvis/core/skills_registry.py), [`skills/`](file:///C:/Users/Chowdary/Desktop/Project/Jarvis/skills/), [`tools/playwright_browser.py`](file:///C:/Users/Chowdary/Desktop/Project/Jarvis/tools/playwright_browser.py), [`tools/dev_tools.py`](file:///C:/Users/Chowdary/Desktop/Project/Jarvis/tools/dev_tools.py)
 * **Responsibility:** Hot-loads custom JSON macros from `skills/`, exposes persistent Chromium Playwright automation on port `5006`, and runs developer environment diagnostics.
+
+---
+
+## 🎯 4. Local Ollama Model Allotment Matrix
+
+| Model | Size / Context | Priority | Where & When Allotted | Purpose |
+| :--- | :--- | :--- | :--- | :--- |
+| **`gemma4:26b`** | `25.2B` / `256K` | **System Mode** | System Mode (both working directives and voice) | Primary reasoning, desktop commands, and voice interaction in System Mode. |
+| **`qwen3.6:35b-a3b`** | `35.5B MoE` / `256K` | **Agent Working** | Agent Mode working agents (`src-tauri/src/swarm.rs` `DEFAULT_AGENTS`) | Code synthesis, desktop UIA/architecture, RAG citations, QA, research, security, legal, and task execution in Agent Mode. |
+| **`llama3.2:3b`** | `3.2B` / `128K` | **Agent Voice** | Agent Mode voice agent (`AIA-03` & voice ring directives) | Ultra-low-latency voice responses in Agent Mode. |
+
+---
+
+## 📜 5. Build, Deployment & Verification Rules
+
+1. **Always Update `Jarvis.exe`:** Always update `C:\Users\Chowdary\Desktop\Project\Jarvis\Jarvis.exe` after builds; when `Jarvis.exe` is running, stop the running process and replace it with the newly built binary (`npm run build:exe`).
+2. **Full Update, Rebuild & Verification Gate:** Proceed with all updates, rebuild the `.exe`, and thoroughly test every task and feature. Verify that everything is working correctly before closing the tasks, then update the user with the final status.

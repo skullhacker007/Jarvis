@@ -1,279 +1,30 @@
 // =============================================================
-// JARVIS AGENT MODE — RADIAL SWARM TOPOLOGY & INVENTORY HUD
+// JARVIS AGENT MODE — DYNAMIC SWARM TOPOLOGY & PAPERCLIP HUD
 // =============================================================
-// Renders the 8-department, 32-agent orbital topology around the
-// central JARVIS voice core, plus the 7-category inventory dock
-// and interactive inspector drawer.
-//
-// Exact Category Totals:
-//   Departments  :   8
-//   AI Agents    :  32 (4 per department)
-//   Skills       : 100
-//   Integrations :  20
-//   MCP Servers  :  10
-//   MCP Tools    :  50 (5 per MCP server)
-//   Resources    : 174
+// 100% live data from Native Rust Swarm Engine via Tauri IPC.
+// Zero external HTTP server dependency. Preserves the exact orbital UI
+// and 7-category dock while enabling live heartbeats, task dispatch,
+// approval gates, budgets, and real system discovery.
 // =============================================================
 
-export const SWARM_TOTALS = Object.freeze({
-  departments: 8,
-  agents: 32,
-  skills: 100,
-  integrations: 20,
-  mcpServers: 10,
-  mcpTools: 50,
-  resources: 174,
-});
-
-const DEPARTMENTS = [
-  {
-    id: "research",
-    name: "Research",
-    lead: "Atlas-R1",
-    color: "#f97316",
-    glow: "rgba(249, 115, 22, 0.45)",
-    angleDeg: -90,
-    domain: "Deep Web Discovery, OSINT & Fact Synthesis",
-    agentRoles: ["Web Scout", "Citation Auditor", "Paper Analyst", "Signal Tracker"],
-    skillQuota: 13,
-    resourceQuota: 22,
-  },
-  {
-    id: "strategy",
-    name: "Strategy",
-    lead: "Vanguard-S2",
-    color: "#f43f5e",
-    glow: "rgba(244, 63, 94, 0.45)",
-    angleDeg: -45,
-    domain: "Goal Decomposition, Risk Modeling & Planning",
-    agentRoles: ["Task Planner", "Risk Modeler", "Socratic Critic", "Roadmap Lead"],
-    skillQuota: 13,
-    resourceQuota: 22,
-  },
-  {
-    id: "copy",
-    name: "Copy",
-    lead: "Lexis-C3",
-    color: "#38bdf8",
-    glow: "rgba(56, 189, 248, 0.45)",
-    angleDeg: 0,
-    domain: "Technical Writing, Briefs & Voice Scripting",
-    agentRoles: ["Brief Writer", "Doc Synthesizer", "Tone Calibrator", "Comms Editor"],
-    skillQuota: 12,
-    resourceQuota: 22,
-  },
-  {
-    id: "design",
-    name: "Design",
-    lead: "Aether-D4",
-    color: "#8b5cf6",
-    glow: "rgba(139, 92, 246, 0.45)",
-    angleDeg: 45,
-    domain: "UI/UX Architecture, Motion & Spatial Systems",
-    agentRoles: ["Layout Architect", "Motion Designer", "Token Stylist", "A11y Reviewer"],
-    skillQuota: 13,
-    resourceQuota: 22,
-  },
-  {
-    id: "build",
-    name: "Build",
-    lead: "Forge-B5",
-    color: "#10b981",
-    glow: "rgba(16, 185, 129, 0.45)",
-    angleDeg: 90,
-    domain: "Rust/Tauri, Python Core, WebUI & Automation",
-    agentRoles: ["Systems Coder", "Frontend Builder", "API Integrator", "Refactor Bot"],
-    skillQuota: 13,
-    resourceQuota: 22,
-  },
-  {
-    id: "video",
-    name: "Video",
-    lead: "Prism-V6",
-    color: "#eab308",
-    glow: "rgba(234, 179, 8, 0.45)",
-    angleDeg: 135,
-    domain: "Multimodal Vision, Screen Capture & Audio/TTS",
-    agentRoles: ["Vision Parser", "Frame Inspector", "Audio Mixer", "Stream Director"],
-    skillQuota: 12,
-    resourceQuota: 21,
-  },
-  {
-    id: "seo",
-    name: "SEO",
-    lead: "Nexus-N7",
-    color: "#3b82f6",
-    glow: "rgba(59, 130, 246, 0.45)",
-    angleDeg: 180,
-    domain: "Hybrid RAG Indexing, Vector Ranking & Citations",
-    agentRoles: ["Vector Indexer", "Query Ranker", "Schema Mapper", "Graph Linker"],
-    skillQuota: 12,
-    resourceQuota: 21,
-  },
-  {
-    id: "qa",
-    name: "QA & Ops",
-    lead: "Sentinel-Q8",
-    color: "#c084fc",
-    glow: "rgba(192, 132, 252, 0.45)",
-    angleDeg: 225,
-    domain: "Verification, Telemetry, Security & Rollback",
-    agentRoles: ["Test Runner", "Latency Probe", "Policy Guard", "Rollback Steward"],
-    skillQuota: 12,
-    resourceQuota: 22,
-  },
-];
-
-const INTEGRATIONS_SEED = [
-  ["Groq LPU", "LLM Inference", "Primary ultra-low-latency token engine"],
-  ["NVIDIA NIM", "LLM Inference", "Llama-3.3-70B cloud reasoning endpoint"],
-  ["Google Gemini Flash", "Multimodal LLM", "Cloud failover & vision analysis"],
-  ["Ollama Local", "Offline LLM", "Air-gapped local llama3.2:3b fallback"],
-  ["Deepgram Flux", "Streaming STT", "Real-time conversational speech-to-text"],
-  ["Cartesia Sonic", "Neural TTS", "Low-latency streaming voice synthesis"],
-  ["Kokoro-82M ONNX", "Local TTS", "Offline neural voice generation"],
-  ["Piper TTS", "Local TTS", "Lightweight CPU speech synthesis"],
-  ["PostgreSQL + pgvector", "Vector DB", "OCI Hyderabad hybrid relational/vector store"],
-  ["Mem0 Memory", "Long-Term Memory", "Cross-session preference & fact extraction"],
-  ["LlamaIndex RAG", "Knowledge Engine", "Hybrid vector + full-text citation engine"],
-  ["Tavily Search", "Web Research", "Real-time search with source ranking"],
-  ["DuckDuckGo", "Web Fallback", "Zero-key web search fallback"],
-  ["Playwright Chromium", "Browser Control", "Persistent headless/headed automation"],
-  ["Windows UIA", "Desktop Intel", "Coordinate-free Win32 control targeting"],
-  ["Windows Graphics Capture", "Screen Capture", "Hardware-accelerated display capture"],
-  ["Windows Native OCR", "Text Extraction", "On-device screen text recognition"],
-  ["ADB mDNS Bridge", "Phone Sync", "Wireless Android discovery & notifications"],
-  ["Open-Meteo", "Telemetry", "Dynamic live geolocation weather feed"],
-  ["Windows DPAPI Vault", "Security", "Hardware-bound credential encryption"],
-];
-
-const MCP_SERVERS_SEED = [
-  { id: "mcp-filesystem", name: "mcp-filesystem", transport: "stdio", scope: "Workspace & Artifacts", tools: ["read_file", "write_file", "edit_file", "list_dir", "search_glob"] },
-  { id: "mcp-postgres-oci", name: "mcp-postgres-oci", transport: "sse", scope: "OCI pgvector Store", tools: ["pg_query", "pg_vector_search", "pg_upsert", "pg_schema_inspect", "pg_health"] },
-  { id: "mcp-playwright", name: "mcp-playwright", transport: "http:5006", scope: "Chromium Automation", tools: ["browser_navigate", "browser_click", "browser_fill", "browser_snapshot", "browser_eval"] },
-  { id: "mcp-tavily", name: "mcp-tavily", transport: "stdio", scope: "Live Web Research", tools: ["web_search", "web_extract", "news_pulse", "domain_crawl", "cite_verify"] },
-  { id: "mcp-desktop-uia", name: "mcp-desktop-uia", transport: "ipc", scope: "Win32 UI Automation", tools: ["uia_tree", "uia_invoke", "uia_focus", "wgc_capture", "native_ocr"] },
-  { id: "mcp-adb-bridge", name: "mcp-adb-bridge", transport: "ipc", scope: "Android Device Radar", tools: ["adb_discover", "adb_pair_qr", "adb_notify_sync", "adb_dial", "adb_shell"] },
-  { id: "mcp-memory-mem0", name: "mcp-memory-mem0", transport: "stdio", scope: "Episodic & Fact Memory", tools: ["mem_add", "mem_search", "mem_profile", "mem_sync_queue", "mem_forget"] },
-  { id: "mcp-telemetry", name: "mcp-telemetry", transport: "ipc", scope: "Sentinel Hardware", tools: ["cpu_ram_sample", "gpu_probe", "net_rx_tx", "port_health", "ttfa_metric"] },
-  { id: "mcp-github", name: "mcp-github", transport: "stdio", scope: "Git & Code Review", tools: ["git_status", "git_diff", "pr_list", "issue_search", "commit_inspect"] },
-  { id: "mcp-planner", name: "mcp-planner", transport: "ipc", scope: "Task Graph & Rollback", tools: ["plan_decompose", "step_execute", "step_verify", "plan_rollback", "skill_dispatch"] },
-];
-
-const SKILL_PREFIXES = [
-  "Auto", "Deep", "Fast", "Smart", "Zero-Latency", "Adaptive", "Hybrid", "Precision",
-  "Neural", "Context", "Dynamic", "Guardrail", "Semantic",
-];
-
-const RESOURCE_TYPES = [
-  "Vector Index", "Prompt Spec", "API Schema", "Playbook", "Audio Profile",
-  "UI Blueprint", "Telemetry Stream", "Test Fixture", "Knowledge Graph", "Policy Rule",
-];
-
-function buildSwarmCatalog() {
-  const departments = DEPARTMENTS.map((d) => ({ ...d }));
-
-  const agents = [];
-  const statuses = ["active", "active", "ready", "standby"];
-  departments.forEach((dept, dIdx) => {
-    dept.agentRoles.forEach((role, rIdx) => {
-      const num = dIdx * 4 + rIdx + 1;
-      agents.push({
-        id: `agent-${String(num).padStart(2, "0")}`,
-        code: `${dept.id.slice(0, 3).toUpperCase()}-${String(rIdx + 1).padStart(2, "0")}`,
-        name: role,
-        deptId: dept.id,
-        deptName: dept.name,
-        color: dept.color,
-        status: statuses[rIdx % statuses.length],
-        model: rIdx === 0 ? "qwen3.8-27b (Groq)" : rIdx === 1 ? "llama-3.3-70b (NIM)" : "gemini-3.5-flash-lite",
-        slotIndex: rIdx,
-      });
-    });
-  });
-
-  const skills = [];
-  let skillSeq = 1;
-  departments.forEach((dept) => {
-    for (let i = 0; i < dept.skillQuota; i++) {
-      const prefix = SKILL_PREFIXES[i % SKILL_PREFIXES.length];
-      skills.push({
-        id: `skill-${String(skillSeq).padStart(3, "0")}`,
-        name: `${prefix} ${dept.name} #${i + 1}`,
-        deptId: dept.id,
-        deptName: dept.name,
-        color: dept.color,
-        trigger: `/${dept.id}-${i + 1}`,
-      });
-      skillSeq++;
-    }
-  });
-
-  const integrations = INTEGRATIONS_SEED.map(([name, category, description], idx) => ({
-    id: `int-${String(idx + 1).padStart(2, "0")}`,
-    name,
-    category,
-    description,
-    status: "connected",
-  }));
-
-  const mcpServers = MCP_SERVERS_SEED.map((srv) => ({
-    ...srv,
-    toolCount: srv.tools.length,
-    status: "online",
-  }));
-
-  const mcpTools = [];
-  let toolSeq = 1;
-  mcpServers.forEach((srv) => {
-    srv.tools.forEach((toolName) => {
-      mcpTools.push({
-        id: `tool-${String(toolSeq).padStart(2, "0")}`,
-        name: toolName,
-        serverId: srv.id,
-        serverName: srv.name,
-        transport: srv.transport,
-      });
-      toolSeq++;
-    });
-  });
-
-  const resources = [];
-  let resSeq = 1;
-  departments.forEach((dept) => {
-    for (let i = 0; i < dept.resourceQuota; i++) {
-      const kind = RESOURCE_TYPES[(resSeq + i) % RESOURCE_TYPES.length];
-      resources.push({
-        id: `res-${String(resSeq).padStart(3, "0")}`,
-        name: `${dept.name} ${kind} ${String(i + 1).padStart(2, "0")}`,
-        kind,
-        deptId: dept.id,
-        deptName: dept.name,
-        color: dept.color,
-      });
-      resSeq++;
-    }
-  });
-
-  return {
-    departments,
-    agents,
-    skills,
-    integrations,
-    mcpServers,
-    mcpTools,
-    resources,
-  };
+function getTauriInvoke() {
+  if (typeof window !== "undefined") {
+    if (window.__TAURI__?.core?.invoke) return window.__TAURI__.core.invoke;
+    if (window.__TAURI_INTERNALS__?.invoke) return window.__TAURI_INTERNALS__.invoke;
+    if (window.__TAURI__?.invoke) return window.__TAURI__.invoke;
+    if (window.__TAURI__?.tauri?.invoke) return window.__TAURI__.tauri.invoke;
+  }
+  return null;
 }
 
 const CATEGORY_META = [
-  { key: "departments", label: "Departments", total: SWARM_TOTALS.departments },
-  { key: "agents", label: "AI Agents", total: SWARM_TOTALS.agents },
-  { key: "skills", label: "Skills", total: SWARM_TOTALS.skills },
-  { key: "integrations", label: "Integrations", total: SWARM_TOTALS.integrations },
-  { key: "mcpServers", label: "MCP Servers", total: SWARM_TOTALS.mcpServers },
-  { key: "mcpTools", label: "MCP Tools", total: SWARM_TOTALS.mcpTools },
-  { key: "resources", label: "Resources", total: SWARM_TOTALS.resources },
+  { key: "departments", label: "Departments" },
+  { key: "agents", label: "AI Agents" },
+  { key: "skills", label: "Skills" },
+  { key: "integrations", label: "Integrations" },
+  { key: "mcpServers", label: "MCP Servers" },
+  { key: "mcpTools", label: "MCP Tools" },
+  { key: "resources", label: "Resources" },
 ];
 
 function createBotGlyphSvg(color) {
@@ -289,15 +40,148 @@ function createBotGlyphSvg(color) {
   `;
 }
 
+function escapeHtml(str) {
+  return String(str ?? "")
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;");
+}
+
 export const AgentSwarmUI = (() => {
-  const catalog = buildSwarmCatalog();
   let rootEl = null;
   let initialized = false;
+  let pollTimer = null;
+
+  let state = {
+    connected: false,
+    generatedAt: null,
+    totals: {
+      departments: 0,
+      agents: 0,
+      skills: 0,
+      integrations: 0,
+      mcpServers: 0,
+      mcpTools: 0,
+      resources: 0,
+    },
+    departments: [],
+    agents: [],
+    skills: [],
+    integrations: [],
+    mcpServers: [],
+    mcpTools: [],
+    resources: [],
+    tasks: [],
+    approvals: [],
+    activity: [],
+  };
+
   let activeCategory = "departments";
   let selectedDeptId = null;
   let selectedAgentId = null;
   let drawerOpen = false;
   let searchQuery = "";
+  let drawerSubView = "catalog"; // "catalog" | "ops" (Tasks, Approvals, Activity)
+  let dispatchBusy = false;
+  let isLoading = true;
+  let inFlightFetch = null;
+
+  async function fetchLiveState(forceRefresh = false) {
+    if (inFlightFetch) {
+      return inFlightFetch;
+    }
+    isLoading = true;
+    if (!state.connected) render();
+
+    inFlightFetch = (async () => {
+      let data = null;
+      const nativeInvoke = getTauriInvoke();
+      if (nativeInvoke) {
+        try {
+          data = await nativeInvoke("swarm_get_state", { refresh: Boolean(forceRefresh) });
+        } catch (ipcErr) {
+          console.warn("[AgentSwarm] swarm_get_state IPC error:", ipcErr);
+          data = null;
+        }
+      }
+
+      isLoading = false;
+      if (data && data.ok) {
+        state = {
+          connected: true,
+          generatedAt: data.generatedAt || null,
+          totals: data.totals || state.totals,
+          departments: data.departments || [],
+          agents: data.agents || [],
+          skills: data.skills || [],
+          integrations: data.integrations || [],
+          mcpServers: data.mcpServers || [],
+          mcpTools: data.mcpTools || [],
+          resources: data.resources || [],
+          tasks: data.tasks || [],
+          approvals: data.approvals || [],
+          activity: data.activity || [],
+        };
+        render();
+      } else {
+        if (state.connected) {
+          state.connected = false;
+        }
+        render();
+      }
+    })();
+
+    try {
+      await inFlightFetch;
+    } finally {
+      inFlightFetch = null;
+    }
+  }
+
+  async function triggerHeartbeat() {
+    const nativeInvoke = getTauriInvoke();
+    if (nativeInvoke) {
+      await nativeInvoke("swarm_heartbeat").catch((err) => {
+        console.warn("[AgentSwarm] swarm_heartbeat IPC error:", err);
+      });
+    }
+    await fetchLiveState(true);
+  }
+
+  async function dispatchTask(title, requiresApproval = false) {
+    if (!title.trim() || dispatchBusy) return;
+    dispatchBusy = true;
+    render();
+    const nativeInvoke = getTauriInvoke();
+    if (nativeInvoke) {
+      await nativeInvoke("swarm_dispatch_task", {
+        title: title.trim(),
+        deptId: selectedDeptId || "ai_auto",
+        agentId: selectedAgentId || null,
+        requiresApproval,
+      }).catch((err) => {
+        console.warn("[AgentSwarm] swarm_dispatch_task IPC error:", err);
+      });
+    }
+    await fetchLiveState(false);
+    dispatchBusy = false;
+    render();
+  }
+
+  async function resolveApproval(approvalId, decision) {
+    const nativeInvoke = getTauriInvoke();
+    if (nativeInvoke) {
+      await nativeInvoke("swarm_resolve_approval", {
+        approvalId,
+        decision,
+        note: "",
+      }).catch((err) => {
+        console.warn("[AgentSwarm] swarm_resolve_approval IPC error:", err);
+      });
+    }
+    await fetchLiveState(false);
+  }
 
   function polarToPercent(cx, cy, radius, angleDeg) {
     const rad = (angleDeg * Math.PI) / 180;
@@ -308,91 +192,84 @@ export const AgentSwarmUI = (() => {
   }
 
   function buildOrbitalMarkup() {
-    // Coordinate space: 1000 x 1000 SVG, percentage positioning for HTML nodes
     const cx = 500;
     const cy = 500;
     const rDept = 188;
     const rAgent = 342;
     const rLabel = 435;
-    const fanOffsets = [-15, -5, 5, 15];
+    const sectorDeg = 360 / Math.max(1, state.departments.length);
 
     const svgLines = [];
     const deptNodesHtml = [];
     const agentNodesHtml = [];
     const labelNodesHtml = [];
 
-    catalog.departments.forEach((dept) => {
+    state.departments.forEach((dept) => {
       const deptPos = polarToPercent(cx, cy, rDept, dept.angleDeg);
       const isSelectedDept = selectedDeptId === dept.id;
-
-      // Center -> Department line
-      svgLines.push(`
-        <line
-          x1="${cx}" y1="${cy}"
-          x2="${deptPos.x.toFixed(1)}" y2="${deptPos.y.toFixed(1)}"
-          class="swarm-link swarm-link-dept ${isSelectedDept ? "is-highlighted" : ""}"
-          data-dept="${dept.id}"
-          stroke="${dept.color}"
-        />
-      `);
 
       deptNodesHtml.push(`
         <button
           type="button"
           class="swarm-dept-node ${isSelectedDept ? "is-selected" : ""}"
-          data-dept-id="${dept.id}"
-          style="left: ${(deptPos.x / 10).toFixed(2)}%; top: ${(deptPos.y / 10).toFixed(2)}%; --node-color: ${dept.color}; --node-glow: ${dept.glow};"
-          title="${dept.name} · Lead: ${dept.lead} (4 AI Agents)"
+          data-dept-id="${escapeHtml(dept.id)}"
+          style="left: ${(deptPos.x / 10).toFixed(2)}%; top: ${(deptPos.y / 10).toFixed(2)}%; --node-color: ${escapeHtml(dept.color)}; --node-glow: ${escapeHtml(dept.glow)};"
+          title="${escapeHtml(dept.name)} · Lead: ${escapeHtml(dept.lead)} (${dept.agentCount} Agents)"
         >
-          ${createBotGlyphSvg(dept.color)}
+          ${createBotGlyphSvg(escapeHtml(dept.color))}
         </button>
       `);
 
-      // 4 AI Agents fanning out from each Department
-      const deptAgents = catalog.agents.filter((a) => a.deptId === dept.id);
+      const deptAgents = state.agents.filter((a) => a.deptId === dept.id);
+      const maxSpread = Math.min(26, sectorDeg * 0.68);
       deptAgents.forEach((agent, idx) => {
-        const agentAngle = dept.angleDeg + fanOffsets[idx];
+        const offset = deptAgents.length <= 1
+          ? 0
+          : -maxSpread / 2 + (idx * maxSpread) / (deptAgents.length - 1);
+        const agentAngle = dept.angleDeg + offset;
         const agentPos = polarToPercent(cx, cy, rAgent, agentAngle);
         const isSelectedAgent = selectedAgentId === agent.id;
+
+        const isWorkingAgent = ["active", "working", "ready"].includes(String(agent.status || "").toLowerCase());
+        const nodeColor = isWorkingAgent ? dept.color : "#64748b";
+        const nodeGlow = isWorkingAgent ? dept.glow : "rgba(100, 116, 139, 0.25)";
 
         svgLines.push(`
           <line
             x1="${deptPos.x.toFixed(1)}" y1="${deptPos.y.toFixed(1)}"
             x2="${agentPos.x.toFixed(1)}" y2="${agentPos.y.toFixed(1)}"
-            class="swarm-link swarm-link-agent ${isSelectedDept || isSelectedAgent ? "is-highlighted" : ""}"
-            data-dept="${dept.id}"
-            data-agent="${agent.id}"
-            stroke="${dept.color}"
+            class="swarm-link swarm-link-agent ${isSelectedDept || isSelectedAgent ? "is-highlighted" : ""} ${isWorkingAgent ? "" : "is-inactive"}"
+            data-dept="${escapeHtml(dept.id)}"
+            data-agent="${escapeHtml(agent.id)}"
+            stroke="${escapeHtml(nodeColor)}"
           />
         `);
 
         agentNodesHtml.push(`
           <button
             type="button"
-            class="swarm-agent-node ${isSelectedAgent ? "is-selected" : ""}"
-            data-agent-id="${agent.id}"
-            data-dept-id="${dept.id}"
-            data-status="${agent.status}"
-            style="left: ${(agentPos.x / 10).toFixed(2)}%; top: ${(agentPos.y / 10).toFixed(2)}%; --node-color: ${dept.color}; --node-glow: ${dept.glow};"
-            title="${agent.name} (${dept.name}) · ${agent.status.toUpperCase()}"
+            class="swarm-agent-node ${isSelectedAgent ? "is-selected" : ""} ${isWorkingAgent ? "" : "is-inactive"}"
+            data-agent-id="${escapeHtml(agent.id)}"
+            data-dept-id="${escapeHtml(dept.id)}"
+            data-status="${escapeHtml(agent.status)}"
+            style="left: ${(agentPos.x / 10).toFixed(2)}%; top: ${(agentPos.y / 10).toFixed(2)}%; --node-color: ${escapeHtml(nodeColor)}; --node-glow: ${escapeHtml(nodeGlow)};"
+            title="${escapeHtml(agent.name)} (${escapeHtml(dept.name)}) · ${escapeHtml(agent.status).toUpperCase()} · ${agent.tokensUsed} tok"
           >
-            ${createBotGlyphSvg(dept.color)}
-            <span class="swarm-agent-status-dot"></span>
+            ${createBotGlyphSvg(escapeHtml(nodeColor))}
           </button>
         `);
       });
 
-      // Outer Department Label
       const labelPos = polarToPercent(cx, cy, rLabel, dept.angleDeg);
       labelNodesHtml.push(`
         <button
           type="button"
           class="swarm-dept-label ${isSelectedDept ? "is-selected" : ""}"
-          data-dept-id="${dept.id}"
-          style="left: ${(labelPos.x / 10).toFixed(2)}%; top: ${(labelPos.y / 10).toFixed(2)}%; --node-color: ${dept.color};"
+          data-dept-id="${escapeHtml(dept.id)}"
+          style="left: ${(labelPos.x / 10).toFixed(2)}%; top: ${(labelPos.y / 10).toFixed(2)}%; --node-color: ${escapeHtml(dept.color)};"
         >
           <span class="swarm-dept-dot"></span>
-          <span class="swarm-dept-text">${dept.name}</span>
+          <span class="swarm-dept-text">${escapeHtml(dept.name)}</span>
         </button>
       `);
     });
@@ -412,23 +289,31 @@ export const AgentSwarmUI = (() => {
   }
 
   function buildTopPillsMarkup() {
+    const pendingApprovals = state.approvals.filter((a) => a.status === "pending").length;
+    const opsBadge = pendingApprovals > 0 ? ` · ${pendingApprovals} Pending` : "";
+    const showLoader = !state.connected || isLoading || dispatchBusy;
+    const statusText = state.connected ? "Live Orchestrator" : "Loading";
     return `
-      <button type="button" class="agent-swarm-cmd-pill" id="swarm-cmd-pill" title="Open Swarm Topology Inspector">
-        <span class="swarm-cmd-slash">/jarvis-swarm</span>
-        <span class="swarm-cmd-sep">·</span>
-        <span class="swarm-cmd-brief">Multi-Agent Matrix</span>
-      </button>
+      <div class="agent-swarm-cmd-wrap">
+        <button type="button" class="agent-swarm-cmd-pill" id="swarm-cmd-pill" title="Open Swarm Operations & Brief Dispatcher">
+          <span class="swarm-cmd-slash">/jarvis-swarm</span>
+          <span class="swarm-cmd-sep">·</span>
+          <span class="swarm-cmd-brief">${statusText}${opsBadge}</span>
+        </button>
+        ${showLoader ? `<div class="swarm-cmd-loader" aria-label="Loading swarm"><span class="swarm-cmd-loader-bar"></span></div>` : ""}
+      </div>
 
-      <button type="button" class="agent-swarm-total-pill" id="swarm-total-pill" title="View All 32 AI Agents & 174 Resources">
-        <span class="swarm-live-dot"></span>
-        <span class="swarm-total-text">${SWARM_TOTALS.agents} AI Agents · ${SWARM_TOTALS.skills} Skills · ${SWARM_TOTALS.resources} Resources</span>
+      <button type="button" class="agent-swarm-total-pill" id="swarm-total-pill" title="Live System Totals (Click to Inspect)">
+        <span class="swarm-live-dot" style="background: ${state.connected ? "#10b981" : "#eab308"}; box-shadow: 0 0 10px ${state.connected ? "#10b981" : "#eab308"};"></span>
+        <span class="swarm-total-text">${state.totals.agents} AI Agents · ${state.totals.skills} Skills · ${state.totals.resources} Resources</span>
       </button>
     `;
   }
 
   function buildBottomDockMarkup() {
     const pills = CATEGORY_META.map((cat) => {
-      const isActive = drawerOpen && activeCategory === cat.key;
+      const count = state.totals[cat.key] ?? 0;
+      const isActive = drawerOpen && drawerSubView === "catalog" && activeCategory === cat.key;
       return `
         <button
           type="button"
@@ -436,7 +321,7 @@ export const AgentSwarmUI = (() => {
           data-category="${cat.key}"
         >
           <span class="swarm-dock-label">${cat.label}</span>
-          <span class="swarm-dock-count">${cat.total}</span>
+          <span class="swarm-dock-count">${count}</span>
         </button>
       `;
     }).join("");
@@ -450,7 +335,7 @@ export const AgentSwarmUI = (() => {
 
   function getFilteredItems() {
     const q = searchQuery.trim().toLowerCase();
-    const list = catalog[activeCategory] || [];
+    const list = state[activeCategory] || [];
 
     return list.filter((item) => {
       if (selectedDeptId && item.deptId && item.deptId !== selectedDeptId) {
@@ -469,6 +354,8 @@ export const AgentSwarmUI = (() => {
         item.code,
         item.model,
         item.lead,
+        item.path,
+        item.status,
       ]
         .filter(Boolean)
         .join(" ")
@@ -480,64 +367,72 @@ export const AgentSwarmUI = (() => {
   function renderDrawerItem(item) {
     if (activeCategory === "departments") {
       return `
-        <div class="swarm-item-card" data-dept-id="${item.id}" style="--item-accent: ${item.color};">
+        <div class="swarm-item-card" data-dept-id="${escapeHtml(item.id)}" style="--item-accent: ${escapeHtml(item.color)};">
           <div class="swarm-item-head">
-            <span class="swarm-item-dot" style="background: ${item.color};"></span>
-            <span class="swarm-item-title">${item.name}</span>
-            <span class="swarm-item-badge">Lead: ${item.lead}</span>
+            <span class="swarm-item-dot" style="background: ${escapeHtml(item.color)};"></span>
+            <span class="swarm-item-title">${escapeHtml(item.name)}</span>
+            <span class="swarm-item-badge">Lead: ${escapeHtml(item.lead)}</span>
           </div>
-          <div class="swarm-item-sub">${item.domain}</div>
-          <div class="swarm-item-meta">4 Agents · ${item.skillQuota} Skills · ${item.resourceQuota} Resources</div>
+          <div class="swarm-item-sub">${escapeHtml(item.domain)}</div>
+          <div class="swarm-item-meta">${item.agentCount} Agents · ${item.skillQuota} Skills · ${item.resourceQuota} Resources · $${Number(item.spentUsd || 0).toFixed(4)} / $${Number(item.budgetUsd || 0).toFixed(0)}</div>
         </div>
       `;
     }
     if (activeCategory === "agents") {
+      const isWorkingAgent = ["active", "working", "ready"].includes(String(item.status || "").toLowerCase());
+      const statusDotColor = isWorkingAgent ? "#10b981" : "#64748b";
+      const statusDotShadow = isWorkingAgent ? "box-shadow: 0 0 6px rgba(16, 185, 129, 0.7);" : "";
       return `
-        <div class="swarm-item-card ${selectedAgentId === item.id ? "is-selected" : ""}" data-agent-id="${item.id}" data-dept-id="${item.deptId}" style="--item-accent: ${item.color};">
+        <div class="swarm-item-card ${selectedAgentId === item.id ? "is-selected" : ""}" data-agent-id="${escapeHtml(item.id)}" data-dept-id="${escapeHtml(item.deptId)}" style="--item-accent: ${escapeHtml(item.color)};">
           <div class="swarm-item-head">
-            <span class="swarm-item-dot" style="background: ${item.color};"></span>
-            <span class="swarm-item-title">${item.name}</span>
-            <span class="swarm-item-badge">${item.code}</span>
+            <span class="swarm-item-dot" style="background: ${statusDotColor}; ${statusDotShadow}"></span>
+            <span class="swarm-item-title">${escapeHtml(item.name)}</span>
+            <span class="swarm-item-badge">${escapeHtml(item.code)}</span>
           </div>
-          <div class="swarm-item-sub">${item.deptName} · ${item.model}</div>
-          <div class="swarm-item-meta">Status: ${item.status.toUpperCase()}</div>
+          <div class="swarm-item-sub">${escapeHtml(item.deptName)} · ${escapeHtml(item.model)}</div>
+          <div class="swarm-item-meta">${escapeHtml(item.status).toUpperCase()} · ${item.tasksCompleted} tasks · ${item.tokensUsed} tok · ${escapeHtml(item.modulePath)}</div>
         </div>
       `;
     }
     if (activeCategory === "skills") {
       return `
-        <div class="swarm-item-card" style="--item-accent: ${item.color};">
+        <div class="swarm-item-card" style="--item-accent: ${escapeHtml(item.color)};">
           <div class="swarm-item-head">
-            <span class="swarm-item-dot" style="background: ${item.color};"></span>
-            <span class="swarm-item-title">${item.name}</span>
-            <span class="swarm-item-badge">${item.trigger}</span>
+            <span class="swarm-item-dot" style="background: ${escapeHtml(item.color)};"></span>
+            <span class="swarm-item-title">${escapeHtml(item.name)}</span>
+            <span class="swarm-item-badge">${escapeHtml(item.trigger)}</span>
           </div>
-          <div class="swarm-item-meta">${item.deptName} Department</div>
+          ${item.description ? `<div class="swarm-item-sub">${escapeHtml(item.description)}</div>` : ""}
+          <div class="swarm-item-meta">${escapeHtml(item.kind)} · ${escapeHtml(item.source)}</div>
         </div>
       `;
     }
     if (activeCategory === "integrations") {
+      const dotColor = item.status === "connected" ? "#10b981" : item.status === "unconfigured" ? "#eab308" : "#ef4444";
+      const latTxt = item.latency_ms != null ? ` · ${item.latency_ms}ms` : "";
       return `
         <div class="swarm-item-card">
           <div class="swarm-item-head">
-            <span class="swarm-item-dot" style="background: #38bdf8;"></span>
-            <span class="swarm-item-title">${item.name}</span>
-            <span class="swarm-item-badge">${item.category}</span>
+            <span class="swarm-item-dot" style="background: ${dotColor};"></span>
+            <span class="swarm-item-title">${escapeHtml(item.name)}</span>
+            <span class="swarm-item-badge">${escapeHtml(item.status).toUpperCase()}${latTxt}</span>
           </div>
-          <div class="swarm-item-sub">${item.description}</div>
+          <div class="swarm-item-sub">${escapeHtml(item.description)}</div>
+          <div class="swarm-item-meta">${escapeHtml(item.category)}</div>
         </div>
       `;
     }
     if (activeCategory === "mcpServers") {
+      const dotColor = item.status === "online" ? "#10b981" : "#38bdf8";
       return `
         <div class="swarm-item-card">
           <div class="swarm-item-head">
-            <span class="swarm-item-dot" style="background: #10b981;"></span>
-            <span class="swarm-item-title">${item.name}</span>
-            <span class="swarm-item-badge">${item.transport}</span>
+            <span class="swarm-item-dot" style="background: ${dotColor};"></span>
+            <span class="swarm-item-title">${escapeHtml(item.name)}</span>
+            <span class="swarm-item-badge">${escapeHtml(item.transport)}</span>
           </div>
-          <div class="swarm-item-sub">${item.scope}</div>
-          <div class="swarm-item-meta">${item.toolCount} MCP Tools</div>
+          <div class="swarm-item-sub">${escapeHtml(item.scope)}</div>
+          <div class="swarm-item-meta">${item.toolCount} Tools · ${escapeHtml(item.status).toUpperCase()}</div>
         </div>
       `;
     }
@@ -546,21 +441,86 @@ export const AgentSwarmUI = (() => {
         <div class="swarm-item-card">
           <div class="swarm-item-head">
             <span class="swarm-item-dot" style="background: #a78bfa;"></span>
-            <span class="swarm-item-title">${item.name}</span>
-            <span class="swarm-item-badge">${item.transport}</span>
+            <span class="swarm-item-title">${escapeHtml(item.name)}</span>
+            <span class="swarm-item-badge">${escapeHtml(item.transport)}</span>
           </div>
-          <div class="swarm-item-meta">Server: ${item.serverName}</div>
+          <div class="swarm-item-meta">Server: ${escapeHtml(item.serverName)}</div>
         </div>
       `;
     }
     return `
-      <div class="swarm-item-card" style="--item-accent: ${item.color};">
+      <div class="swarm-item-card" style="--item-accent: ${escapeHtml(item.color)};">
         <div class="swarm-item-head">
-          <span class="swarm-item-dot" style="background: ${item.color};"></span>
-          <span class="swarm-item-title">${item.name}</span>
-          <span class="swarm-item-badge">${item.kind}</span>
+          <span class="swarm-item-dot" style="background: ${escapeHtml(item.color)};"></span>
+          <span class="swarm-item-title">${escapeHtml(item.name)}</span>
+          <span class="swarm-item-badge">${escapeHtml(item.deptName)}</span>
         </div>
-        <div class="swarm-item-meta">${item.deptName}</div>
+        <div class="swarm-item-sub">${escapeHtml(item.path)}</div>
+        <div class="swarm-item-meta">${escapeHtml(item.kind)}</div>
+      </div>
+    `;
+  }
+
+  function renderOpsView() {
+    const pendingApprovals = state.approvals.filter((a) => a.status === "pending");
+    return `
+      <div class="swarm-drawer-search-row">
+        <div style="display:flex; gap:6px;">
+          <input
+            type="text"
+            class="swarm-drawer-search"
+            id="swarm-brief-input"
+            placeholder="Dispatch mission brief to ${selectedDeptId || "strategy"}..."
+            ${dispatchBusy ? "disabled" : ""}
+          />
+          <button type="button" class="swarm-drawer-tab active" id="swarm-dispatch-btn" ${dispatchBusy ? "disabled" : ""}>
+            ${dispatchBusy ? "..." : "Run"}
+          </button>
+        </div>
+        <div style="display:flex; gap:6px; justify-content:space-between; align-items:center;">
+          <button type="button" class="swarm-drawer-tab" id="swarm-heartbeat-btn">Pulse Heartbeat</button>
+          <button type="button" class="swarm-drawer-tab" id="swarm-gate-btn">Test Approval Gate</button>
+        </div>
+      </div>
+
+      <div class="swarm-drawer-list" id="swarm-drawer-list">
+        ${pendingApprovals.length ? pendingApprovals.map((apr) => `
+          <div class="swarm-item-card" style="--item-accent: #f43f5e;">
+            <div class="swarm-item-head">
+              <span class="swarm-item-dot" style="background: #f43f5e;"></span>
+              <span class="swarm-item-title">Approval Required</span>
+              <span class="swarm-item-badge">${escapeHtml(apr.risk_level).toUpperCase()}</span>
+            </div>
+            <div class="swarm-item-sub">${escapeHtml(apr.action_summary)}</div>
+            <div style="display:flex; gap:6px; margin-top:8px;">
+              <button type="button" class="swarm-drawer-tab active swarm-apr-btn" data-apr-id="${escapeHtml(apr.id)}" data-decision="approve">Approve</button>
+              <button type="button" class="swarm-drawer-tab swarm-apr-btn" data-apr-id="${escapeHtml(apr.id)}" data-decision="deny">Deny</button>
+            </div>
+          </div>
+        `).join("") : ""}
+
+        ${state.tasks.map((t) => `
+          <div class="swarm-item-card">
+            <div class="swarm-item-head">
+              <span class="swarm-item-dot" style="background: ${t.status === "done" ? "#10b981" : t.status === "waiting_approval" ? "#f43f5e" : "#38bdf8"};"></span>
+              <span class="swarm-item-title">${escapeHtml(t.title)}</span>
+              <span class="swarm-item-badge">${escapeHtml(t.status)}</span>
+            </div>
+            ${t.result ? `<div class="swarm-item-sub">${escapeHtml(t.result)}</div>` : ""}
+            <div class="swarm-item-meta">${escapeHtml(t.agent_id)} · ${t.tokens_used} tok · ${t.latency_ms}ms</div>
+          </div>
+        `).join("")}
+
+        ${state.activity.slice(0, 15).map((act) => `
+          <div class="swarm-item-card">
+            <div class="swarm-item-head">
+              <span class="swarm-item-dot" style="background: #94a3b8;"></span>
+              <span class="swarm-item-title">${escapeHtml(act.event_type)}</span>
+              <span class="swarm-item-badge">${escapeHtml(act.actor)}</span>
+            </div>
+            <div class="swarm-item-sub">${escapeHtml(act.message)}</div>
+          </div>
+        `).join("")}
       </div>
     `;
   }
@@ -571,50 +531,66 @@ export const AgentSwarmUI = (() => {
     const items = getFilteredItems();
 
     const tabsHtml = CATEGORY_META.map((cat) => `
-      <button type="button" class="swarm-drawer-tab ${cat.key === activeCategory ? "active" : ""}" data-category="${cat.key}">
-        ${cat.label} <span>${cat.total}</span>
+      <button type="button" class="swarm-drawer-tab ${drawerSubView === "catalog" && cat.key === activeCategory ? "active" : ""}" data-category="${cat.key}">
+        ${cat.label} <span>${state.totals[cat.key] ?? 0}</span>
       </button>
     `).join("");
 
+    const opsTabHtml = `
+      <button type="button" class="swarm-drawer-tab ${drawerSubView === "ops" ? "active" : ""}" id="swarm-ops-tab">
+        Tasks & Ops <span>${state.tasks.length}</span>
+      </button>
+    `;
+
     const deptFilterBanner = selectedDeptId
       ? `<div class="swarm-filter-chip">
-           <span>Filtered: ${catalog.departments.find((d) => d.id === selectedDeptId)?.name || selectedDeptId}</span>
+           <span>Filtered: ${escapeHtml(state.departments.find((d) => d.id === selectedDeptId)?.name || selectedDeptId)}</span>
            <button type="button" id="swarm-clear-dept-filter" title="Clear department filter">×</button>
          </div>`
       : "";
 
-    return `
-      <aside class="agent-swarm-drawer" id="agent-swarm-drawer" aria-label="Swarm Inventory Inspector">
-        <div class="swarm-drawer-header">
-          <div class="swarm-drawer-title-group">
-            <span class="swarm-drawer-title">${meta.label}</span>
-            <span class="swarm-drawer-count">${items.length} / ${meta.total}</span>
-          </div>
-          <button type="button" class="swarm-drawer-close" id="swarm-drawer-close" aria-label="Close Inspector">×</button>
-        </div>
-
-        <div class="swarm-drawer-tabs">${tabsHtml}</div>
-
+    const bodyHtml = drawerSubView === "ops"
+      ? renderOpsView()
+      : `
         <div class="swarm-drawer-search-row">
           <input
             type="text"
             class="swarm-drawer-search"
             id="swarm-drawer-search"
             placeholder="Filter ${meta.label.toLowerCase()}..."
-            value="${searchQuery.replace(/"/g, "&quot;")}"
+            value="${escapeHtml(searchQuery)}"
           />
           ${deptFilterBanner}
         </div>
 
         <div class="swarm-drawer-list" id="swarm-drawer-list">
-          ${items.length ? items.map(renderDrawerItem).join("") : `<div class="swarm-empty-state">No matching ${meta.label.toLowerCase()}</div>`}
+          ${items.length ? items.map(renderDrawerItem).join("") : `<div class="swarm-empty-state">${state.connected ? `No matching ${meta.label.toLowerCase()}` : "Loading Native Swarm Engine..."}</div>`}
         </div>
+      `;
+
+    return `
+      <aside class="agent-swarm-drawer" id="agent-swarm-drawer" aria-label="Swarm Inventory Inspector">
+        <div class="swarm-drawer-header">
+          <div class="swarm-drawer-title-group">
+            <span class="swarm-drawer-title">${drawerSubView === "ops" ? "Swarm Operations" : meta.label}</span>
+            <span class="swarm-drawer-count">${drawerSubView === "ops" ? `${state.tasks.length} tasks` : `${items.length} / ${state.totals[meta.key] ?? 0}`}</span>
+          </div>
+          <button type="button" class="swarm-drawer-close" id="swarm-drawer-close" aria-label="Close Inspector">×</button>
+        </div>
+
+        <div class="swarm-drawer-tabs">${tabsHtml}${opsTabHtml}</div>
+
+        ${bodyHtml}
       </aside>
     `;
   }
 
   function render() {
     if (!rootEl) return;
+    // Preserve focus & selection if user is typing in search/brief input
+    const activeId = document.activeElement?.id;
+    const selStart = document.activeElement?.selectionStart;
+
     rootEl.innerHTML = `
       ${buildTopPillsMarkup()}
       ${buildOrbitalMarkup()}
@@ -622,42 +598,63 @@ export const AgentSwarmUI = (() => {
       ${buildDrawerMarkup()}
     `;
     bindEvents();
+
+    if (activeId && (activeId === "swarm-drawer-search" || activeId === "swarm-brief-input")) {
+      const el = rootEl.querySelector(`#${activeId}`);
+      if (el) {
+        el.focus();
+        if (typeof selStart === "number") el.setSelectionRange(selStart, selStart);
+      }
+    }
   }
 
   function bindEvents() {
     if (!rootEl) return;
 
     rootEl.querySelector("#swarm-cmd-pill")?.addEventListener("click", () => {
-      drawerOpen = !drawerOpen;
-      if (drawerOpen) activeCategory = "departments";
+      if (drawerOpen && drawerSubView === "ops") {
+        drawerOpen = false;
+      } else {
+        drawerOpen = true;
+        drawerSubView = "ops";
+      }
       render();
     });
 
     rootEl.querySelector("#swarm-total-pill")?.addEventListener("click", () => {
       drawerOpen = true;
+      drawerSubView = "catalog";
       activeCategory = "agents";
       selectedDeptId = null;
+      fetchLiveState(true);
       render();
     });
 
     rootEl.querySelectorAll(".swarm-dock-pill").forEach((btn) => {
       btn.addEventListener("click", () => {
         const cat = btn.getAttribute("data-category");
-        if (drawerOpen && activeCategory === cat) {
+        if (drawerOpen && drawerSubView === "catalog" && activeCategory === cat) {
           drawerOpen = false;
         } else {
           activeCategory = cat;
+          drawerSubView = "catalog";
           drawerOpen = true;
         }
         render();
       });
     });
 
-    rootEl.querySelectorAll(".swarm-drawer-tab").forEach((btn) => {
+    rootEl.querySelectorAll(".swarm-drawer-tab[data-category]").forEach((btn) => {
       btn.addEventListener("click", () => {
         activeCategory = btn.getAttribute("data-category");
+        drawerSubView = "catalog";
         render();
       });
+    });
+
+    rootEl.querySelector("#swarm-ops-tab")?.addEventListener("click", () => {
+      drawerSubView = "ops";
+      render();
     });
 
     rootEl.querySelector("#swarm-drawer-close")?.addEventListener("click", () => {
@@ -679,7 +676,7 @@ export const AgentSwarmUI = (() => {
         const countEl = rootEl.querySelector(".swarm-drawer-count");
         const meta = CATEGORY_META.find((c) => c.key === activeCategory) || CATEGORY_META[0];
         const items = getFilteredItems();
-        if (countEl) countEl.textContent = `${items.length} / ${meta.total}`;
+        if (countEl) countEl.textContent = `${items.length} / ${state.totals[meta.key] ?? 0}`;
         if (listEl) {
           listEl.innerHTML = items.length
             ? items.map(renderDrawerItem).join("")
@@ -688,12 +685,39 @@ export const AgentSwarmUI = (() => {
       });
     }
 
+    rootEl.querySelector("#swarm-dispatch-btn")?.addEventListener("click", () => {
+      const val = rootEl.querySelector("#swarm-brief-input")?.value || "";
+      dispatchTask(val, false);
+    });
+
+    rootEl.querySelector("#swarm-brief-input")?.addEventListener("keydown", (e) => {
+      if (e.key === "Enter") {
+        dispatchTask(e.target.value || "", false);
+      }
+    });
+
+    rootEl.querySelector("#swarm-heartbeat-btn")?.addEventListener("click", () => {
+      triggerHeartbeat();
+    });
+
+    rootEl.querySelector("#swarm-gate-btn")?.addEventListener("click", () => {
+      const val = rootEl.querySelector("#swarm-brief-input")?.value?.trim() || "Production deployment approval gate";
+      dispatchTask(val, true);
+    });
+
+    rootEl.querySelectorAll(".swarm-apr-btn").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        resolveApproval(btn.getAttribute("data-apr-id"), btn.getAttribute("data-decision"));
+      });
+    });
+
     rootEl.querySelectorAll(".swarm-dept-node, .swarm-dept-label").forEach((el) => {
       el.addEventListener("click", () => {
         const deptId = el.getAttribute("data-dept-id");
         selectedDeptId = selectedDeptId === deptId ? null : deptId;
         selectedAgentId = null;
         activeCategory = "agents";
+        drawerSubView = "catalog";
         drawerOpen = true;
         render();
       });
@@ -704,9 +728,28 @@ export const AgentSwarmUI = (() => {
         selectedAgentId = el.getAttribute("data-agent-id");
         selectedDeptId = el.getAttribute("data-dept-id");
         activeCategory = "agents";
+        drawerSubView = "catalog";
         drawerOpen = true;
         render();
       });
+    });
+  }
+
+  function scheduleNextPoll() {
+    if (pollTimer) clearTimeout(pollTimer);
+    const delayMs = state.connected ? 5000 : 1000;
+    pollTimer = setTimeout(async () => {
+      if (!state.connected || document.body.classList.contains("agent-mode-active")) {
+        await fetchLiveState(false);
+      }
+      scheduleNextPoll();
+    }, delayMs);
+  }
+
+  function startPolling() {
+    if (pollTimer) return;
+    fetchLiveState(true).finally(() => {
+      scheduleNextPoll();
     });
   }
 
@@ -716,15 +759,27 @@ export const AgentSwarmUI = (() => {
     if (!rootEl) return;
     initialized = true;
     render();
+    startPolling();
+
+    window.addEventListener("jarvis:mode-changed", (e) => {
+      if (e?.detail?.mode === "agent") {
+        fetchLiveState(true);
+      }
+    });
   }
 
   return {
     init,
-    getCatalog: () => catalog,
-    getTotals: () => ({ ...SWARM_TOTALS }),
+    refresh: () => fetchLiveState(true),
+    heartbeat: triggerHeartbeat,
+    dispatchTask,
+    resolveApproval,
+    getState: () => state,
+    getTotals: () => ({ ...state.totals }),
     openCategory: (cat) => {
       if (CATEGORY_META.some((c) => c.key === cat)) {
         activeCategory = cat;
+        drawerSubView = "catalog";
         drawerOpen = true;
         render();
       }

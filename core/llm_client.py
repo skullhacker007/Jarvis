@@ -1,8 +1,15 @@
+import os
+import sys
 import time
 import random
 import re
 import logging
+from pathlib import Path
 from typing import AsyncGenerator
+
+_PROJECT_ROOT = str(Path(__file__).resolve().parent.parent)
+if _PROJECT_ROOT not in sys.path:
+    sys.path.insert(0, _PROJECT_ROOT)
 
 try:
     from openai import AsyncOpenAI
@@ -29,27 +36,16 @@ logger = logging.getLogger("NAVI_LLM")
 
 class LLMRouter:
     """
-    3-Tier Cognitive LLM Router with:
+    Local-First Cognitive LLM Router with:
     - Circuit Breakers & Exponential Recovery Cooldowns with Jitter
     - Prompt Injection Vector Detection & Neutralization
     - Sensitive Secret Redaction in Diagnostics
     - Context Compression & Token Budget Optimization
-    1. Primary (Online): Groq LPU (ultra-low latency)
-    2. Secondary Cloud Backup: Google Gemini Flash (gemini-3.5-flash-lite)
-    3. Offline Fallback: Ollama (llama3.2:3b / 8b)
+    1. Optional Cloud: NVIDIA NIM (only if NVIDIA_API_KEY is explicitly set)
+    2. Local Primary / Offline Engine: Ollama (qwen3.6:35b-a3b, gemma4:26b, llama3.2:3b)
     """
 
     def __init__(self):
-        # 1. Primary: Groq LPU
-        if Config.GROQ_API_KEY and AsyncOpenAI is not None:
-            self.groq_client = AsyncOpenAI(
-                base_url="https://api.groq.com/openai/v1",
-                api_key=Config.GROQ_API_KEY
-            )
-            self.groq_model = Config.GROQ_MODEL
-        else:
-            self.groq_client = None
-
         # Optional: NVIDIA NIM API (only used if NVIDIA_API_KEY is explicitly set)
         if Config.NVIDIA_API_KEY and AsyncOpenAI is not None:
             self.nvidia_client = AsyncOpenAI(
@@ -60,32 +56,36 @@ class LLMRouter:
         else:
             self.nvidia_client = None
 
-        # 2. Secondary: Gemini Flash
-        if Config.GEMINI_API_KEY and genai is not None:
-            self.gemini_client = genai.Client(api_key=Config.GEMINI_API_KEY)
-            self.gemini_model = Config.GEMINI_MODEL
+        # Optional: Sarvam AI API (only used if SARVAM_API_KEY is explicitly set)
+        if getattr(Config, "SARVAM_API_KEY", "") and AsyncOpenAI is not None:
+            self.sarvam_client = AsyncOpenAI(
+                base_url=getattr(Config, "SARVAM_BASE_URL", "https://api.sarvam.ai/v1"),
+                api_key=Config.SARVAM_API_KEY,
+                default_headers={"api-subscription-key": Config.SARVAM_API_KEY},
+            )
+            self.sarvam_model = getattr(Config, "SARVAM_MODEL", "sarvam-m")
         else:
-            self.gemini_client = None
+            self.sarvam_client = None
+            self.sarvam_model = "sarvam-m"
 
         # Circuit breaker cooldown trackers (epoch seconds)
         self.circuit_cooldown_until = {
-            "groq": 0.0,
             "nvidia": 0.0,
-            "gemini": 0.0,
+            "sarvam": 0.0,
         }
         self.cooldown_base_seconds = {
-            "groq": 20.0,
             "nvidia": 25.0,
-            "gemini": 15.0,
+            "sarvam": 25.0,
         }
         # API availability, failure, and fallback telemetry
         self.provider_stats = {
             p: {"calls": 0, "successes": 0, "failures": 0, "fallbacks": 0, "last_error": None, "last_ok_ts": 0.0}
-            for p in ("groq", "nvidia", "gemini", "ollama")
+            for p in ("nvidia", "sarvam", "ollama")
         }
+        self.active_ollama_model = Config.OLLAMA_MODEL or "qwen3.6:35b-a3b"
 
-        if not self.groq_client and not self.gemini_client and not self.nvidia_client:
-            logger.warning("No cloud LLM keys found. Operating in local Ollama fallback mode.")
+        if not self.nvidia_client and not self.sarvam_client:
+            logger.info("Operating in 100% local Ollama mode.")
 
     @staticmethod
     def sanitize_prompt(prompt: str) -> tuple[str, bool]:
@@ -110,14 +110,14 @@ class LLMRouter:
     def redact_secrets(text: str) -> str:
         """Redacts credentials and tokens from diagnostic logs."""
         return re.sub(
-            r'(nvapi-[a-zA-Z0-9_-]{15,}|AIzaSy[a-zA-Z0-9_-]{30,}|livekit_[a-zA-Z0-9_-]+|gsk_[a-zA-Z0-9_-]{20,})',
+            r'(nvapi-[a-zA-Z0-9_-]{15,}|AIzaSy[a-zA-Z0-9_-]{30,}|livekit_[a-zA-Z0-9_-]+|gsk_[a-zA-Z0-9_-]{20,}|sk_[a-zA-Z0-9_-]{20,})',
             '[REDACTED_API_KEY]',
             str(text)
         )
 
-    async def stream_reply(self, prompt: str, history: list = None, system_instruction_override: str = None) -> AsyncGenerator[str, None]:
+    async def stream_reply(self, prompt: str, history: list = None, system_instruction_override: str = None, model_override: str = None, offline_only: bool = False, options: dict = None, keep_alive: int | str = -1) -> AsyncGenerator[str, None]:
         """
-        Streams response tokens through the 3-tier cognitive hierarchy
+        Streams response tokens through local Ollama (or optional NVIDIA NIM)
         with circuit breakers, sanitization, and sliding window compression.
         """
         sanitized_prompt, is_injection = self.sanitize_prompt(prompt)
@@ -128,36 +128,10 @@ class LLMRouter:
         compressed_history = ContextCompressor.compress_history(history or [], max_turns=10)
         system_instruction = system_instruction_override or build_system_prompt()
         now = time.time()
+        force_offline = offline_only or os.getenv("JARVIS_OFFLINE_ONLY", "1") == "1"
 
-        # Tier 1: Primary Groq LPU (Ultra-Low Latency, skipped as primary when AI_PROVIDER=gemini)
-        if Config.AI_PROVIDER.lower() != "gemini" and self.groq_client and now >= self.circuit_cooldown_until["groq"]:
-            try:
-                messages = [{"role": "system", "content": system_instruction}]
-                if compressed_history:
-                    messages.extend(compressed_history)
-                messages.append({"role": "user", "content": sanitized_prompt})
-
-                stream = await self.groq_client.chat.completions.create(
-                    model=self.groq_model,
-                    messages=messages,
-                    temperature=0.7,
-                    stream=True,
-                    timeout=3.0
-                )
-                async for chunk in stream:
-                    content = chunk.choices[0].delta.content or ""
-                    if content:
-                        yield content
-                self.circuit_cooldown_until["groq"] = 0.0
-                return
-            except Exception as e:
-                cooldown_jitter = random.uniform(2.0, 5.0)
-                self.circuit_cooldown_until["groq"] = now + self.cooldown_base_seconds["groq"] + cooldown_jitter
-                safe_err = self.redact_secrets(str(e))
-                logger.error(f"Groq API failure ({safe_err}). Failing over to Gemini Flash...")
-
-        # Optional: NVIDIA LLM API (only if configured)
-        if self.nvidia_client and now >= self.circuit_cooldown_until["nvidia"]:
+        # Optional: NVIDIA LLM API (only if online mode and no local model override)
+        if not force_offline and not model_override and self.nvidia_client and now >= self.circuit_cooldown_until["nvidia"]:
             try:
                 messages = [{"role": "system", "content": system_instruction}]
                 if compressed_history:
@@ -174,59 +148,55 @@ class LLMRouter:
                     content = chunk.choices[0].delta.content or ""
                     if content:
                         yield content
-                # Successful execution resets cooldown
                 self.circuit_cooldown_until["nvidia"] = 0.0
                 return
             except Exception as e:
                 cooldown_jitter = random.uniform(2.0, 7.0)
                 self.circuit_cooldown_until["nvidia"] = now + self.cooldown_base_seconds["nvidia"] + cooldown_jitter
                 safe_err = self.redact_secrets(str(e))
-                logger.error(f"NVIDIA API failure ({safe_err}). Circuit opened for {self.cooldown_base_seconds['nvidia']:.0f}s. Failing over to Gemini Flash...")
+                logger.error(f"NVIDIA API failure ({safe_err}). Failing over...")
 
-        # Tier 2: Secondary Cloud Backup (Gemini Flash)
-        if self.gemini_client and now >= self.circuit_cooldown_until["gemini"]:
+        # Optional: Sarvam AI API (only if online mode and no local model override)
+        if not force_offline and not model_override and self.sarvam_client and now >= self.circuit_cooldown_until["sarvam"]:
             try:
-                config = types.GenerateContentConfig(
-                    system_instruction=system_instruction,
-                    temperature=0.7,
-                )
-                contents = []
+                messages = [{"role": "system", "content": system_instruction}]
                 if compressed_history:
-                    for item in compressed_history:
-                        role = "user" if item.get("role") == "user" else "model"
-                        text = item.get("content", "")
-                        if text:
-                            contents.append(types.Content(role=role, parts=[types.Part.from_text(text=text)]))
-                contents.append(types.Content(role="user", parts=[types.Part.from_text(text=sanitized_prompt)]))
+                    messages.extend(compressed_history)
+                messages.append({"role": "user", "content": sanitized_prompt})
 
-                if hasattr(self.gemini_client, "aio") and hasattr(self.gemini_client.aio, "models"):
-                    response = await self.gemini_client.aio.models.generate_content_stream(
-                        model=self.gemini_model,
-                        contents=contents,
-                        config=config,
-                    )
-                    async for chunk in response:
-                        if chunk.text:
-                            yield chunk.text
-                else:
-                    response = self.gemini_client.models.generate_content_stream(
-                        model=self.gemini_model,
-                        contents=contents,
-                        config=config,
-                    )
-                    for chunk in response:
-                        if chunk.text:
-                            yield chunk.text
-                self.circuit_cooldown_until["gemini"] = 0.0
+                self.provider_stats["sarvam"]["calls"] += 1
+                stream = await self.sarvam_client.chat.completions.create(
+                    model=self.sarvam_model,
+                    messages=messages,
+                    temperature=0.7,
+                    stream=True
+                )
+                async for chunk in stream:
+                    content = chunk.choices[0].delta.content or ""
+                    if content:
+                        yield content
+                self.circuit_cooldown_until["sarvam"] = 0.0
+                self.provider_stats["sarvam"]["successes"] += 1
+                self.provider_stats["sarvam"]["last_ok_ts"] = time.time()
                 return
             except Exception as e:
-                cooldown_jitter = random.uniform(1.0, 4.0)
-                self.circuit_cooldown_until["gemini"] = now + self.cooldown_base_seconds["gemini"] + cooldown_jitter
+                cooldown_jitter = random.uniform(2.0, 7.0)
+                self.circuit_cooldown_until["sarvam"] = now + self.cooldown_base_seconds["sarvam"] + cooldown_jitter
                 safe_err = self.redact_secrets(str(e))
-                logger.error(f"Gemini Flash failure ({safe_err}). Circuit opened for {self.cooldown_base_seconds['gemini']:.0f}s. Failing over to local Ollama...")
+                self.provider_stats["sarvam"]["failures"] += 1
+                self.provider_stats["sarvam"]["fallbacks"] += 1
+                self.provider_stats["sarvam"]["last_error"] = safe_err
+                logger.error(f"Sarvam API failure ({safe_err}). Failing over to local Ollama...")
 
-        # Tier 3: Local Offline Fallback (Ollama)
-        async for chunk in self._stream_ollama(sanitized_prompt, system_instruction, history=compressed_history):
+        # Local Primary / Fallback Engine: Ollama
+        async for chunk in self._stream_ollama(
+            sanitized_prompt,
+            system_instruction,
+            history=compressed_history,
+            model_override=model_override,
+            options=options,
+            keep_alive=keep_alive,
+        ):
             yield chunk
 
     @staticmethod
@@ -314,38 +284,93 @@ class LLMRouter:
             )
         return {"ok": False, "error": last_err, "attempts": max_retries + 1}
 
-    async def _stream_ollama(self, prompt: str, system_instruction: str, history: list = None) -> AsyncGenerator[str, None]:
+    async def _stream_ollama(self, prompt: str, system_instruction: str, history: list = None, model_override: str = None, options: dict = None, keep_alive: int | str = -1) -> AsyncGenerator[str, None]:
         self.provider_stats["ollama"]["calls"] += 1
-        try:
-            client = ollama.AsyncClient(host=Config.OLLAMA_BASE_URL)
-            messages = [{"role": "system", "content": system_instruction}]
-            if history:
-                messages.extend(history)
-            messages.append({"role": "user", "content": prompt})
-            response = await client.chat(
-                model=Config.OLLAMA_MODEL,
-                messages=messages,
-                stream=True
-            )
-            async for part in response:
-                content = part.get("message", {}).get("content", "")
-                if content:
-                    yield content
-            self.provider_stats["ollama"]["successes"] += 1
-            self.provider_stats["ollama"]["last_ok_ts"] = time.time()
-        except Exception as e:
-            safe_err = self.redact_secrets(str(e))
-            self.provider_stats["ollama"]["failures"] += 1
-            self.provider_stats["ollama"]["last_error"] = safe_err
-            logger.critical(f"All 3 LLM Tiers failed (NVIDIA, Gemini, Ollama): {safe_err}")
-            yield "Reasoning engine unavailable. Please check system logs."
+        raw_host = (Config.OLLAMA_BASE_URL or "http://127.0.0.1:11434").strip()
+        if not raw_host.startswith(("http://", "https://")):
+            raw_host = f"http://{raw_host}"
+        primary_host = raw_host.replace("://localhost", "://127.0.0.1")
+        candidate_hosts = ["http://127.0.0.1:11434"]
+        if primary_host != "http://127.0.0.1:11434":
+            candidate_hosts.append(primary_host)
+
+        messages = [{"role": "system", "content": system_instruction}]
+        if history:
+            messages.extend(history)
+        messages.append({"role": "user", "content": prompt})
+
+        last_err = None
+        for host in candidate_hosts:
+            try:
+                client = ollama.AsyncClient(host=host)
+                target_model = model_override or self.active_ollama_model or Config.OLLAMA_MODEL or "qwen3.6:35b-a3b"
+                listed = await client.list()
+                installed = [
+                    (m.get("model") or m.get("name") if isinstance(m, dict) else getattr(m, "model", ""))
+                    for m in (listed.get("models", []) if isinstance(listed, dict) else getattr(listed, "models", []))
+                ]
+                installed = [m for m in installed if m]
+                if installed and target_model not in installed:
+                    for preferred in ("qwen3.6:35b-a3b", "gemma4:26b", "llama3.2:3b"):
+                        if preferred in installed:
+                            target_model = preferred
+                            break
+                    else:
+                        target_model = installed[0]
+                    logger.info(f"Using installed local Ollama model '{target_model}' at {host}")
+
+                chat_options = {
+                    "num_ctx": int((options or {}).get("num_ctx", 2048)),
+                    "num_thread": int((options or {}).get("num_thread", os.getenv("JARVIS_CPU_THREADS", "6"))),
+                }
+                if options and options.get("num_predict") is not None:
+                    chat_options["num_predict"] = int(options["num_predict"])
+                if options and options.get("temperature") is not None:
+                    chat_options["temperature"] = float(options["temperature"])
+
+                response = await client.chat(
+                    model=target_model,
+                    messages=messages,
+                    stream=True,
+                    options=chat_options,
+                    keep_alive=keep_alive,
+                )
+                async for part in response:
+                    content = part.get("message", {}).get("content", "")
+                    if content:
+                        yield content
+                self.provider_stats["ollama"]["successes"] += 1
+                self.provider_stats["ollama"]["last_ok_ts"] = time.time()
+                return
+            except Exception as e:
+                last_err = e
+                continue
+
+        safe_err = self.redact_secrets(str(last_err))
+        self.provider_stats["ollama"]["failures"] += 1
+        self.provider_stats["ollama"]["last_error"] = safe_err
+        logger.critical(f"Local Ollama failed: {safe_err}")
+        yield "Local Ollama engine unavailable. Please ensure Ollama is running."
 
 
 async def serve_ai_router(port: int = 5008):
     """Unified local HTTP AI Router service consumed by both Python and Tauri Rust."""
     from aiohttp import web
+    from core.swarm_engine import SwarmEngine
 
     router = LLMRouter()
+    swarm = SwarmEngine()
+
+    @web.middleware
+    async def cors_middleware(request, handler):
+        if request.method == "OPTIONS":
+            resp = web.Response(status=204)
+        else:
+            resp = await handler(request)
+        resp.headers["Access-Control-Allow-Origin"] = "*"
+        resp.headers["Access-Control-Allow-Methods"] = "GET, POST, OPTIONS"
+        resp.headers["Access-Control-Allow-Headers"] = "Content-Type"
+        return resp
 
     async def handle_health(_req):
         now = time.time()
@@ -356,19 +381,46 @@ async def serve_ai_router(port: int = 5008):
         return web.json_response({
             "status": "ok",
             "service": "unified-llm-router",
+            "active_model": router.active_ollama_model,
             "circuits_cooldown_sec": circuits,
             "provider_stats": router.provider_stats,
         })
+
+    async def handle_models(_req):
+        models = []
+        if ollama is not None:
+            try:
+                client = ollama.AsyncClient(host="http://127.0.0.1:11434")
+                listed = await client.list()
+                raw_models = listed.get("models", []) if isinstance(listed, dict) else getattr(listed, "models", [])
+                for m in raw_models:
+                    name = m.get("model") or m.get("name") if isinstance(m, dict) else getattr(m, "model", "")
+                    if name:
+                        models.append({"id": name, "active": name == router.active_ollama_model})
+            except Exception:
+                pass
+        if router.sarvam_client:
+            models.append({"id": router.sarvam_model, "provider": "SARVAM AI", "active": False})
+        return web.json_response({"ok": True, "active_model": router.active_ollama_model, "models": models})
+
+    async def handle_model_switch(req):
+        data = await req.json()
+        model_id = str(data.get("modelId", data.get("model_id", ""))).strip()
+        if not model_id:
+            return web.json_response({"ok": False, "error": "Missing modelId"}, status=400)
+        router.active_ollama_model = model_id
+        return web.json_response({"ok": True, "active_model": router.active_ollama_model})
 
     async def handle_chat(req):
         data = await req.json()
         prompt = str(data.get("prompt", "")).strip()
         history = data.get("history") or []
         system_prompt = data.get("system_prompt")
+        model_override = data.get("model_override")
         if not prompt:
             return web.json_response({"ok": False, "error": "Empty prompt"}, status=400)
         chunks = []
-        async for tok in router.stream_reply(prompt, history=history, system_instruction_override=system_prompt):
+        async for tok in router.stream_reply(prompt, history=history, system_instruction_override=system_prompt, model_override=model_override):
             chunks.append(tok)
         return web.json_response({"ok": True, "reply": "".join(chunks)})
 
@@ -382,15 +434,138 @@ async def serve_ai_router(port: int = 5008):
         res = await router.generate_validated_tool_call(prompt, allowed_tools=allowed_tools, max_retries=max_retries)
         return web.json_response(res, status=200 if res.get("ok") else 422)
 
-    app = web.Application()
+    async def handle_swarm_state(req):
+        import asyncio
+        refresh = req.query.get("refresh") == "1"
+        snapshot = await asyncio.to_thread(swarm.get_snapshot, force_refresh=refresh)
+        return web.json_response(snapshot)
+
+    async def handle_swarm_heartbeat(_req):
+        import asyncio
+        res = await asyncio.to_thread(swarm.run_heartbeat)
+        return web.json_response(res)
+
+    async def handle_swarm_task(req):
+        data = await req.json()
+        title = str(data.get("title", "")).strip()
+        dept_id = str(data.get("deptId", data.get("dept_id", "strategy")))
+        agent_id = data.get("agentId") or data.get("agent_id")
+        requires_approval = bool(data.get("requiresApproval", False))
+        res = await swarm.dispatch_task(
+            title=title,
+            dept_id=dept_id,
+            agent_id=agent_id,
+            requires_approval=requires_approval,
+            llm_router=router,
+        )
+        return web.json_response(res, status=200 if res.get("ok") else 400)
+
+    async def handle_swarm_approval(req):
+        data = await req.json()
+        approval_id = str(data.get("approvalId", data.get("approval_id", ""))).strip()
+        decision = str(data.get("decision", "deny")).strip()
+        note = str(data.get("note", "")).strip()
+        res = swarm.resolve_approval(approval_id=approval_id, decision=decision, note=note)
+        return web.json_response(res, status=200 if res.get("ok") else 404)
+
+    from dataclasses import asdict
+    from voice.mode_router import LocalModeRouter
+    mode_router = LocalModeRouter()
+
+    async def handle_route_mode(req):
+        data = await req.json()
+        transcript = str(data.get("transcript", "")).strip()
+        decision = mode_router.classify(transcript)
+        return web.json_response({"ok": True, **asdict(decision)})
+
+    async def handle_chat_stream(req):
+        import json as _json
+        data = await req.json()
+        prompt = str(data.get("prompt", "")).strip()
+        history = data.get("history") or []
+        system_prompt = data.get("system_prompt")
+        model_override = data.get("model_override") or os.getenv("JARVIS_VOICE_MODEL", "llama3.2:3b")
+        num_predict = int(data.get("num_predict", 250))
+        num_ctx = int(data.get("num_ctx", 2048))
+        num_thread = int(data.get("num_thread", os.getenv("JARVIS_CPU_THREADS", "6")))
+        offline_only = bool(data.get("offline_only", True))
+        if not prompt:
+            return web.json_response({"ok": False, "error": "Empty prompt"}, status=400)
+
+        resp = web.StreamResponse(
+            status=200,
+            headers={
+                "Content-Type": "application/x-ndjson",
+                "Cache-Control": "no-cache",
+            },
+        )
+        await resp.prepare(req)
+
+        t_start = time.perf_counter()
+        first_token_ms = None
+        token_count = 0
+        try:
+            async for tok in router.stream_reply(
+                prompt,
+                history=history,
+                system_instruction_override=system_prompt,
+                model_override=model_override,
+                offline_only=offline_only,
+                options={"num_ctx": num_ctx, "num_predict": num_predict, "num_thread": num_thread},
+                keep_alive=-1,
+            ):
+                if first_token_ms is None:
+                    first_token_ms = round((time.perf_counter() - t_start) * 1000, 1)
+                token_count += 1
+                line = _json.dumps({"token": tok, "first_token_ms": first_token_ms if token_count == 1 else None}) + "\n"
+                await resp.write(line.encode("utf-8"))
+            total_ms = round((time.perf_counter() - t_start) * 1000, 1)
+            await resp.write((_json.dumps({
+                "done": True,
+                "first_token_ms": first_token_ms,
+                "total_ms": total_ms,
+                "chunks": token_count,
+                "model": model_override,
+            }) + "\n").encode("utf-8"))
+            await resp.write_eof()
+        except Exception:
+            pass
+        return resp
+
+    app = web.Application(middlewares=[cors_middleware])
     app.router.add_get("/health", handle_health)
+    app.router.add_get("/models", handle_models)
+    app.router.add_post("/models/switch", handle_model_switch)
+    app.router.add_post("/route_mode", handle_route_mode)
     app.router.add_post("/chat", handle_chat)
+    app.router.add_post("/chat/stream", handle_chat_stream)
     app.router.add_post("/chat_tool", handle_chat_tool)
+    app.router.add_get("/swarm/state", handle_swarm_state)
+    app.router.add_post("/swarm/heartbeat", handle_swarm_heartbeat)
+    app.router.add_post("/swarm/tasks", handle_swarm_task)
+    app.router.add_post("/swarm/approvals", handle_swarm_approval)
     runner = web.AppRunner(app)
     await runner.setup()
     site = web.TCPSite(runner, "127.0.0.1", port)
     await site.start()
     print(f"[Unified AI Router] Listening on http://127.0.0.1:{port}", flush=True)
+
+    # Warm up local voice LLM (llama3.2:3b) with num_ctx=2048 and keep_alive=-1
+    if ollama is not None:
+        try:
+            voice_model = os.getenv("JARVIS_VOICE_MODEL", "llama3.2:3b")
+            t0 = time.perf_counter()
+            client = ollama.AsyncClient(host="http://127.0.0.1:11434")
+            await client.chat(
+                model=voice_model,
+                messages=[{"role": "user", "content": "hi"}],
+                options={"num_ctx": 2048, "num_predict": 1, "num_thread": int(os.getenv("JARVIS_CPU_THREADS", "6"))},
+                keep_alive=-1,
+            )
+            print(f"[Unified AI Router] Warmed up {voice_model} in {(time.perf_counter()-t0)*1000:.1f}ms", flush=True)
+        except Exception as e:
+            print(f"[Unified AI Router] Warmup skipped: {e}", flush=True)
+
     import asyncio
     while True:
         await asyncio.sleep(3600)

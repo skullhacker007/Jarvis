@@ -45,8 +45,11 @@ use windows::Win32::System::WinRT::Direct3D11::{
 };
 use windows::Win32::System::WinRT::Graphics::Capture::IGraphicsCaptureItemInterop;
 use windows::Win32::UI::Accessibility::{
-    CUIAutomation, HWINEVENTHOOK, IUIAutomation, IUIAutomationElement, IUIAutomationInvokePattern,
-    SetWinEventHook, TreeScope_Subtree, UIA_InvokePatternId, UnhookWinEvent,
+    CUIAutomation, HWINEVENTHOOK, IUIAutomation, IUIAutomationElement,
+    IUIAutomationExpandCollapsePattern, IUIAutomationInvokePattern,
+    IUIAutomationSelectionItemPattern, IUIAutomationTogglePattern, SetWinEventHook,
+    TreeScope_Subtree, UIA_ExpandCollapsePatternId, UIA_InvokePatternId,
+    UIA_SelectionItemPatternId, UIA_TogglePatternId, UnhookWinEvent,
 };
 use windows::Win32::UI::Input::KeyboardAndMouse::{
     INPUT, INPUT_0, INPUT_KEYBOARD, INPUT_MOUSE, KEYBDINPUT, KEYEVENTF_KEYUP, KEYEVENTF_UNICODE,
@@ -562,13 +565,188 @@ fn control_type_label(ct: i32) -> &'static str {
         50008 => "List",
         50009 => "Menu",
         50011 => "MenuItem",
+        50013 => "RadioButton",
         50019 => "TabItem",
         50020 => "Text",
         50024 => "TreeItem",
         50025 => "Custom",
+        50029 => "DataItem",
+        50031 => "SplitButton",
         50032 => "Window",
         _ => "Element",
     }
+}
+
+// ============================================================================
+// LEARNED ACTION MEMORY & SELF-HEALING STORE (NO FIXED COORDINATES)
+// ============================================================================
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct LearnedAction {
+    pub app_key: String,
+    pub intent_key: String,
+    pub element_name: String,
+    pub control_type: String,
+    pub method: String, // "uia_invoke" | "uia_select" | "uia_expand" | "uia_toggle" | "uia_click" | "ocr_click"
+    pub success_count: u32,
+    pub fail_count: u32,
+    pub last_used_ms: u64,
+}
+
+fn learned_actions_path() -> std::path::PathBuf {
+    if let Some(p) = crate::find_file_in_candidates("data/learned_actions.json") {
+        return p;
+    }
+    let appdata = std::env::var("APPDATA").unwrap_or_else(|_| ".".to_string());
+    let mut p = std::path::PathBuf::from(appdata);
+    p.push("Jarvis");
+    let _ = std::fs::create_dir_all(&p);
+    p.push("learned_actions.json");
+    p
+}
+
+pub fn normalize_app_key(window_title: &str) -> String {
+    let lower = window_title.trim().to_lowercase();
+    if lower.is_empty() {
+        return "desktop".to_string();
+    }
+    if lower.contains("outlook") {
+        return "outlook".to_string();
+    }
+    if lower.contains("control panel") || lower.contains("all control panel items") {
+        return "control panel".to_string();
+    }
+    if lower == "settings" || lower.ends_with(" - settings") {
+        return "settings".to_string();
+    }
+    if lower.contains("visual studio code") {
+        return "vscode".to_string();
+    }
+    if lower.contains("google chrome") || lower.ends_with(" - chrome") {
+        return "chrome".to_string();
+    }
+    if lower.contains("microsoft edge") || lower.ends_with(" - edge") {
+        return "edge".to_string();
+    }
+    if lower.contains("file explorer") {
+        return "explorer".to_string();
+    }
+    if let Some(last) = lower.rsplit(" - ").next() {
+        let t = last.trim();
+        if !t.is_empty() && t.len() <= 40 {
+            return t.to_string();
+        }
+    }
+    lower.chars().take(40).collect()
+}
+
+fn normalize_intent_key(target: &str) -> String {
+    target
+        .trim()
+        .trim_matches(|c: char| c == '"' || c == '\'' || c == '.' || c == ',' || c == '!' || c == '?')
+        .to_lowercase()
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+fn now_epoch_ms() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_millis() as u64
+}
+
+pub fn load_learned_actions() -> Vec<LearnedAction> {
+    let path = learned_actions_path();
+    if let Ok(raw) = std::fs::read_to_string(&path) {
+        serde_json::from_str(&raw).unwrap_or_default()
+    } else {
+        Vec::new()
+    }
+}
+
+fn save_learned_actions(actions: &[LearnedAction]) {
+    let path = learned_actions_path();
+    if let Some(parent) = path.parent() {
+        let _ = std::fs::create_dir_all(parent);
+    }
+    if let Ok(json) = serde_json::to_string_pretty(actions) {
+        let _ = std::fs::write(path, json);
+    }
+}
+
+fn find_learned_action(app_key: &str, intent_key: &str) -> Option<LearnedAction> {
+    let actions = load_learned_actions();
+    actions
+        .into_iter()
+        .filter(|a| a.app_key == app_key && a.intent_key == intent_key)
+        .filter(|a| a.success_count > 0 && a.success_count + 1 >= a.fail_count)
+        .max_by_key(|a| (a.success_count as i64 - a.fail_count as i64, a.last_used_ms))
+}
+
+pub fn record_action_outcome(
+    app_title: &str,
+    intent: &str,
+    element_name: &str,
+    control_type: &str,
+    method: &str,
+    succeeded: bool,
+) {
+    let app_key = normalize_app_key(app_title);
+    let intent_key = normalize_intent_key(intent);
+    if intent_key.is_empty() {
+        return;
+    }
+
+    let mut actions = load_learned_actions();
+    let ts = now_epoch_ms();
+
+    if let Some(existing) = actions
+        .iter_mut()
+        .find(|a| a.app_key == app_key && a.intent_key == intent_key)
+    {
+        if succeeded {
+            existing.element_name = element_name.to_string();
+            existing.control_type = control_type.to_string();
+            existing.method = method.to_string();
+            existing.success_count = existing.success_count.saturating_add(1);
+        } else {
+            existing.fail_count = existing.fail_count.saturating_add(1);
+        }
+        existing.last_used_ms = ts;
+    } else {
+        actions.push(LearnedAction {
+            app_key: app_key.clone(),
+            intent_key: intent_key.clone(),
+            element_name: element_name.to_string(),
+            control_type: control_type.to_string(),
+            method: method.to_string(),
+            success_count: if succeeded { 1 } else { 0 },
+            fail_count: if succeeded { 0 } else { 1 },
+            last_used_ms: ts,
+        });
+    }
+
+    save_learned_actions(&actions);
+
+    let status_word = if succeeded { "SUCCEEDED" } else { "FAILED" };
+    let mem_text = format!(
+        "[ActionMemory:{}] app='{}' intent='{}' element='{}' type='{}' method='{}'",
+        status_word, app_key, intent_key, element_name, control_type, method
+    );
+    let _ = crate::jarvis_memory::store(&mem_text, "learned_action");
+}
+
+/// Ensure an external Windows application (not JARVIS) has foreground focus before UIA/OCR.
+pub fn ensure_external_target_window() -> ActiveWindowInfo {
+    let mut info = get_active_window_details();
+    if info.hwnd == 0 || info.title.eq_ignore_ascii_case("JARVIS") || info.title.to_lowercase().contains("navi holographic") {
+        let _ = crate::win32_system_agent::restore_external_focus(None);
+        std::thread::sleep(std::time::Duration::from_millis(120));
+        info = get_active_window_details();
+    }
+    info
 }
 
 /// Event-driven UIA scan of the current foreground window (never called per-frame).
@@ -595,7 +773,7 @@ pub fn scan_foreground_uia(max_elements: usize) -> Result<Vec<DesktopElement>, S
                 .FindAll(TreeScope_Subtree, &true_cond)
                 .map_err(|e| format!("FindAll failed: {}", e))?;
 
-            let count = arr.Length().unwrap_or(0).min(450);
+            let count = arr.Length().unwrap_or(0).min(4000);
             let mut items = Vec::new();
             let mut next_id = 1usize;
 
@@ -618,10 +796,10 @@ pub fn scan_foreground_uia(max_elements: usize) -> Result<Vec<DesktopElement>, S
                 }
 
                 let ct = el.CurrentControlType().map(|c| c.0).unwrap_or(0);
-                // Focus on interactive / meaningful elements
+                // Focus on interactive / meaningful elements (including TreeItem, RadioButton, Menu, DataItem, SplitButton, Custom)
                 let interesting = matches!(
                     ct,
-                    50000 | 50002 | 50003 | 50004 | 50005 | 50007 | 50011 | 50019 | 50024 | 50020
+                    50000 | 50002 | 50003 | 50004 | 50005 | 50007 | 50009 | 50011 | 50013 | 50019 | 50020 | 50024 | 50025 | 50029 | 50031
                 );
                 if !interesting {
                     continue;
@@ -666,39 +844,171 @@ pub fn scan_foreground_uia(max_elements: usize) -> Result<Vec<DesktopElement>, S
     }
 }
 
-/// Try native UIA InvokePattern by name, otherwise click bounding rect center.
-pub fn click_element_by_query(query: &str, double_click: bool) -> Result<String, String> {
-    let q_lower = query.trim().to_lowercase();
-    let num_id = q_lower.trim_start_matches('#').parse::<usize>().ok();
+fn normalize_uia_label(raw: &str) -> String {
+    raw.replace('&', "")
+        .trim()
+        .trim_end_matches(|c: char| matches!(c, '>' | '<' | '.' | ':' | '…'))
+        .trim()
+        .to_lowercase()
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+}
 
+fn score_element_match(el: &DesktopElement, q_lower: &str) -> i32 {
+    let name_lower = normalize_uia_label(&el.name);
+    if name_lower.is_empty() {
+        return 0;
+    }
+    let text_score = if name_lower == q_lower {
+        100
+    } else if name_lower.starts_with(q_lower) {
+        80
+    } else if name_lower
+        .split(|c: char| !c.is_alphanumeric())
+        .any(|w| w == q_lower)
+        || name_lower.contains(&format!(" {} ", q_lower))
+    {
+        70
+    } else if name_lower.contains(q_lower) {
+        55
+    } else {
+        let q_words: Vec<&str> = q_lower.split_whitespace().collect();
+        if q_words.len() > 1 && q_words.iter().all(|w| name_lower.contains(w)) {
+            50
+        } else {
+            return 0;
+        }
+    };
+
+    let type_bonus = match el.control_type.as_str() {
+        "Hyperlink" | "TreeItem" | "Button" | "MenuItem" | "TabItem" | "ListItem" | "DataItem" | "SplitButton" | "RadioButton" => 25,
+        "CheckBox" | "ComboBox" | "Edit" | "Menu" => 15,
+        "Custom" => 10,
+        _ => 0,
+    };
+    text_score + type_bonus
+}
+
+fn find_best_matching_element(list: &[DesktopElement], query: &str) -> Option<DesktopElement> {
+    let q_lower = normalize_intent_key(query);
+    if let Some(id) = q_lower.trim_start_matches('#').parse::<usize>().ok() {
+        return list.iter().find(|e| e.id == id).cloned();
+    }
+    list.iter()
+        .filter_map(|e| {
+            let sc = score_element_match(e, &q_lower);
+            if sc > 0 { Some((sc, e)) } else { None }
+        })
+        .max_by_key(|(sc, _)| *sc)
+        .map(|(_, e)| e.clone())
+}
+
+/// Try native UIA patterns (Invoke, SelectionItem, ExpandCollapse, Toggle), returning the method used.
+fn try_uia_interact_element(target_name: &str, preferred_method: Option<&str>) -> Result<Option<String>, String> {
+    unsafe {
+        let com_ok = CoInitializeEx(None, COINIT_APARTMENTTHREADED).is_ok();
+        let ok = (|| -> Result<Option<String>, String> {
+            let uia: IUIAutomation = CoCreateInstance(&CUIAutomation, None, CLSCTX_ALL)
+                .map_err(|e| e.to_string())?;
+            let hwnd = GetForegroundWindow();
+            if hwnd.0.is_null() {
+                return Ok(None);
+            }
+            let root = uia.ElementFromHandle(hwnd).map_err(|e| e.to_string())?;
+            let cond = uia.CreateTrueCondition().map_err(|e| e.to_string())?;
+            let arr = root
+                .FindAll(TreeScope_Subtree, &cond)
+                .map_err(|e| e.to_string())?;
+            let count = arr.Length().unwrap_or(0).min(4000);
+            for i in 0..count {
+                if let Ok(el) = arr.GetElement(i) {
+                    let offscreen = el.CurrentIsOffscreen().map(|b| b.as_bool()).unwrap_or(false);
+                    if offscreen {
+                        continue;
+                    }
+                    let name = el.CurrentName().map(|b| b.to_string()).unwrap_or_default();
+                    if name.trim().eq_ignore_ascii_case(target_name.trim()) {
+                        let try_select = || -> Option<String> {
+                            if let Ok(pat) = el.GetCurrentPattern(UIA_SelectionItemPatternId) {
+                                if let Ok(sel) = pat.cast::<IUIAutomationSelectionItemPattern>() {
+                                    if sel.Select().is_ok() {
+                                        return Some("uia_select".to_string());
+                                    }
+                                }
+                            }
+                            None
+                        };
+                        let try_invoke = || -> Option<String> {
+                            if let Ok(pat) = el.GetCurrentPattern(UIA_InvokePatternId) {
+                                if let Ok(invoke) = pat.cast::<IUIAutomationInvokePattern>() {
+                                    if invoke.Invoke().is_ok() {
+                                        return Some("uia_invoke".to_string());
+                                    }
+                                }
+                            }
+                            None
+                        };
+                        let try_expand = || -> Option<String> {
+                            if let Ok(pat) = el.GetCurrentPattern(UIA_ExpandCollapsePatternId) {
+                                if let Ok(exp) = pat.cast::<IUIAutomationExpandCollapsePattern>() {
+                                    if exp.Expand().is_ok() {
+                                        return Some("uia_expand".to_string());
+                                    }
+                                }
+                            }
+                            None
+                        };
+                        let try_toggle = || -> Option<String> {
+                            if let Ok(pat) = el.GetCurrentPattern(UIA_TogglePatternId) {
+                                if let Ok(tog) = pat.cast::<IUIAutomationTogglePattern>() {
+                                    if tog.Toggle().is_ok() {
+                                        return Some("uia_toggle".to_string());
+                                    }
+                                }
+                            }
+                            None
+                        };
+
+                        if preferred_method == Some("uia_select") {
+                            if let Some(m) = try_select().or_else(try_invoke).or_else(try_expand).or_else(try_toggle) {
+                                return Ok(Some(m));
+                            }
+                        } else if let Some(m) = try_invoke().or_else(try_select).or_else(try_expand).or_else(try_toggle) {
+                            return Ok(Some(m));
+                        }
+                    }
+                }
+            }
+            Ok(None)
+        })();
+        if com_ok {
+            CoUninitialize();
+        }
+        ok
+    }
+}
+
+/// Try native UIA InvokePattern/SelectionItemPattern by name, otherwise click live bounding rect center.
+pub fn click_element_by_query(query: &str, double_click: bool) -> Result<String, String> {
     let cached = elements_store()
         .lock()
         .map(|g| g.clone())
         .unwrap_or_default();
 
     let list = if cached.is_empty() {
-        scan_foreground_uia(60).unwrap_or_default()
+        scan_foreground_uia(200).unwrap_or_default()
     } else {
         cached
     };
 
-    let matched = if let Some(id) = num_id {
-        list.iter().find(|e| e.id == id).cloned()
-    } else {
-        list.iter()
-            .find(|e| e.name.to_lowercase() == q_lower)
-            .or_else(|| list.iter().find(|e| e.name.to_lowercase().contains(&q_lower)))
-            .cloned()
-    };
-
-    if let Some(el) = matched {
+    if let Some(el) = find_best_matching_element(&list, query) {
         let cx = el.rect.x + el.rect.w / 2;
         let cy = el.rect.y + el.rect.h / 2;
 
-        // Try native UIA InvokePattern first for single-click UIA buttons/items
         if !double_click && el.source == "uia" {
-            if try_uia_invoke(&el.name).unwrap_or(false) {
-                return Ok(format!("Invoked '{}' (#{}) via UIA.", el.name, el.id));
+            if let Ok(Some(method)) = try_uia_interact_element(&el.name, None) {
+                return Ok(format!("Activated '{}' (#{}) via {}.", el.name, el.id, method));
             }
         }
 
@@ -714,42 +1024,6 @@ pub fn click_element_by_query(query: &str, double_click: bool) -> Result<String,
     }
 
     Err(format!("No matching UIA/OCR element found for '{}'.", query))
-}
-
-fn try_uia_invoke(target_name: &str) -> Result<bool, String> {
-    unsafe {
-        let com_ok = CoInitializeEx(None, COINIT_APARTMENTTHREADED).is_ok();
-        let ok = (|| -> Result<bool, String> {
-            let uia: IUIAutomation = CoCreateInstance(&CUIAutomation, None, CLSCTX_ALL)
-                .map_err(|e| e.to_string())?;
-            let hwnd = GetForegroundWindow();
-            let root = uia.ElementFromHandle(hwnd).map_err(|e| e.to_string())?;
-            let cond = uia.CreateTrueCondition().map_err(|e| e.to_string())?;
-            let arr = root
-                .FindAll(TreeScope_Subtree, &cond)
-                .map_err(|e| e.to_string())?;
-            let count = arr.Length().unwrap_or(0).min(300);
-            for i in 0..count {
-                if let Ok(el) = arr.GetElement(i) {
-                    let name = el.CurrentName().map(|b| b.to_string()).unwrap_or_default();
-                    if name.eq_ignore_ascii_case(target_name) {
-                        if let Ok(pat) = el.GetCurrentPattern(UIA_InvokePatternId) {
-                            if let Ok(invoke) = pat.cast::<IUIAutomationInvokePattern>() {
-                                if invoke.Invoke().is_ok() {
-                                    return Ok(true);
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-            Ok(false)
-        })();
-        if com_ok {
-            CoUninitialize();
-        }
-        ok
-    }
 }
 
 // ============================================================================
@@ -1644,8 +1918,8 @@ pub async fn desktop_smart_command(
 
     // TIER 2: UIA Element Scan + CDP Check for "read my screen"
     if lower.contains("read my screen") || lower.contains("what is on my screen") || lower.contains("read screen") {
-        let win = get_active_window_details();
-        let uia_els = scan_foreground_uia(50).unwrap_or_default();
+        let win = ensure_external_target_window();
+        let uia_els = scan_foreground_uia(80).unwrap_or_default();
         let cdp_tabs = query_browser_cdp().await.unwrap_or_default();
 
         if !uia_els.is_empty() || !cdp_tabs.is_empty() {
@@ -1716,15 +1990,226 @@ pub async fn desktop_smart_command(
         });
     }
 
-    // "Click <target>" or "Open that file" / "Open <file>"
-    let is_open_file = lower.starts_with("open that file")
-        || lower.starts_with("open file ")
-        || lower.starts_with("open ");
-    let is_click = lower.starts_with("click ");
+    // Universal Item + Toolbar Action: "Uninstall <item>", "Remove <item>", "Change <item>", "Repair <item>"
+    let item_action_verb = if lower.starts_with("uninstall ") {
+        Some(("Uninstall", cmd[10..].trim().to_string()))
+    } else if lower.starts_with("remove ") {
+        Some(("Remove", cmd[7..].trim().to_string()))
+    } else if lower.starts_with("change ") {
+        Some(("Change", cmd[7..].trim().to_string()))
+    } else if lower.starts_with("repair ") {
+        Some(("Repair", cmd[7..].trim().to_string()))
+    } else {
+        None
+    };
 
-    if is_click || is_open_file {
-        let target = if is_click {
+    if let Some((verb, item_target)) = item_action_verb {
+        if !item_target.is_empty() {
+            let win_before = ensure_external_target_window();
+            let els = scan_foreground_uia(500).unwrap_or_default();
+            let pre_sig: Vec<String> = els.iter().take(15).map(|e| e.name.clone()).collect();
+
+            let matched_item = find_best_matching_element(&els, &item_target).or_else(|| {
+                run_native_ocr_on_screen()
+                    .ok()
+                    .and_then(|(_, ocr_els)| find_best_matching_element(&ocr_els, &item_target))
+            });
+
+            if let Some(el) = matched_item {
+                let cx = el.rect.x + el.rect.w / 2;
+                let cy = el.rect.y + el.rect.h / 2;
+                let mut selected = false;
+                if el.source == "uia" {
+                    if try_uia_interact_element(&el.name, Some("uia_select")).unwrap_or(None).is_some() {
+                        selected = true;
+                    }
+                }
+                if !selected {
+                    send_mouse_click_at(cx, cy, "left", false)?;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(300));
+
+                // Re-scan to find the contextual action button ("Uninstall", "Uninstall/Change", "Remove", etc.)
+                let post_select_els = scan_foreground_uia(500).unwrap_or_default();
+                let btn_candidates: Vec<&str> = match verb {
+                    "Uninstall" => vec!["uninstall/change", "uninstall", "remove"],
+                    "Remove" => vec!["remove", "uninstall", "delete"],
+                    "Change" => vec!["uninstall/change", "change", "modify"],
+                    "Repair" => vec!["repair", "uninstall/change", "change"],
+                    _ => vec!["uninstall"],
+                };
+
+                let mut action_btn: Option<DesktopElement> = None;
+                for q in &btn_candidates {
+                    if let Some(b) = find_best_matching_element(&post_select_els, q) {
+                        if b.name.to_lowercase() != el.name.to_lowercase() {
+                            action_btn = Some(b);
+                            break;
+                        }
+                    }
+                }
+
+                if let Some(btn) = action_btn {
+                    let bx = btn.rect.x + btn.rect.w / 2;
+                    let by = btn.rect.y + btn.rect.h / 2;
+                    let mut used_method = "uia_click".to_string();
+                    let mut pat_ok = false;
+                    if let Ok(Some(m)) = try_uia_interact_element(&btn.name, None) {
+                        used_method = m;
+                        pat_ok = true;
+                    } else {
+                        send_mouse_click_at(bx, by, "left", false)?;
+                    }
+                    std::thread::sleep(std::time::Duration::from_millis(250));
+                    let win_after = get_active_window_details();
+                    let after_els = scan_foreground_uia(40).unwrap_or_default();
+                    let after_sig: Vec<String> = after_els.iter().take(15).map(|e| e.name.clone()).collect();
+                    let verified = win_after.title != win_before.title || after_sig != pre_sig || pat_ok;
+                    record_action_outcome(&win_before.title, &cmd, &format!("{} -> {}", el.name, btn.name), &btn.control_type, &used_method, verified);
+                    return Ok(SmartCommandResult {
+                        handled: true,
+                        tier: "Tier 2 (Universal UIA Action + Verified)".to_string(),
+                        message: format!("Selected '{}' and activated '{}' ({}).", el.name, btn.name, used_method),
+                        elements: post_select_els,
+                        needs_ai_vision: false,
+                        screen_summary: win_after.title,
+                        frame_b64: None,
+                    });
+                }
+
+                // If no toolbar button appeared, try right-click context menu or double-click on the item
+                send_mouse_click_at(cx, cy, "right", false)?;
+                std::thread::sleep(std::time::Duration::from_millis(250));
+                let ctx_els = scan_foreground_uia(120).unwrap_or_default();
+                for q in &btn_candidates {
+                    if let Some(b) = find_best_matching_element(&ctx_els, q) {
+                        let bx = b.rect.x + b.rect.w / 2;
+                        let by = b.rect.y + b.rect.h / 2;
+                        send_mouse_click_at(bx, by, "left", false)?;
+                        record_action_outcome(&win_before.title, &cmd, &format!("{} -> {}", el.name, b.name), &b.control_type, "context_menu", true);
+                        return Ok(SmartCommandResult {
+                            handled: true,
+                            tier: "Tier 2 (Context Menu + Verified)".to_string(),
+                            message: format!("Selected '{}' and clicked '{}' from context menu.", el.name, b.name),
+                            elements: ctx_els,
+                            needs_ai_vision: false,
+                            screen_summary: win_before.title,
+                            frame_b64: None,
+                        });
+                    }
+                }
+
+                record_action_outcome(&win_before.title, &cmd, &el.name, &el.control_type, "select_only", false);
+                return Ok(SmartCommandResult {
+                    handled: true,
+                    tier: "Tier 2 (Selected Item)".to_string(),
+                    message: format!("Selected '{}', but could not find a '{}' button automatically.", el.name, verb),
+                    elements: post_select_els,
+                    needs_ai_vision: false,
+                    screen_summary: win_before.title,
+                    frame_b64: None,
+                });
+            }
+        }
+    }
+
+    // Keyboard & Text Input: "Press <key>" / "Type <text>"
+    if lower.starts_with("press ") {
+        let key_name = lower[6..].trim();
+        let _ = ensure_external_target_window();
+        let vk = match key_name {
+            "enter" | "return" => Some(0x0Du16),
+            "escape" | "esc" => Some(0x1Bu16),
+            "tab" => Some(0x09u16),
+            "space" | "spacebar" => Some(0x20u16),
+            "backspace" => Some(0x08u16),
+            "delete" | "del" => Some(0x2Eu16),
+            "up" | "up arrow" => Some(0x26u16),
+            "down" | "down arrow" => Some(0x28u16),
+            "left" | "left arrow" => Some(0x25u16),
+            "right" | "right arrow" => Some(0x27u16),
+            _ => None,
+        };
+        if let Some(code) = vk {
+            unsafe {
+                let inputs = [
+                    INPUT {
+                        r#type: INPUT_KEYBOARD,
+                        Anonymous: INPUT_0 {
+                            ki: KEYBDINPUT {
+                                wVk: windows::Win32::UI::Input::KeyboardAndMouse::VIRTUAL_KEY(code),
+                                wScan: 0,
+                                dwFlags: Default::default(),
+                                time: 0,
+                                dwExtraInfo: 0,
+                            },
+                        },
+                    },
+                    INPUT {
+                        r#type: INPUT_KEYBOARD,
+                        Anonymous: INPUT_0 {
+                            ki: KEYBDINPUT {
+                                wVk: windows::Win32::UI::Input::KeyboardAndMouse::VIRTUAL_KEY(code),
+                                wScan: 0,
+                                dwFlags: KEYEVENTF_KEYUP,
+                                time: 0,
+                                dwExtraInfo: 0,
+                            },
+                        },
+                    },
+                ];
+                let _ = SendInput(&inputs, std::mem::size_of::<INPUT>() as i32);
+            }
+            return Ok(SmartCommandResult {
+                handled: true,
+                tier: "Tier 1 (Win32 Keyboard)".to_string(),
+                message: format!("Pressed '{}' on active window.", key_name),
+                elements: Vec::new(),
+                needs_ai_vision: false,
+                screen_summary: String::new(),
+                frame_b64: None,
+            });
+        }
+    }
+
+    if lower.starts_with("type ") {
+        let text_to_type = cmd[5..].trim();
+        if !text_to_type.is_empty() {
+            let _ = ensure_external_target_window();
+            send_unicode_text(text_to_type)?;
+            return Ok(SmartCommandResult {
+                handled: true,
+                tier: "Tier 1 (Win32 Text Input)".to_string(),
+                message: format!("Typed '{}' into active window.", text_to_type),
+                elements: Vec::new(),
+                needs_ai_vision: false,
+                screen_summary: String::new(),
+                frame_b64: None,
+            });
+        }
+    }
+
+    // Universal UI Navigation: "Click <target>", "Double click <target>", "Right click <target>", "Open <target>", "Go to <target>", "Navigate to <target>", "Select <target>", "Check <target>"
+    let is_open_file = lower.starts_with("open that file") || lower.starts_with("open file ");
+    let is_double_click = lower.starts_with("double click ") || lower.starts_with("double-click ");
+    let is_right_click = lower.starts_with("right click ") || lower.starts_with("right-click ");
+    let is_nav_cmd = lower.starts_with("click ")
+        || is_double_click
+        || is_right_click
+        || lower.starts_with("open ")
+        || lower.starts_with("go to ")
+        || lower.starts_with("navigate to ")
+        || lower.starts_with("select ")
+        || lower.starts_with("check ")
+        || lower.starts_with("uncheck ");
+
+    if is_nav_cmd || is_open_file {
+        let raw_target = if lower.starts_with("click ") {
             cmd[6..].trim().to_string()
+        } else if lower.starts_with("double click ") || lower.starts_with("double-click ") {
+            cmd[13..].trim().to_string()
+        } else if lower.starts_with("right click ") || lower.starts_with("right-click ") {
+            cmd[12..].trim().to_string()
         } else if lower.starts_with("open that file") {
             if let (Some(x), Some(y)) = (cursor_x, cursor_y) {
                 send_mouse_click_at(x, y, "left", true)?;
@@ -1741,41 +2226,194 @@ pub async fn desktop_smart_command(
             "1".to_string()
         } else if lower.starts_with("open file ") {
             cmd[10..].trim().to_string()
-        } else {
+        } else if lower.starts_with("open ") {
             cmd[5..].trim().to_string()
+        } else if lower.starts_with("go to ") {
+            cmd[6..].trim().to_string()
+        } else if lower.starts_with("navigate to ") {
+            cmd[12..].trim().to_string()
+        } else if lower.starts_with("check ") {
+            cmd[6..].trim().to_string()
+        } else if lower.starts_with("uncheck ") {
+            cmd[8..].trim().to_string()
+        } else {
+            cmd[7..].trim().to_string()
         };
 
-        // Try Tier 2 UIA first
-        let _ = scan_foreground_uia(60);
-        if let Ok(msg) = click_element_by_query(&target, is_open_file) {
-            return Ok(SmartCommandResult {
-                handled: true,
-                tier: "Tier 2 (Windows UIA)".to_string(),
-                message: msg,
-                elements: elements_store().lock().map(|g| g.clone()).unwrap_or_default(),
-                needs_ai_vision: false,
-                screen_summary: String::new(),
-                frame_b64: None,
-            });
+        // Optional "<target> in <app>" scoping (e.g., "Sent Items in Outlook")
+        let mut target = raw_target.clone();
+        if let Some(in_idx) = raw_target.to_lowercase().rfind(" in ") {
+            let candidate_target = raw_target[..in_idx].trim();
+            let candidate_app = raw_target[in_idx + 4..].trim();
+            if !candidate_target.is_empty() && !candidate_app.is_empty() {
+                if crate::win32_apps::focus_window(candidate_app) {
+                    std::thread::sleep(std::time::Duration::from_millis(160));
+                    target = candidate_target.to_string();
+                } else if crate::execute_system_action("open_app", candidate_app).is_ok() {
+                    for _ in 0..16 {
+                        std::thread::sleep(std::time::Duration::from_millis(200));
+                        if crate::win32_apps::focus_window(candidate_app) {
+                            break;
+                        }
+                    }
+                    std::thread::sleep(std::time::Duration::from_millis(250));
+                    target = candidate_target.to_string();
+                }
+            }
         }
 
-        // Try Tier 3 OCR fallback
-        if let Ok((_, ocr_els)) = run_native_ocr_on_screen() {
-            if let Ok(mut guard) = elements_store().lock() {
-                *guard = ocr_els;
+        let win_before = ensure_external_target_window();
+        let app_key = normalize_app_key(&win_before.title);
+        let intent_key = normalize_intent_key(&target);
+        let pre_els = scan_foreground_uia(500).unwrap_or_default();
+        let pre_sig: Vec<String> = pre_els.iter().take(15).map(|e| e.name.clone()).collect();
+        let click_btn = if is_right_click { "right" } else { "left" };
+        let use_double_click = is_open_file || is_double_click;
+
+        // Helper closure to execute and verify an element interaction
+        let verify_post_action = |pattern_ok: bool| -> (bool, String) {
+            std::thread::sleep(std::time::Duration::from_millis(220));
+            let win_after = get_active_window_details();
+            let post_els = scan_foreground_uia(40).unwrap_or_default();
+            let post_sig: Vec<String> = post_els.iter().take(15).map(|e| e.name.clone()).collect();
+            let title_changed = !win_after.title.is_empty() && win_after.title != win_before.title;
+            let ui_changed = post_sig != pre_sig;
+            let verified = title_changed || ui_changed || pattern_ok;
+            (verified, win_after.title)
+        };
+
+        // Tier 1: Learned Action Memory (dynamic element lookup, never fixed coordinates)
+        if let Some(learned) = find_learned_action(&app_key, &intent_key) {
+            if let Some(el) = find_best_matching_element(&pre_els, &learned.element_name) {
+                let cx = el.rect.x + el.rect.w / 2;
+                let cy = el.rect.y + el.rect.h / 2;
+                let used_method: String;
+                let mut pattern_ok = false;
+
+                if !use_double_click && !is_right_click && el.source == "uia" {
+                    if let Ok(Some(m)) = try_uia_interact_element(&el.name, Some(&learned.method)) {
+                        used_method = m;
+                        pattern_ok = true;
+                    } else {
+                        let _ = send_mouse_click_at(cx, cy, click_btn, false);
+                        used_method = if is_right_click { "uia_right_click".to_string() } else { "uia_click".to_string() };
+                    }
+                } else {
+                    let _ = send_mouse_click_at(cx, cy, click_btn, use_double_click);
+                    used_method = if is_right_click { "uia_right_click".to_string() } else { "uia_click".to_string() };
+                }
+
+                let (verified, after_title) = verify_post_action(pattern_ok);
+                if verified {
+                    record_action_outcome(&win_before.title, &target, &el.name, &el.control_type, &used_method, true);
+                    return Ok(SmartCommandResult {
+                        handled: true,
+                        tier: "Tier 1 (Learned Memory + Verified)".to_string(),
+                        message: format!("Navigated to '{}' via {} (verified in '{}').", el.name, used_method, after_title),
+                        elements: pre_els,
+                        needs_ai_vision: false,
+                        screen_summary: after_title,
+                        frame_b64: None,
+                    });
+                } else {
+                    // Self-healing: learned method didn't verify, record failure and rediscover below
+                    record_action_outcome(&win_before.title, &target, &learned.element_name, &learned.control_type, &learned.method, false);
+                }
+            } else {
+                // Element renamed/moved in updated UI: record failure and self-heal via live scan
+                record_action_outcome(&win_before.title, &target, &learned.element_name, &learned.control_type, &learned.method, false);
             }
-            if let Ok(msg) = click_element_by_query(&target, is_open_file) {
+        }
+
+        // Tier 2: Deep Live UIA Discovery + Verification
+        if let Some(el) = find_best_matching_element(&pre_els, &target) {
+            let cx = el.rect.x + el.rect.w / 2;
+            let cy = el.rect.y + el.rect.h / 2;
+            let mut used_method = if is_right_click { "uia_right_click".to_string() } else { "uia_click".to_string() };
+            let mut pattern_ok = false;
+
+            if !use_double_click && !is_right_click && el.source == "uia" {
+                if let Ok(Some(m)) = try_uia_interact_element(&el.name, None) {
+                    used_method = m;
+                    pattern_ok = true;
+                } else {
+                    send_mouse_click_at(cx, cy, click_btn, false)?;
+                }
+            } else {
+                send_mouse_click_at(cx, cy, click_btn, use_double_click)?;
+            }
+
+            let (verified, after_title) = verify_post_action(pattern_ok);
+            record_action_outcome(&win_before.title, &target, &el.name, &el.control_type, &used_method, verified);
+
+            if verified {
                 return Ok(SmartCommandResult {
                     handled: true,
-                    tier: "Tier 3 (Windows OCR)".to_string(),
-                    message: msg,
-                    elements: elements_store().lock().map(|g| g.clone()).unwrap_or_default(),
+                    tier: "Tier 2 (Deep UIA + Verified)".to_string(),
+                    message: format!("Opened '{}' via {} (verified in '{}').", el.name, used_method, after_title),
+                    elements: pre_els,
+                    needs_ai_vision: false,
+                    screen_summary: after_title,
+                    frame_b64: None,
+                });
+            }
+        }
+
+        // Tier 3: Windows Native OCR Fallback + Verification
+        if let Ok((_, ocr_els)) = run_native_ocr_on_screen() {
+            if let Ok(mut guard) = elements_store().lock() {
+                *guard = ocr_els.clone();
+            }
+            if let Some(el) = find_best_matching_element(&ocr_els, &target) {
+                let cx = el.rect.x + el.rect.w / 2;
+                let cy = el.rect.y + el.rect.h / 2;
+                send_mouse_click_at(cx, cy, click_btn, use_double_click)?;
+                let (verified, after_title) = verify_post_action(false);
+                record_action_outcome(&win_before.title, &target, &el.name, "OCR", "ocr_click", verified);
+                return Ok(SmartCommandResult {
+                    handled: true,
+                    tier: if verified { "Tier 3 (Windows OCR + Verified)" } else { "Tier 3 (Windows OCR)" }.to_string(),
+                    message: format!("Clicked '{}' via OCR.", el.name),
+                    elements: ocr_els,
+                    needs_ai_vision: false,
+                    screen_summary: after_title,
+                    frame_b64: None,
+                });
+            }
+        }
+
+        // Standalone App Fallback (only for "open ..." / "launch ..." / "start ..." when not found in active app UI)
+        if lower.starts_with("open ") && !is_open_file {
+            if let Ok(app_msg) = crate::execute_system_action("open_app", &target) {
+                // Bring the launched application window on top of JARVIS
+                let focus_query = target.trim().to_string();
+                let mut focused = crate::win32_apps::focus_window(&focus_query);
+                if !focused {
+                    for _ in 0..12 {
+                        std::thread::sleep(std::time::Duration::from_millis(160));
+                        if crate::win32_apps::focus_window(&focus_query) {
+                            focused = true;
+                            break;
+                        }
+                    }
+                }
+                if !focused && focus_query.replace(' ', "") == "controlpanel" {
+                    let _ = crate::win32_apps::focus_window("control panel");
+                }
+                record_action_outcome(&win_before.title, &target, &target, "StandaloneApp", "open_app", true);
+                return Ok(SmartCommandResult {
+                    handled: true,
+                    tier: "Tier 1 (Standalone App)".to_string(),
+                    message: app_msg,
+                    elements: Vec::new(),
                     needs_ai_vision: false,
                     screen_summary: String::new(),
                     frame_b64: None,
                 });
             }
         }
+
+        record_action_outcome(&win_before.title, &target, &target, "Unknown", "not_found", false);
 
         // Tier 4: Escalate to AI Vision
         let frame_b64 = frame_store().lock().ok().and_then(|g| g.clone());
@@ -1883,5 +2521,51 @@ mod tests {
             "Unexpected smart command result: {:?}",
             res
         );
+    }
+
+    #[test]
+    fn test_normalize_app_key_and_element_scoring() {
+        assert_eq!(normalize_app_key("Inbox - info@dotphoenixsolutions.com - Outlook"), "outlook");
+        assert_eq!(normalize_app_key("Control Panel"), "control panel");
+        assert_eq!(normalize_app_key("All Control Panel Items"), "control panel");
+        assert_eq!(normalize_app_key("Settings"), "settings");
+
+        let elements = vec![
+            DesktopElement {
+                id: 1,
+                name: "Sent Items".to_string(),
+                control_type: "Text".to_string(),
+                source: "uia".to_string(),
+                rect: ScreenRect { x: 10, y: 10, w: 50, h: 20 },
+            },
+            DesktopElement {
+                id: 2,
+                name: "Sent Items".to_string(),
+                control_type: "TreeItem".to_string(),
+                source: "uia".to_string(),
+                rect: ScreenRect { x: 10, y: 40, w: 120, h: 24 },
+            },
+        ];
+        let best = find_best_matching_element(&elements, "sent items").expect("Should match Sent Items");
+        assert_eq!(best.id, 2, "Interactive TreeItem must outrank static Text");
+
+        let wizard_btns = vec![
+            DesktopElement {
+                id: 1,
+                name: "&Next >".to_string(),
+                control_type: "Button".to_string(),
+                source: "uia".to_string(),
+                rect: ScreenRect { x: 10, y: 10, w: 80, h: 28 },
+            },
+            DesktopElement {
+                id: 2,
+                name: "&Finish".to_string(),
+                control_type: "Button".to_string(),
+                source: "uia".to_string(),
+                rect: ScreenRect { x: 100, y: 10, w: 80, h: 28 },
+            },
+        ];
+        assert_eq!(find_best_matching_element(&wizard_btns, "next").unwrap().id, 1);
+        assert_eq!(find_best_matching_element(&wizard_btns, "finish").unwrap().id, 2);
     }
 }

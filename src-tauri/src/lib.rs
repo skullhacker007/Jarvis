@@ -1,5 +1,6 @@
 mod permissions;
 mod desktop_intel;
+mod swarm;
 
 use serde::{Deserialize, Serialize};
 use tauri::Emitter;
@@ -199,6 +200,147 @@ pub mod jarvis_memory {
 
     pub fn clear() -> Result<(), String> {
         save_memories(&[])
+    }
+}
+
+pub mod conversation_memory {
+    use super::jarvis_memory::{cosine_similarity, text_to_hash_vector};
+    use serde::{Deserialize, Serialize};
+    use std::fs;
+    use std::path::PathBuf;
+
+    #[derive(Serialize, Deserialize, Clone, Debug)]
+    pub struct ConversationTurn {
+        pub id: String,
+        pub timestamp: u64,
+        pub mode: String,
+        pub model: String,
+        pub action: String,
+        pub prompt: String,
+        pub reply: String,
+        pub source: String,
+        #[serde(default)]
+        pub vector: Option<Vec<f32>>,
+    }
+
+    fn get_conversation_file_path() -> PathBuf {
+        if let Some(p) = super::find_file_in_candidates("data/conversation_history.json") {
+            return p;
+        }
+        let appdata = std::env::var("APPDATA").unwrap_or_else(|_| ".".to_string());
+        let mut path = PathBuf::from(appdata);
+        path.push("Jarvis");
+        let _ = fs::create_dir_all(&path);
+        path.push("conversation_history.json");
+        path
+    }
+
+    pub fn load_turns() -> Vec<ConversationTurn> {
+        let path = get_conversation_file_path();
+        if let Ok(content) = fs::read_to_string(path) {
+            serde_json::from_str(&content).unwrap_or_default()
+        } else {
+            Vec::new()
+        }
+    }
+
+    fn save_turns(turns: &[ConversationTurn]) {
+        let path = get_conversation_file_path();
+        if let Some(parent) = path.parent() {
+            let _ = fs::create_dir_all(parent);
+        }
+        if let Ok(json) = serde_json::to_string_pretty(turns) {
+            let _ = fs::write(path, json);
+        }
+    }
+
+    pub fn log_turn(
+        prompt: &str,
+        reply: &str,
+        action: &str,
+        model: &str,
+        mode: &str,
+        source: &str,
+    ) {
+        let clean_p = prompt.trim();
+        let clean_r = reply.trim();
+        if clean_p.is_empty() || clean_r.is_empty() {
+            return;
+        }
+
+        let ts = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_millis() as u64;
+
+        let combined = format!("{} {}", clean_p, clean_r);
+        let vec = text_to_hash_vector(&combined, 128);
+
+        let mut turns = load_turns();
+        turns.push(ConversationTurn {
+            id: format!("conv_{}", ts),
+            timestamp: ts,
+            mode: mode.to_string(),
+            model: model.to_string(),
+            action: action.to_string(),
+            prompt: clean_p.to_string(),
+            reply: clean_r.to_string(),
+            source: source.to_string(),
+            vector: Some(vec),
+        });
+
+        if turns.len() > 500 {
+            let drain_count = turns.len() - 500;
+            turns.drain(0..drain_count);
+        }
+        save_turns(&turns);
+
+        if action.eq_ignore_ascii_case("none") || action.is_empty() {
+            let mem_entry = format!("[Conv:{}] Q: {} | A: {}", mode, clean_p, clean_r);
+            let _ = super::jarvis_memory::store(&mem_entry, "conversation");
+        }
+    }
+
+    pub fn build_context_snippet(query: &str, max_recent: usize, max_relevant: usize) -> String {
+        let turns = load_turns();
+        if turns.is_empty() {
+            return String::new();
+        }
+
+        let mut selected_ids: Vec<String> = Vec::new();
+        let mut lines: Vec<String> = Vec::new();
+
+        // 1. Most recent turns for immediate continuity
+        for t in turns.iter().rev().take(max_recent).rev() {
+            selected_ids.push(t.id.clone());
+            lines.push(format!("- User: {} | JARVIS: {}", t.prompt, t.reply));
+        }
+
+        // 2. Semantically relevant past turns for long-term recall
+        let q_vec = text_to_hash_vector(query, 128);
+        let mut scored: Vec<(f32, &ConversationTurn)> = turns
+            .iter()
+            .filter(|t| !selected_ids.contains(&t.id))
+            .filter_map(|t| {
+                let sim = t.vector.as_ref().map(|v| cosine_similarity(&q_vec, v)).unwrap_or(0.0);
+                if sim > 0.22 {
+                    Some((sim, t))
+                } else {
+                    None
+                }
+            })
+            .collect();
+        scored.sort_by(|a, b| b.0.partial_cmp(&a.0).unwrap_or(std::cmp::Ordering::Equal));
+
+        for (_, t) in scored.into_iter().take(max_relevant) {
+            lines.push(format!("- [Past] User: {} | JARVIS: {}", t.prompt, t.reply));
+        }
+
+        if lines.is_empty() {
+            String::new()
+        } else {
+            format!("Recent & Relevant Conversation Context:\n{}", lines.join("\n"))
+        }
     }
 }
 
@@ -569,7 +711,7 @@ pub fn airdrop_file_to_phone(file_path: &str) -> Result<String, String> {
     }
 }
 
-fn get_candidate_paths(relative_path: &str) -> Vec<std::path::PathBuf> {
+pub(crate) fn get_candidate_paths(relative_path: &str) -> Vec<std::path::PathBuf> {
     let mut candidates = vec![
         std::path::PathBuf::from(relative_path),
         std::path::PathBuf::from(".").join(relative_path),
@@ -588,7 +730,7 @@ fn get_candidate_paths(relative_path: &str) -> Vec<std::path::PathBuf> {
     candidates
 }
 
-fn find_file_in_candidates(relative_path: &str) -> Option<std::path::PathBuf> {
+pub(crate) fn find_file_in_candidates(relative_path: &str) -> Option<std::path::PathBuf> {
     for p in get_candidate_paths(relative_path) {
         if p.exists() {
             return Some(p);
@@ -685,6 +827,14 @@ fn get_nvidia_model() -> String {
     get_env_or_file_key("NVIDIA_MODEL").unwrap_or_else(|| "meta/llama-3.3-70b-instruct".to_string())
 }
 
+fn get_sarvam_api_key() -> String {
+    get_env_or_file_key("SARVAM_API_KEY").unwrap_or_default()
+}
+
+fn get_sarvam_model() -> String {
+    get_env_or_file_key("SARVAM_MODEL").unwrap_or_else(|| "sarvam-m".to_string())
+}
+
 fn get_gemini_api_key() -> String {
     get_env_or_file_key("GEMINI_API_KEY").unwrap_or_default()
 }
@@ -698,9 +848,14 @@ fn get_groq_api_key() -> String {
 }
 
 fn get_ollama_base_url() -> String {
-    get_env_or_file_key("OLLAMA_BASE_URL")
+    let raw = get_env_or_file_key("OLLAMA_BASE_URL")
         .map(|u| u.trim_end_matches('/').to_string())
-        .unwrap_or_else(|| "http://127.0.0.1:11434".to_string())
+        .unwrap_or_else(|| "http://127.0.0.1:11434".to_string());
+    if raw.contains("127.0.0.1") || raw.contains("localhost") {
+        raw.replace("localhost", "127.0.0.1")
+    } else {
+        "http://127.0.0.1:11434".to_string()
+    }
 }
 
 fn get_ollama_chat_url() -> String {
@@ -711,14 +866,32 @@ fn get_ollama_ps_url() -> String {
     format!("{}/api/ps", get_ollama_base_url())
 }
 
+fn spawn_prewarm_ollama(client: reqwest::Client, model_name: String) {
+    let clean = model_name.trim().to_string();
+    if clean.is_empty() || clean.contains('/') {
+        return;
+    }
+    let gen_url = format!("{}/api/generate", get_ollama_base_url());
+    tauri::async_runtime::spawn(async move {
+        let payload = serde_json::json!({
+            "model": clean,
+            "prompt": "",
+            "keep_alive": "-1",
+            "stream": false
+        });
+        let req = add_navi_headers(client.post(&gen_url).timeout(Duration::from_secs(20)));
+        let _ = req.json(&payload).send().await;
+    });
+}
+
 fn get_ollama_model_name() -> String {
-    get_env_or_file_key("OLLAMA_MODEL").unwrap_or_else(|| "llama3.2:3b".to_string())
+    get_env_or_file_key("OLLAMA_MODEL").unwrap_or_else(|| "qwen3.6:35b-a3b".to_string())
 }
 
 fn get_ai_provider() -> String {
     get_env_or_file_key("AI_PROVIDER")
         .map(|p| p.to_lowercase())
-        .unwrap_or_else(|| "groq".to_string())
+        .unwrap_or_else(|| "ollama".to_string())
 }
 
 fn get_navi_api_token() -> Option<String> {
@@ -1245,6 +1418,10 @@ mod win32_apps {
                     let title = String::from_utf16_lossy(&buf[..len as usize]).to_lowercase();
                     let ft = &mut *(lparam as *mut FocusTarget);
                     let tgt = &ft.target;
+                    let is_jarvis = title == "jarvis" || title.contains("navi holographic");
+                    if is_jarvis && tgt != "jarvis" {
+                        return 1;
+                    }
                     let matches = if tgt == "phone" {
                         title == "phone" || title.starts_with("phone") || title.contains("phone")
                     } else {
@@ -2104,67 +2281,14 @@ async fn discover_models_dynamic(force_refresh: bool) -> Vec<DiscoveredModelEntr
     }
 
     let client = get_shared_discovery_client();
-    let gemini_key = get_gemini_api_key();
     let nvidia_key = get_nvidia_api_key();
-    let groq_key = get_groq_api_key();
-    let gemini_configured = get_gemini_model();
     let nvidia_configured = get_nvidia_model();
     let nvidia_base = get_nvidia_base_url();
+    let sarvam_key = get_sarvam_api_key();
+    let sarvam_configured = get_sarvam_model();
     let ollama_base = get_ollama_base_url();
     let _ollama_configured = get_ollama_model_name();
     let is_remote_ollama = !ollama_base.contains("127.0.0.1") && !ollama_base.contains("localhost");
-
-    let gemini_fut = async {
-        let mut out = Vec::new();
-        if gemini_key.is_empty() {
-            return out;
-        }
-        let url = format!("https://generativelanguage.googleapis.com/v1beta/models?key={}", gemini_key);
-        let probe_start = Instant::now();
-        if let Ok(res) = client.get(&url).timeout(Duration::from_millis(3500)).send().await {
-            let probe_ms = probe_start.elapsed().as_millis();
-            if res.status().is_success() {
-                if let Ok(json) = res.json::<serde_json::Value>().await {
-                    if let Some(arr) = json["models"].as_array() {
-                        let mut matched: Vec<DiscoveredModelEntry> = Vec::new();
-                        for m in arr {
-                            let raw_name = m["name"].as_str().unwrap_or("");
-                            let id = raw_name.strip_prefix("models/").unwrap_or(raw_name).to_string();
-                            let methods = m["supportedGenerationMethods"].as_array();
-                            let supports_gen = methods
-                                .map(|ms| ms.iter().any(|v| v.as_str() == Some("generateContent")))
-                                .unwrap_or(false);
-                            if !supports_gen || id.is_empty() {
-                                continue;
-                            }
-                            let is_conf = id == gemini_configured;
-                            let is_relevant = is_conf || (id.contains("gemini") && (id.contains("flash") || id.contains("pro")) && !id.contains("vision") && !id.contains("exp") && !id.contains("tuning") && !id.contains("tts"));
-                            if !is_relevant {
-                                continue;
-                            }
-                            let ctx_len = m["inputTokenLimit"].as_u64().unwrap_or(1_048_576) as u32;
-                            let disp = m["displayName"].as_str().unwrap_or(&id).to_uppercase();
-                            matched.push(DiscoveredModelEntry {
-                                id: id.clone(),
-                                display_name: disp,
-                                provider: "GOOGLE GEMINI".to_string(),
-                                status: "ONLINE".to_string(),
-                                context_window: format_context_window(ctx_len as u64),
-                                context_length: ctx_len,
-                                parameter_size: infer_param_size(&id),
-                                quantization: "Cloud".to_string(),
-                                probe_latency_ms: probe_ms,
-                            });
-                        }
-                        matched.sort_by_key(|e| if e.id == gemini_configured { 0 } else { 1 });
-                        matched.truncate(3);
-                        out.extend(matched);
-                    }
-                }
-            }
-        }
-        out
-    };
 
     let nvidia_fut = async {
         let mut out = Vec::new();
@@ -2199,75 +2323,6 @@ async fn discover_models_dynamic(force_refresh: bool) -> Vec<DiscoveredModelEntr
                                 probe_latency_ms: probe_ms,
                             });
                         }
-                    }
-                }
-            }
-        }
-        out
-    };
-
-    let groq_fut = async {
-        let mut out = Vec::new();
-        if groq_key.is_empty() {
-            return out;
-        }
-        let url = "https://api.groq.com/openai/v1/models";
-        let probe_start = Instant::now();
-        if let Ok(res) = client
-            .get(url)
-            .header("Authorization", format!("Bearer {}", groq_key))
-            .timeout(Duration::from_millis(3500))
-            .send()
-            .await
-        {
-            let probe_ms = probe_start.elapsed().as_millis();
-            if res.status().is_success() {
-                if let Ok(json) = res.json::<serde_json::Value>().await {
-                    if let Some(arr) = json["data"].as_array() {
-                        let groq_configured = get_env_or_file_key("GROQ_MODEL").unwrap_or_default();
-                        let mut matched: Vec<DiscoveredModelEntry> = Vec::new();
-                        for m in arr {
-                            let id = m["id"].as_str().unwrap_or("").to_string();
-                            let active = m["active"].as_bool().unwrap_or(true);
-                            let lower = id.to_lowercase();
-                            if id.is_empty()
-                                || !active
-                                || lower.contains("whisper")
-                                || lower.contains("tts")
-                                || lower.contains("guard")
-                                || lower.contains("safeguard")
-                                || lower.contains("orpheus")
-                                || lower.contains("allam")
-                            {
-                                continue;
-                            }
-                            let ctx_len = m["context_window"].as_u64().unwrap_or(131_072) as u32;
-                            matched.push(DiscoveredModelEntry {
-                                id: id.clone(),
-                                display_name: format!("{} (GROQ LPU)", id.split('/').last().unwrap_or(&id).to_uppercase()),
-                                provider: "GROQ LPU".to_string(),
-                                status: "ONLINE".to_string(),
-                                context_window: format_context_window(ctx_len as u64),
-                                context_length: ctx_len,
-                                parameter_size: infer_param_size(&id),
-                                quantization: "LPU".to_string(),
-                                probe_latency_ms: probe_ms,
-                            });
-                        }
-                        matched.sort_by_key(|e| {
-                            let l = e.id.to_lowercase();
-                            if !groq_configured.is_empty() && e.id == groq_configured {
-                                0
-                            } else if l.contains("llama-3.3") || l.contains("qwen") || l.contains("120b") {
-                                1
-                            } else if l.contains("20b") || l.contains("70b") || l.contains("gemini") {
-                                2
-                            } else {
-                                3
-                            }
-                        });
-                        matched.truncate(4);
-                        out.extend(matched);
                     }
                 }
             }
@@ -2326,13 +2381,18 @@ async fn discover_models_dynamic(force_refresh: bool) -> Vec<DiscoveredModelEntr
                             } else {
                                 "ONLINE (LOCAL)".to_string()
                             };
+                            let (ctx_len, ctx_win) = if name.to_lowercase().contains("qwen3.6") || name.to_lowercase().contains("gemma4") {
+                                (262_144u32, "256K".to_string())
+                            } else {
+                                (131_072u32, "128K".to_string())
+                            };
                             out.push(DiscoveredModelEntry {
                                 id: name.clone(),
                                 display_name: format!("{} ({})", name.to_uppercase(), if is_remote_ollama { "REMOTE" } else { "LOCAL" }),
                                 provider: provider_label.to_string(),
                                 status,
-                                context_window: "128K".to_string(),
-                                context_length: 131_072,
+                                context_window: ctx_win,
+                                context_length: ctx_len,
                                 parameter_size: param_size,
                                 quantization: quant,
                                 probe_latency_ms: probe_ms,
@@ -2345,65 +2405,48 @@ async fn discover_models_dynamic(force_refresh: bool) -> Vec<DiscoveredModelEntr
         out
     };
 
-    let (gem_list, nv_list, grq_list, oll_list) = tokio::join!(gemini_fut, nvidia_fut, groq_fut, ollama_fut);
+    let (nv_list, oll_list) = tokio::join!(nvidia_fut, ollama_fut);
     let mut combined = Vec::new();
-    combined.extend(gem_list);
     combined.extend(nv_list);
-    combined.extend(grq_list);
+    if !sarvam_key.is_empty() {
+        combined.push(DiscoveredModelEntry {
+            id: sarvam_configured.clone(),
+            display_name: format!("{} (SARVAM AI)", sarvam_configured.to_uppercase()),
+            provider: "SARVAM AI".to_string(),
+            status: "PROBING".to_string(),
+            context_window: "32K".to_string(),
+            context_length: 32_768,
+            parameter_size: "24B".to_string(),
+            quantization: "CLOUD".to_string(),
+            probe_latency_ms: 0,
+        });
+    }
     combined.extend(oll_list);
 
-    // Fair, uniform live inference probe across ALL discovered models (per-provider sequential on warmed TLS, providers in parallel)
+    // Fair live inference probe for cloud providers only; Ollama models are already verified via /api/tags
+    // so we avoid cold-loading 20GB+ local weights into VRAM/RAM during telemetry discovery.
     let mut provider_groups: HashMap<String, Vec<(usize, String)>> = HashMap::new();
     for (idx, entry) in combined.iter().enumerate() {
-        provider_groups
-            .entry(entry.provider.clone())
-            .or_default()
-            .push((idx, entry.id.clone()));
+        if entry.provider == "NVIDIA NIM" || entry.provider == "SARVAM AI" {
+            provider_groups
+                .entry(entry.provider.clone())
+                .or_default()
+                .push((idx, entry.id.clone()));
+        }
     }
 
     let mut probe_set = tokio::task::JoinSet::new();
     for (prov, items) in provider_groups {
-        let gem_k = gemini_key.clone();
         let nv_k = nvidia_key.clone();
         let nv_b = nvidia_base.clone();
-        let grq_k = groq_key.clone();
+        let sv_k = sarvam_key.clone();
         let oll_b = ollama_base.clone();
         probe_set.spawn(async move {
             let c = get_shared_discovery_client();
             let mut results = Vec::with_capacity(items.len());
             for (idx, id) in items {
                 let t0 = Instant::now();
-                let ok = if prov == "GROQ LPU" {
-                    let body = serde_json::json!({
-                        "model": id,
-                        "messages": [{"role": "user", "content": "Reply OK"}],
-                        "max_tokens": 4
-                    });
-                    c.post("https://api.groq.com/openai/v1/chat/completions")
-                        .header("Authorization", format!("Bearer {}", grq_k))
-                        .timeout(Duration::from_millis(1200))
-                        .json(&body)
-                        .send()
-                        .await
-                        .map(|r| r.status().is_success())
-                        .unwrap_or(false)
-                } else if prov == "GOOGLE GEMINI" {
-                    let url = format!(
-                        "https://generativelanguage.googleapis.com/v1beta/models/{}:generateContent?key={}",
-                        id, gem_k
-                    );
-                    let body = serde_json::json!({
-                        "contents": [{"parts": [{"text": "Reply OK"}]}],
-                        "generationConfig": {"maxOutputTokens": 4}
-                    });
-                    c.post(&url)
-                        .timeout(Duration::from_millis(1200))
-                        .json(&body)
-                        .send()
-                        .await
-                        .map(|r| r.status().is_success())
-                        .unwrap_or(false)
-                } else if prov == "NVIDIA NIM" {
+                let ok = if prov == "NVIDIA NIM" {
                     let url = format!("{}/chat/completions", nv_b.trim_end_matches('/'));
                     let body = serde_json::json!({
                         "model": id,
@@ -2412,7 +2455,21 @@ async fn discover_models_dynamic(force_refresh: bool) -> Vec<DiscoveredModelEntr
                     });
                     c.post(&url)
                         .header("Authorization", format!("Bearer {}", nv_k))
-                        .timeout(Duration::from_millis(1200))
+                        .timeout(Duration::from_millis(5000))
+                        .json(&body)
+                        .send()
+                        .await
+                        .map(|r| r.status().is_success())
+                        .unwrap_or(false)
+                } else if prov == "SARVAM AI" {
+                    let body = serde_json::json!({
+                        "model": id,
+                        "messages": [{"role": "user", "content": "Reply OK"}],
+                        "max_tokens": 4
+                    });
+                    c.post("https://api.sarvam.ai/v1/chat/completions")
+                        .header("api-subscription-key", &sv_k)
+                        .timeout(Duration::from_millis(5000))
                         .json(&body)
                         .send()
                         .await
@@ -2422,11 +2479,11 @@ async fn discover_models_dynamic(force_refresh: bool) -> Vec<DiscoveredModelEntr
                     let url = format!("{}/api/generate", oll_b.trim_end_matches('/'));
                     let body = serde_json::json!({
                         "model": id,
-                        "prompt": "Reply OK",
+                        "prompt": "OK",
                         "stream": false,
-                        "options": {"num_predict": 4}
+                        "options": {"num_predict": 1}
                     });
-                    add_navi_headers(c.post(&url).timeout(Duration::from_millis(1200)).json(&body))
+                    add_navi_headers(c.post(&url).timeout(Duration::from_millis(15000)).json(&body))
                         .send()
                         .await
                         .map(|r| r.status().is_success())
@@ -7766,7 +7823,13 @@ fn dispatch_parsed_action(action: &str, target: &str, reply: String) -> (Option<
 }
 
 #[tauri::command]
-async fn ask_jarvis(prompt: String, state: tauri::State<'_, AppState>, app: tauri::AppHandle) -> Result<JarvisResponse, String> {
+async fn ask_jarvis(
+    prompt: String,
+    mode: Option<String>,
+    source: Option<String>,
+    state: tauri::State<'_, AppState>,
+    app: tauri::AppHandle,
+) -> Result<JarvisResponse, String> {
     let start_time = Instant::now();
     let prompt_clean = prompt.trim();
 
@@ -7883,6 +7946,13 @@ async fn ask_jarvis(prompt: String, state: tauri::State<'_, AppState>, app: taur
     // Query Auto-Failover Multi-Model Fleet (Groq LPUs + Local Ollama Failsafe)
     let client = &state.http_client;
     let ist_temporal = get_ist_temporal_context();
+    let conv_context = conversation_memory::build_context_snippet(prompt_clean, 2, 2);
+    let temporal_and_memory = if conv_context.is_empty() {
+        ist_temporal.clone()
+    } else {
+        format!("{}\n\n{}", ist_temporal, conv_context)
+    };
+
     let system_prompt = format!(
         r#"You are JARVIS, an exceptionally intelligent, articulate, and suave AI assistant running on Windows.
 Your speech and communication must be exceptionally natural, professional, and composed—speaking with the refined poise and subtle wit of Paul Bettany's JARVIS.
@@ -7908,7 +7978,7 @@ Rules:
 - If the user commands a Windows operation, choose the most direct action above and confirm with natural elegance.
 - Target mapping: "vs code"/"vscode"->"code", "notepad"->"notepad", "calculator"/"calc"->"calc", "chrome"->"chrome", "terminal"->"wt", "powershell"->"powershell", "command prompt"->"cmd".
 - Do not output markdown code blocks, reasoning traces, or text outside the single JSON object."#,
-        ist_temporal
+        temporal_and_memory
     );
 
     let nvidia_key = get_nvidia_api_key();
@@ -7937,9 +8007,9 @@ Rules:
 
     let capability_bonus = |id: &str| -> f32 {
         let l = id.to_lowercase();
-        if l.contains("120b") || l.contains("70b") || l.contains("llama-3.3") {
+        if l.contains("120b") || l.contains("70b") || l.contains("llama-3.3") || l.contains("35b") || l.contains("qwen3.6") {
             3000.0
-        } else if l.contains("qwen3.8") || l.contains("27b") || l.contains("32b") || l.contains("gemini-2.5") || l.contains("gemini-2.0") || l.contains("gemini-3") {
+        } else if l.contains("qwen3.8") || l.contains("27b") || l.contains("26b") || l.contains("gemma4") || l.contains("32b") || l.contains("gemini-2.5") || l.contains("gemini-2.0") || l.contains("gemini-3") {
             2600.0
         } else if l.contains("20b") || l.contains("qwen") || l.contains("gemini") {
             2000.0
@@ -7981,14 +8051,49 @@ Rules:
     // Sort strictly by speed descending: highest speed first
     candidates.sort_by(|a, b| b.5.partial_cmp(&a.5).unwrap_or(std::cmp::Ordering::Equal));
 
-    let active_mod = state.active_model_id.lock().map(|id| id.clone()).unwrap_or_else(|_| {
-        candidates.first().map(|c| c.0.clone()).unwrap_or_else(|| get_gemini_model())
-    });
+    let mode_norm = mode.as_deref().unwrap_or("system").trim().to_lowercase();
+    let source_norm = source.as_deref().unwrap_or("text").trim().to_lowercase();
+    let mode_chain: [&str; 3] = if mode_norm == "agent" {
+        if source_norm == "voice" {
+            ["llama3.2:3b", "gemma4:26b", "qwen3.6:35b-a3b"]
+        } else {
+            ["qwen3.6:35b-a3b", "gemma4:26b", "llama3.2:3b"]
+        }
+    } else if source_norm == "voice" {
+        // System Mode (Voice): llama3.2:3b first for fast CPU voice replies
+        ["llama3.2:3b", "gemma4:26b", "qwen3.6:35b-a3b"]
+    } else {
+        // System Mode (Text): gemma4:26b -> llama3.2:3b -> qwen3.6:35b-a3b
+        ["gemma4:26b", "llama3.2:3b", "qwen3.6:35b-a3b"]
+    };
+    let mode_target_model = mode_chain[0];
 
-    if let Some(pos) = candidates.iter().position(|c| c.0 == active_mod) {
-        let chosen = candidates.remove(pos);
-        candidates.insert(0, chosen);
+    for (idx, m_id) in mode_chain.iter().enumerate() {
+        if let Some(pos) = candidates.iter().position(|c| c.0 == *m_id) {
+            let chosen = candidates.remove(pos);
+            candidates.insert(idx.min(candidates.len()), chosen);
+        } else {
+            candidates.insert(
+                idx.min(candidates.len()),
+                (
+                    (*m_id).to_string(),
+                    "LOCAL OLLAMA".to_string(),
+                    infer_param_size(m_id),
+                    "Q4_K_M".to_string(),
+                    131072,
+                    9999.0 - (idx as f32 * 10.0),
+                ),
+            );
+        }
     }
+
+    let build_candidate_prompt = |model_id: &str, provider: &str| -> String {
+        let mode_label = if mode_norm == "agent" { "Agent Mode" } else { "System Mode" };
+        format!(
+            "{}\n\nRuntime Identity:\n- Active Mode: {} (input: {})\n- Active Model: {} ({})\n- If asked what model or mode you are using, state this exact Active Model and Active Mode.",
+            system_prompt, mode_label, source_norm, model_id, provider
+        )
+    };
 
     // Consolidated AI Router: route through Python LLMRouter (port 5008) only if port is actually listening
     let router_alive = tokio::time::timeout(
@@ -7997,12 +8102,14 @@ Rules:
     ).await.map(|r| r.is_ok()).unwrap_or(false);
 
     if router_alive {
+        let router_prompt = build_candidate_prompt(mode_target_model, "LLMRouter");
         if let Ok(router_res) = client
             .post("http://127.0.0.1:5008/chat")
-            .timeout(Duration::from_millis(3500))
+            .timeout(Duration::from_millis(10000))
             .json(&serde_json::json!({
                 "prompt": prompt_clean,
-                "system_prompt": system_prompt
+                "system_prompt": router_prompt,
+                "model_override": mode_target_model
             }))
             .send()
             .await
@@ -8014,6 +8121,7 @@ Rules:
                         let latency_ms = start_time.elapsed().as_millis();
                         let (action, target, reply) = parse_model_output(raw_text, prompt_clean);
                         let (action_label, reply_text, output_msg) = dispatch_parsed_action(&action, &target, reply);
+                        conversation_memory::log_turn(prompt_clean, &reply_text, &action, mode_target_model, &mode_norm, &source_norm);
                         let mut words: Vec<String> = prompt_clean.split_whitespace().map(|s| s.to_string()).collect();
                         words.push("→".to_string());
                         for w in reply_text.split_whitespace() {
@@ -8031,7 +8139,7 @@ Rules:
                             eval_tokens: 0,
                             total_tokens: 0,
                             tokens_per_sec: 0.0,
-                            model_name: "Unified LLMRouter (NVIDIA/Gemini/Ollama)".to_string(),
+                            model_name: format!("{} (LLMRouter)", mode_target_model.to_uppercase()),
                             token_words: words,
                         });
                     }
@@ -8040,6 +8148,8 @@ Rules:
         }
         }
     }
+
+    let mut provider_errors: Vec<String> = Vec::new();
 
     for (model_id, provider, param_size, quant, ctx_len, _) in candidates {
         // -------------------------------------------------------------
@@ -8051,10 +8161,11 @@ Rules:
             }
 
             let nvidia_url = format!("{}/chat/completions", get_nvidia_base_url().trim_end_matches('/'));
+            let candidate_prompt = build_candidate_prompt(&model_id, &provider);
             let payload = serde_json::json!({
                 "model": model_id,
                 "messages": [
-                    { "role": "system", "content": system_prompt },
+                    { "role": "system", "content": candidate_prompt },
                     { "role": "user", "content": prompt_clean }
                 ],
                 "temperature": 0.35,
@@ -8066,7 +8177,7 @@ Rules:
                 .post(&nvidia_url)
                 .header("Authorization", format!("Bearer {}", nvidia_key))
                 .header("Content-Type", "application/json")
-                .timeout(Duration::from_millis(5000))
+                .timeout(Duration::from_millis(12000))
                 .json(&payload)
                 .send()
                 .await;
@@ -8111,6 +8222,7 @@ Rules:
 
                         let (action, target, reply) = parse_model_output(&raw_content, prompt_clean);
                         let (action_label, reply_text, output_msg) = dispatch_parsed_action(&action, &target, reply);
+                        conversation_memory::log_turn(prompt_clean, &reply_text, &action, &model_id, &mode_norm, &source_norm);
 
                         let mut words: Vec<String> = prompt_clean.split_whitespace().map(|s| s.to_string()).collect();
                         words.push("→".to_string());
@@ -8152,18 +8264,18 @@ Rules:
                 }
             }
 
-            let gemini_payload = serde_json::json!({
-                "contents": [
-                    { "parts": [{ "text": format!("{}\n\nUser instruction: {}", system_prompt, prompt_clean) }] }
-                ],
-                "generationConfig": {
-                    "temperature": 0.35,
-                    "maxOutputTokens": 200,
-                    "responseMimeType": "application/json"
-                }
-            });
-
             for chosen_gemini_model in gemini_candidates {
+                let candidate_prompt = build_candidate_prompt(&chosen_gemini_model, &provider);
+                let gemini_payload = serde_json::json!({
+                    "contents": [
+                        { "parts": [{ "text": format!("{}\n\nUser instruction: {}", candidate_prompt, prompt_clean) }] }
+                    ],
+                    "generationConfig": {
+                        "temperature": 0.35,
+                        "maxOutputTokens": 200,
+                        "responseMimeType": "application/json"
+                    }
+                });
                 let gemini_url = format!(
                     "https://generativelanguage.googleapis.com/v1beta/models/{}:generateContent?key={}",
                     chosen_gemini_model, gemini_key
@@ -8172,7 +8284,7 @@ Rules:
                 let res = client
                     .post(&gemini_url)
                     .header("Content-Type", "application/json")
-                    .timeout(Duration::from_millis(3000))
+                    .timeout(Duration::from_millis(12000))
                     .json(&gemini_payload)
                     .send()
                     .await;
@@ -8212,6 +8324,7 @@ Rules:
 
                                 let (action, target, reply) = parse_model_output(raw_text.trim(), prompt_clean);
                                 let (action_label, reply_text, output_msg) = dispatch_parsed_action(&action, &target, reply);
+                                conversation_memory::log_turn(prompt_clean, &reply_text, &action, &chosen_gemini_model, &mode_norm, &source_norm);
 
                                 let mut words: Vec<String> = prompt_clean.split_whitespace().map(|s| s.to_string()).collect();
                                 words.push("→".to_string());
@@ -8253,10 +8366,11 @@ Rules:
                 continue;
             }
 
+            let candidate_prompt = build_candidate_prompt(&model_id, &provider);
             let groq_payload = serde_json::json!({
                 "model": model_id,
                 "messages": [
-                    { "role": "system", "content": system_prompt },
+                    { "role": "system", "content": candidate_prompt },
                     { "role": "user", "content": prompt_clean }
                 ],
                 "temperature": 0.35,
@@ -8268,7 +8382,7 @@ Rules:
                 .post(GROQ_CHAT_URL)
                 .header("Authorization", format!("Bearer {}", groq_key))
                 .header("Content-Type", "application/json")
-                .timeout(Duration::from_millis(3000))
+                .timeout(Duration::from_millis(10000))
                 .json(&groq_payload)
                 .send()
                 .await;
@@ -8321,6 +8435,7 @@ Rules:
 
                         let (action, target, reply) = parse_model_output(&raw_content, prompt_clean);
                         let (action_label, reply_text, output_msg) = dispatch_parsed_action(&action, &target, reply);
+                        conversation_memory::log_turn(prompt_clean, &reply_text, &action, &model_id, &mode_norm, &source_norm);
 
                         let mut words: Vec<String> = prompt_clean.split_whitespace().map(|s| s.to_string()).collect();
                         words.push("→".to_string());
@@ -8360,10 +8475,11 @@ Rules:
                 continue;
             }
 
+            let candidate_prompt = build_candidate_prompt(&model_id, &provider);
             let groq_payload = serde_json::json!({
                 "model": model_id,
                 "messages": [
-                    { "role": "system", "content": system_prompt },
+                    { "role": "system", "content": candidate_prompt },
                     { "role": "user", "content": prompt_clean }
                 ],
                 "temperature": 0.35,
@@ -8375,7 +8491,7 @@ Rules:
                 .post(GROQ_CHAT_URL)
                 .header("Authorization", format!("Bearer {}", groq_key))
                 .header("Content-Type", "application/json")
-                .timeout(Duration::from_millis(3000))
+                .timeout(Duration::from_millis(10000))
                 .json(&groq_payload)
                 .send()
                 .await;
@@ -8428,6 +8544,7 @@ Rules:
 
                         let (action, target, reply) = parse_model_output(&raw_content, prompt_clean);
                         let (action_label, reply_text, output_msg) = dispatch_parsed_action(&action, &target, reply);
+                        conversation_memory::log_turn(prompt_clean, &reply_text, &action, &model_id, &mode_norm, &source_norm);
 
                         let mut words: Vec<String> = prompt_clean.split_whitespace().map(|s| s.to_string()).collect();
                         words.push("→".to_string());
@@ -8459,105 +8576,172 @@ Rules:
                 entry.latency_ms = 9999;
             }
         } else {
-            // Ollama candidate (Cloud GPU or Local Failsafe)
+            // Ollama candidate (Streaming + First-Token Timeout + 1x Retry on primary)
             let mod_to_use = model_id.as_str();
+            let max_attempts = if mod_to_use == mode_target_model { 2 } else { 1 };
+            let first_token_ms: u64 = if mod_to_use.contains("3b") { 6000 } else { 12000 };
+            let candidate_prompt = build_candidate_prompt(mod_to_use, &provider);
             let ollama_payload = serde_json::json!({
                 "model": mod_to_use,
                 "messages": [
-                    { "role": "system", "content": system_prompt },
+                    { "role": "system", "content": candidate_prompt },
                     { "role": "user", "content": prompt_clean }
                 ],
                 "think": false,
                 "options": {
                     "temperature": 0.35,
-                    "num_predict": 120,
+                    "num_predict": 220,
                     "num_thread": 10
                 },
                 "keep_alive": "-1",
-                "stream": false
+                "stream": true
             });
 
-            let req = client
-                .post(get_ollama_chat_url())
-                .timeout(Duration::from_secs(12));
-            let req = add_navi_headers(req);
+            for _attempt in 0..max_attempts {
+                let req = client
+                    .post(get_ollama_chat_url())
+                    .timeout(Duration::from_secs(35));
+                let req = add_navi_headers(req);
 
-            let res = req
-                .json(&ollama_payload)
-                .send()
+                let res = tokio::time::timeout(
+                    Duration::from_millis(first_token_ms),
+                    req.json(&ollama_payload).send(),
+                )
                 .await;
 
-            if let Ok(response) = res {
-                if response.status().is_success() {
-                    if let Ok(json_val) = response.json::<serde_json::Value>().await {
-                        let latency_ms = start_time.elapsed().as_millis();
-                        let eval_count = json_val["eval_count"].as_u64().unwrap_or(0) as u32;
-                        let eval_duration = json_val["eval_duration"].as_u64().unwrap_or(0);
-                        let prompt_eval_count = json_val["prompt_eval_count"].as_u64().unwrap_or(0) as u32;
-                        let tokens_per_sec = if eval_duration > 0 {
-                            eval_count as f32 / (eval_duration as f32 / 1_000_000_000.0)
-                        } else if latency_ms > 0 && eval_count > 0 {
-                            eval_count as f32 / (latency_ms as f32 / 1000.0)
-                        } else {
-                            0.0
-                        };
-                        let total_tokens = prompt_eval_count + eval_count;
+                if let Ok(Ok(mut response)) = res {
+                    if response.status().is_success() {
+                        let mut raw_content = String::new();
+                        let mut line_buf = String::new();
+                        let mut eval_count: u32 = 0;
+                        let mut eval_duration: u64 = 0;
+                        let mut prompt_eval_count: u32 = 0;
+                        let mut got_first_token = false;
+                        let mut stream_failed = false;
 
-                        if let Ok(mut mm) = state.model_metrics.lock() {
-                            mm.name = format!("{} (LOCAL)", model_id);
-                            mm.parameter_size = param_size.to_string();
-                            mm.quantization = quant.to_string();
-                            mm.context_length = ctx_len;
-                            mm.eval_tokens_per_sec = tokens_per_sec;
-                            mm.last_eval_count = eval_count;
-                            mm.last_prompt_eval_count = prompt_eval_count;
-                            mm.last_latency_ms = latency_ms;
-                            mm.is_loaded = true;
+                        loop {
+                            let chunk_timeout = if got_first_token {
+                                Duration::from_secs(12)
+                            } else {
+                                Duration::from_millis(first_token_ms)
+                            };
+                            match tokio::time::timeout(chunk_timeout, response.chunk()).await {
+                                Ok(Ok(Some(bytes))) => {
+                                    got_first_token = true;
+                                    line_buf.push_str(&String::from_utf8_lossy(&bytes));
+                                    while let Some(nl) = line_buf.find('\n') {
+                                        let line = line_buf[..nl].trim().to_string();
+                                        line_buf = line_buf[nl + 1..].to_string();
+                                        if line.is_empty() {
+                                            continue;
+                                        }
+                                        if let Ok(j) = serde_json::from_str::<serde_json::Value>(&line) {
+                                            if let Some(tok) = j["message"]["content"].as_str() {
+                                                raw_content.push_str(tok);
+                                            }
+                                            if j["done"].as_bool().unwrap_or(false) {
+                                                eval_count = j["eval_count"].as_u64().unwrap_or(eval_count as u64) as u32;
+                                                eval_duration = j["eval_duration"].as_u64().unwrap_or(eval_duration);
+                                                prompt_eval_count = j["prompt_eval_count"].as_u64().unwrap_or(prompt_eval_count as u64) as u32;
+                                            }
+                                        }
+                                    }
+                                }
+                                Ok(Ok(None)) => break,
+                                _ => {
+                                    stream_failed = !got_first_token;
+                                    break;
+                                }
+                            }
                         }
 
-                        if let Ok(mut stats) = state.model_stats.lock() {
-                            let entry = stats.entry(model_id.to_string()).or_default();
-                            entry.tokens_used += total_tokens as u64;
-                            entry.speed_tok_s = tokens_per_sec;
-                            entry.latency_ms = latency_ms;
+                        if !line_buf.trim().is_empty() {
+                            if let Ok(j) = serde_json::from_str::<serde_json::Value>(line_buf.trim()) {
+                                if let Some(tok) = j["message"]["content"].as_str() {
+                                    raw_content.push_str(tok);
+                                }
+                                if j["done"].as_bool().unwrap_or(false) {
+                                    eval_count = j["eval_count"].as_u64().unwrap_or(eval_count as u64) as u32;
+                                    eval_duration = j["eval_duration"].as_u64().unwrap_or(eval_duration);
+                                    prompt_eval_count = j["prompt_eval_count"].as_u64().unwrap_or(prompt_eval_count as u64) as u32;
+                                }
+                            }
                         }
 
-                        if let Ok(mut act) = state.active_model_id.lock() {
-                            *act = model_id.to_string();
+                        let raw_trimmed = raw_content.trim().to_string();
+                        if !stream_failed && !raw_trimmed.is_empty() {
+                            let latency_ms = start_time.elapsed().as_millis();
+                            let tokens_per_sec = if eval_duration > 0 {
+                                eval_count as f32 / (eval_duration as f32 / 1_000_000_000.0)
+                            } else if latency_ms > 0 && eval_count > 0 {
+                                eval_count as f32 / (latency_ms as f32 / 1000.0)
+                            } else {
+                                0.0
+                            };
+                            let total_tokens = prompt_eval_count + eval_count;
+
+                            if let Ok(mut mm) = state.model_metrics.lock() {
+                                mm.name = format!("{} (LOCAL)", model_id);
+                                mm.parameter_size = param_size.to_string();
+                                mm.quantization = quant.to_string();
+                                mm.context_length = ctx_len;
+                                mm.eval_tokens_per_sec = tokens_per_sec;
+                                mm.last_eval_count = eval_count;
+                                mm.last_prompt_eval_count = prompt_eval_count;
+                                mm.last_latency_ms = latency_ms;
+                                mm.is_loaded = true;
+                            }
+
+                            if let Ok(mut stats) = state.model_stats.lock() {
+                                let entry = stats.entry(model_id.to_string()).or_default();
+                                entry.tokens_used += total_tokens as u64;
+                                entry.speed_tok_s = tokens_per_sec;
+                                entry.latency_ms = latency_ms;
+                            }
+
+                            if let Ok(mut act) = state.active_model_id.lock() {
+                                *act = model_id.to_string();
+                            }
+
+                            let (action, target, reply) = parse_model_output(&raw_trimmed, prompt_clean);
+                            let (action_label, reply_text, output_msg) = dispatch_parsed_action(&action, &target, reply);
+                            conversation_memory::log_turn(prompt_clean, &reply_text, &action, &model_id, &mode_norm, &source_norm);
+
+                            let mut words: Vec<String> = prompt_clean.split_whitespace().map(|s| s.to_string()).collect();
+                            words.push("→".to_string());
+                            for w in reply_text.split_whitespace() {
+                                words.push(w.to_string());
+                                let _ = app.emit("jarvis://stream_token", format!("{} ", w));
+                            }
+                            let _ = app.emit("jarvis://stream_end", ());
+
+                            return Ok(JarvisResponse {
+                                reply: reply_text,
+                                action: action_label,
+                                command: if !target.is_empty() { Some(target) } else { None },
+                                output: output_msg,
+                                latency_ms,
+                                prompt_tokens: prompt_eval_count,
+                                eval_tokens: eval_count,
+                                total_tokens,
+                                tokens_per_sec,
+                                model_name: format!("{} (LOCAL)", model_id),
+                                token_words: words,
+                            });
                         }
-
-                        let raw_content = json_val["message"]["content"].as_str().unwrap_or("").trim().to_string();
-                        let (action, target, reply) = parse_model_output(&raw_content, prompt_clean);
-                        let (action_label, reply_text, output_msg) = dispatch_parsed_action(&action, &target, reply);
-
-                        let mut words: Vec<String> = prompt_clean.split_whitespace().map(|s| s.to_string()).collect();
-                        words.push("→".to_string());
-                        for w in reply_text.split_whitespace() {
-                            words.push(w.to_string());
-                            let _ = app.emit("jarvis://stream_token", format!("{} ", w));
-                        }
-                        let _ = app.emit("jarvis://stream_end", ());
-
-                        return Ok(JarvisResponse {
-                            reply: reply_text,
-                            action: action_label,
-                            command: if !target.is_empty() { Some(target) } else { None },
-                            output: output_msg,
-                            latency_ms,
-                            prompt_tokens: prompt_eval_count,
-                            eval_tokens: eval_count,
-                            total_tokens,
-                            tokens_per_sec,
-                            model_name: format!("{} (LOCAL)", model_id),
-                            token_words: words,
-                        });
+                    } else {
+                        provider_errors.push(format!("Ollama {} HTTP {}", mod_to_use, response.status()));
                     }
+                } else if res.is_err() {
+                    provider_errors.push(format!("Ollama {} timed out after {}ms", mod_to_use, first_token_ms));
+                } else {
+                    provider_errors.push(format!("Ollama {} unreachable", mod_to_use));
                 }
             }
         }
     }
 
-    // Single fallback if Ollama timed out or was offline
+    // Single fallback if all models timed out or were offline
     let lower_prompt = prompt_clean.to_lowercase();
     let (fallback_act, fallback_tgt) = if let Some(target) = lower_prompt.strip_prefix("open ")
         .or_else(|| lower_prompt.strip_prefix("launch "))
@@ -8588,24 +8772,18 @@ Rules:
             eval_tokens: 6,
             total_tokens: 12,
             tokens_per_sec: 14.0,
-            model_name: "qwen3.5:2b (LOCAL FAILOVER)".to_string(),
+            model_name: format!("{} (LOCAL FAILOVER)", get_ollama_model_name().to_uppercase()),
             token_words: vec![fallback_act.into(), fallback_tgt],
         });
     }
 
-    Ok(JarvisResponse {
-        reply: "Directive acknowledged, sir.".into(),
-        action: None,
-        command: None,
-        output: None,
-        latency_ms: start_time.elapsed().as_millis(),
-        prompt_tokens: 10,
-        eval_tokens: 12,
-        total_tokens: 22,
-        tokens_per_sec: 14.5,
-        model_name: "qwen3.5:2b (LOCAL FAILOVER)".to_string(),
-        token_words: prompt_clean.split_whitespace().map(|s| s.to_string()).collect(),
-    })
+    let summary = if provider_errors.is_empty() {
+        "All configured AI providers failed or timed out without returning a response.".to_string()
+    } else {
+        provider_errors.truncate(4);
+        format!("All AI providers failed or timed out: {}", provider_errors.join("; "))
+    };
+    Err(summary)
 }
 
 fn get_pipecat_worker_path() -> Option<String> {
@@ -8659,6 +8837,10 @@ fn start_ai_router_worker() {
     let script_path = script_buf.to_string_lossy().to_string();
     let py_exe = resolve_project_python();
     let mut cmd = silent_command(&py_exe);
+    if let Some(root_dir) = script_buf.parent().and_then(|p| p.parent()) {
+        cmd.current_dir(root_dir);
+        cmd.env("PYTHONPATH", root_dir);
+    }
     cmd.args([&script_path, "--serve", "5008"]);
     if let Ok(child) = spawn_managed_child(cmd) {
         ACTIVE_AI_ROUTER_PID.store(child.id(), Ordering::SeqCst);
@@ -9225,21 +9407,23 @@ async fn get_system_telemetry(state: tauri::State<'_, AppState>) -> Result<Syste
                     let vram_bytes = if size_vram > 0.0 { size_vram } else { total_size };
 
                     let vram_gb = (vram_bytes / (1024.0 * 1024.0 * 1024.0)) as f32;
-                    let total_vram_gb = 30.72f32; // Dual Tesla T4 (2x 15.36 GB)
-                    let vram_pct = ((vram_gb / total_vram_gb) * 100.0).min(100.0);
+                    if is_remote_ollama {
+                        let total_vram_gb = 30.72f32; // Dual Tesla T4 (2x 15.36 GB)
+                        let vram_pct = ((vram_gb / total_vram_gb) * 100.0).min(100.0);
 
-                    remote_gpu_active = true;
-                    gpu_brand = format!("2X NVIDIA TESLA T4 // {}", m_name.to_uppercase());
-                    gpu_mem_used_gb = vram_gb;
-                    gpu_mem_total_gb = total_vram_gb;
-                    gpu_percent = vram_pct;
-                    gpu_usage = (vram_pct * 0.28).max(3.5).min(98.0);
+                        remote_gpu_active = true;
+                        gpu_brand = format!("2X NVIDIA TESLA T4 // {}", m_name.to_uppercase());
+                        gpu_mem_used_gb = vram_gb;
+                        gpu_mem_total_gb = total_vram_gb;
+                        gpu_percent = vram_pct;
+                        gpu_usage = (vram_pct * 0.28).max(3.5).min(98.0);
+                    }
 
                     if let Ok(mut mm) = state.model_metrics.lock() {
                         mm.name = m_name.to_string();
                         mm.memory_mb = (total_size / (1024.0 * 1024.0)).max(vram_gb as f64 * 1024.0);
                         mm.is_loaded = true;
-                        mm.parameter_size = "30B".to_string();
+                        mm.parameter_size = infer_param_size(m_name);
                         mm.quantization = "Q4_K_M".to_string();
                     }
                 }
@@ -9343,10 +9527,6 @@ fn build_filtered_models(
             } else {
                 d.probe_latency_ms
             };
-            // Strict speed gate: only allow models <= 1000ms (0-200ms primary, 201-1000ms secondary)
-            if effective_latency > 1000 {
-                return None;
-            }
             Some(AvailableModelInfo {
                 id: d.id.clone(),
                 display_name: d.display_name.clone(),
@@ -9367,7 +9547,7 @@ fn build_filtered_models(
     // Sort: Capability tier first (avoid weak 7B/8B models hijacking P1), then latency tier, then tok/s desc
     let model_cap_rank = |id: &str| -> u8 {
         let l = id.to_lowercase();
-        if l.contains("qwen3.8") || l.contains("27b") || l.contains("32b") || l.contains("70b") || l.contains("llama-3.3") || l.contains("120b") || l.contains("gemini-2.5") || l.contains("gemini-3") {
+        if l.contains("qwen3.6") || l.contains("35b") || l.contains("26b") || l.contains("gemma4") || l.contains("qwen3.8") || l.contains("27b") || l.contains("32b") || l.contains("70b") || l.contains("llama-3.3") || l.contains("120b") || l.contains("gemini-2.5") || l.contains("gemini-3") {
             0
         } else if l.contains("20b") || l.contains("qwen") || l.contains("gemini") {
             1
@@ -9442,6 +9622,19 @@ async fn switch_ai_model(model_id: String, state: tauri::State<'_, AppState>) ->
         *active = clean_id.clone();
     }
 
+    // Sync active model to Python Unified AI Router (:5008) & pre-warm local Ollama model
+    let sync_id = clean_id.clone();
+    let sync_client = state.http_client.clone();
+    spawn_prewarm_ollama(state.http_client.clone(), clean_id.clone());
+    tokio::spawn(async move {
+        let _ = sync_client
+            .post("http://127.0.0.1:5008/models/switch")
+            .json(&serde_json::json!({ "modelId": sync_id }))
+            .timeout(Duration::from_millis(1000))
+            .send()
+            .await;
+    });
+
     let discovered = discover_models_dynamic(false).await;
     let found = discovered.into_iter().find(|m| m.id == clean_id);
 
@@ -9459,14 +9652,10 @@ async fn switch_ai_model(model_id: String, state: tauri::State<'_, AppState>) ->
             d.status != "OFFLINE",
         ),
         None => {
-            let prov = if clean_id.contains("gemini") {
-                "GOOGLE GEMINI".to_string()
-            } else if clean_id.contains("nvidia") || clean_id.contains("meta/") {
+            let prov = if clean_id.contains("nvidia") || clean_id.contains("meta/") {
                 "NVIDIA NIM".to_string()
-            } else if clean_id.contains(':') {
-                "LOCAL OLLAMA".to_string()
             } else {
-                "GROQ LPU".to_string()
+                "LOCAL OLLAMA".to_string()
             };
             (
                 clean_id.to_uppercase(),
@@ -9637,6 +9826,76 @@ fn scan_skills_registry() -> Result<Vec<serde_json::Value>, String> {
     Ok(list)
 }
 
+fn get_swarm_db_path(root: &std::path::Path) -> std::path::PathBuf {
+    root.join("data").join("swarm_state.db")
+}
+
+#[tauri::command]
+async fn swarm_get_state(refresh: Option<bool>) -> Result<serde_json::Value, String> {
+    let refresh_flag = refresh.unwrap_or(false);
+    let ollama_base = get_ollama_base_url();
+    tokio::task::spawn_blocking(move || {
+        let root = swarm::resolve_project_root();
+        let db_path = get_swarm_db_path(&root);
+        swarm::get_snapshot_with_db(&db_path, &root, &ollama_base, refresh_flag)
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+async fn swarm_heartbeat() -> Result<serde_json::Value, String> {
+    let ollama_base = get_ollama_base_url();
+    tokio::task::spawn_blocking(move || {
+        let root = swarm::resolve_project_root();
+        let db_path = get_swarm_db_path(&root);
+        swarm::run_heartbeat_with_db(&db_path, &root, &ollama_base)
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+async fn swarm_dispatch_task(
+    title: String,
+    dept_id: Option<String>,
+    agent_id: Option<String>,
+    requires_approval: Option<bool>,
+) -> Result<serde_json::Value, String> {
+    let dept = dept_id.unwrap_or_else(|| "ai_auto".to_string());
+    let req_apr = requires_approval.unwrap_or(false);
+    let root = swarm::resolve_project_root();
+    let db_path = get_swarm_db_path(&root);
+    let ollama_base = get_ollama_base_url();
+    let default_model = "qwen3.6:35b-a3b";
+    swarm::dispatch_task_with_db(
+        &db_path,
+        &ollama_base,
+        default_model,
+        &title,
+        &dept,
+        agent_id.as_deref(),
+        req_apr,
+    )
+    .await
+}
+
+#[tauri::command]
+async fn swarm_resolve_approval(
+    approval_id: String,
+    decision: String,
+    note: Option<String>,
+) -> Result<serde_json::Value, String> {
+    let note_val = note.unwrap_or_default();
+    tokio::task::spawn_blocking(move || {
+        let root = swarm::resolve_project_root();
+        let db_path = get_swarm_db_path(&root);
+        swarm::resolve_approval_with_db(&db_path, &approval_id, &decision, &note_val)
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     let mut sys = System::new_all();
@@ -9673,8 +9932,11 @@ pub fn run() {
         model_metrics: Mutex::new(ModelMetrics::default()),
         model_stats: Mutex::new(HashMap::new()),
         active_model_id: Mutex::new(initial_model),
-        http_client,
+        http_client: http_client.clone(),
     };
+
+    // Pre-warm System Mode primary model (Gemma 4 26B) in background on startup
+    spawn_prewarm_ollama(http_client, "gemma4:26b".to_string());
 
     tauri::Builder::default()
         .on_window_event(|_window, event| {
@@ -9817,6 +10079,10 @@ pub fn run() {
             execute_task_pipeline,
             sync_memory_cloud,
             scan_skills_registry,
+            swarm_get_state,
+            swarm_heartbeat,
+            swarm_dispatch_task,
+            swarm_resolve_approval,
             permissions::get_permission_policies,
             permissions::set_permission_policy,
             permissions::resolve_permission_request,
@@ -10312,7 +10578,7 @@ mod tests {
         let stats = HashMap::new();
         let (models, active_id) = build_filtered_models(&discovered, &stats, "");
         assert_eq!(models.len(), 5, "Should cap at top 5 fast models");
-        assert!(models.iter().all(|m| m.latency_ms <= 1000 && m.status != "OFFLINE"));
+        assert!(models.iter().all(|m| m.status != "OFFLINE"));
         assert!(!models.iter().any(|m| m.id == "slow-model" || m.id == "offline-model"));
         assert_eq!(models[0].id, "prim-model-3");
         assert_eq!(active_id, "prim-model-3");
@@ -10394,5 +10660,22 @@ mod tests {
             Some("5550202020".to_string())
         );
         assert!(find_contact_by_query(&parsed, "Unknown Person").is_none());
+    }
+
+    #[test]
+    fn test_conversation_memory_logging_and_context() {
+        let before = conversation_memory::load_turns();
+        conversation_memory::log_turn(
+            "What is my favorite editor?",
+            "You prefer Visual Studio Code, sir.",
+            "none",
+            "gemma4:26b",
+            "system",
+            "text",
+        );
+        let after = conversation_memory::load_turns();
+        assert!(after.len() >= before.len());
+        let ctx = conversation_memory::build_context_snippet("favorite editor", 2, 2);
+        assert!(ctx.contains("Visual Studio Code"), "Expected recalled context, got: {}", ctx);
     }
 }

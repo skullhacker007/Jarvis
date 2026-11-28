@@ -113,16 +113,16 @@ class SileroWakeWordProcessor(FrameProcessor):
             with torch.no_grad():
                 prob = float(self._vad_model(torch.from_numpy(audio_f32), SAMPLE_RATE).item())
 
-            speech_thresh = 0.45 if self._vad_speaking else 0.58
+            speech_thresh = 0.45 if self._vad_speaking else (0.72 if self.tts_active else 0.58)
             if prob >= speech_thresh:
                 self._silence_frames = 0
                 self._speech_buffer.extend(enhanced_bytes)
                 if not self._vad_speaking:
                     self._vad_speaking = True
                     self._last_partial_ts = time.time()
-                    emit_event({"event": "vad", "speaking": True})
+                    emit_event({"event": "vad", "speaking": True, "ts_ms": round(time.perf_counter() * 1000, 1)})
                     if self.tts_active:
-                        emit_event({"event": "interruption", "reason": "user_barge_in"})
+                        emit_event({"event": "interruption", "reason": "user_barge_in", "ts_ms": round(time.perf_counter() * 1000, 1)})
                         await self.push_frame(InterruptionFrame(), direction)
                     await self.push_frame(UserStartedSpeakingFrame(), direction)
                 # Cap continuous speech buffer at 15 seconds to prevent unbounded growth
@@ -130,7 +130,7 @@ class SileroWakeWordProcessor(FrameProcessor):
                     utterance = bytes(self._speech_buffer)
                     self._speech_buffer.clear()
                     self._vad_speaking = False
-                    emit_event({"event": "vad", "speaking": False})
+                    emit_event({"event": "vad", "speaking": False, "vad_completed_ts_ms": round(time.perf_counter() * 1000, 1)})
                     await self.push_frame(UserStoppedSpeakingFrame(), direction)
                     await self.push_frame(
                         InputAudioRawFrame(audio=utterance, sample_rate=SAMPLE_RATE, num_channels=1),
@@ -140,11 +140,11 @@ class SileroWakeWordProcessor(FrameProcessor):
                 if self._vad_speaking:
                     self._speech_buffer.extend(enhanced_bytes)
                     self._silence_frames += 1
-                    # ~480ms silence (15 * 32ms) ends the utterance for snappy voice-to-voice turn-taking
-                    if self._silence_frames >= 15:
+                    # ~0.4s silence (12 * 32ms = 384ms) ends the utterance
+                    if self._silence_frames >= 12:
                         self._vad_speaking = False
                         self._silence_frames = 0
-                        emit_event({"event": "vad", "speaking": False})
+                        emit_event({"event": "vad", "speaking": False, "vad_completed_ts_ms": round(time.perf_counter() * 1000, 1)})
                         await self.push_frame(UserStoppedSpeakingFrame(), direction)
                         if len(self._speech_buffer) >= SAMPLE_RATE * 2 * 0.35:
                             utterance = bytes(self._speech_buffer)
@@ -161,14 +161,30 @@ class EcapaAndSttProcessor(FrameProcessor):
     """
     Pipecat FrameProcessor performing:
     1. ECAPA-TDNN speaker verification on completed speech segments
-    2. Groq Whisper STT (with Faster-Whisper offline fallback)
+    2. Moonshine ONNX primary local STT (with Faster-Whisper & optional cloud fallback)
     """
 
     def __init__(self, verifier: EcapaSpeakerVerifier):
         super().__init__()
         self._verifier = verifier
+        self._moonshine_model = None
+        self._moonshine_tokenizer = None
         self._faster_whisper = None
         self.last_audio_i16 = None
+
+    def _load_offline_moonshine(self):
+        if self._moonshine_model is not None and self._moonshine_tokenizer is not None:
+            return self._moonshine_model, self._moonshine_tokenizer
+        try:
+            from moonshine_onnx import MoonshineOnnxModel, load_tokenizer
+            model_name = os.getenv("MOONSHINE_MODEL", "moonshine/base").strip() or "moonshine/base"
+            self._moonshine_model = MoonshineOnnxModel(model_name=model_name)
+            self._moonshine_tokenizer = load_tokenizer()
+            emit_event({"event": "offline_stt_loaded", "engine": "moonshine", "model": model_name})
+            return self._moonshine_model, self._moonshine_tokenizer
+        except Exception as e:
+            emit_event({"event": "offline_stt_load_failed", "engine": "moonshine", "error": str(e)})
+            return None, None
 
     @staticmethod
     def _pcm_to_wav_bytes(pcm_bytes: bytes) -> bytes:
@@ -191,11 +207,12 @@ class EcapaAndSttProcessor(FrameProcessor):
                 candidates.append(m)
         for model_name in candidates:
             try:
+                cpu_threads = int(os.getenv("JARVIS_CPU_THREADS", "6"))
                 self._faster_whisper = WhisperModel(
                     model_name,
                     device="cpu",
                     compute_type="int8",
-                    cpu_threads=min(4, os.cpu_count() or 4),
+                    cpu_threads=cpu_threads,
                 )
                 self._offline_model_name = model_name
                 emit_event({"event": "offline_stt_loaded", "model": model_name})
@@ -204,14 +221,10 @@ class EcapaAndSttProcessor(FrameProcessor):
                 emit_event({"event": "offline_stt_load_failed", "model": model_name, "error": str(e)})
         return None
 
-    async def _transcribe(self, pcm_bytes: bytes) -> str:
-        groq_key = Config.GROQ_API_KEY or os.getenv("GROQ_API_KEY", "")
-        deepgram_key = Config.DEEPGRAM_API_KEY or os.getenv("DEEPGRAM_API_KEY", "")
-        wav_bytes = self._pcm_to_wav_bytes(pcm_bytes)
-
+    async def _transcribe(self, pcm_bytes: bytes) -> tuple[str, str]:
+        """Fully local STT: Moonshine ONNX primary with Faster-Whisper int8 fallback."""
         def _clean_stt_text(raw: str) -> str:
             t = (raw or "").strip()
-            # Ignore pure punctuation or common Whisper silence artifacts
             stripped = "".join(ch for ch in t if ch.isalnum() or ch.isspace()).strip()
             if not stripped or len(stripped) < 2:
                 return ""
@@ -219,58 +232,44 @@ class EcapaAndSttProcessor(FrameProcessor):
                 return ""
             return t
 
-        if groq_key:
-            try:
-                form = aiohttp.FormData()
-                form.add_field("file", wav_bytes, filename="speech.wav", content_type="audio/wav")
-                form.add_field("model", "whisper-large-v3-turbo")
-                form.add_field("response_format", "json")
-                form.add_field("temperature", "0.0")
-                async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=10.0)) as client:
-                    async with client.post(
-                        "https://api.groq.com/openai/v1/audio/transcriptions",
-                        headers={"Authorization": f"Bearer {groq_key}"},
-                        data=form,
-                    ) as resp:
-                        if resp.status == 200:
-                            data = await resp.json()
-                            return _clean_stt_text(data.get("text", ""))
-                        else:
-                            emit_event({"event": "stt_error", "provider": "groq", "status": resp.status})
-            except Exception as e:
-                emit_event({"event": "stt_error", "provider": "groq", "error": str(e)})
-
-        if deepgram_key:
-            try:
-                async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=10.0)) as client:
-                    async with client.post(
-                        "https://api.deepgram.com/v1/listen?model=nova-2&smart_format=true&language=en",
-                        headers={"Authorization": f"Token {deepgram_key}", "Content-Type": "audio/wav"},
-                        data=wav_bytes,
-                    ) as resp:
-                        if resp.status == 200:
-                            data = await resp.json()
-                            alt = data.get("results", {}).get("channels", [{}])[0].get("alternatives", [{}])[0]
-                            return _clean_stt_text(alt.get("transcript", ""))
-            except Exception as e:
-                emit_event({"event": "stt_error", "provider": "deepgram", "error": str(e)})
-
-        # Offline Faster-Whisper fallback (distil-small.en -> small.en -> tiny.en)
-        try:
-            model = await asyncio.to_thread(self._load_offline_whisper)
-            if model is None:
+        def _transcribe_moonshine_sync() -> str:
+            m_model, m_tok = self._load_offline_moonshine()
+            if m_model is None or m_tok is None:
                 return ""
             audio_f32 = np.frombuffer(pcm_bytes, dtype=np.int16).astype(np.float32) / 32768.0
-            segments, _ = await asyncio.to_thread(
-                model.transcribe,
-                audio_f32,
-                beam_size=1,
-                vad_filter=True,
-                language="en",
-            )
-            return _clean_stt_text(" ".join(s.text.strip() for s in segments))
-        except Exception:
-            return ""
+            if audio_f32.size < 1600:
+                return ""
+            audio_in = audio_f32[None, :] if audio_f32.ndim == 1 else audio_f32
+            tokens = m_model.generate(audio_in)
+            return _clean_stt_text(" ".join(m_tok.decode_batch(tokens)))
+
+        if os.getenv("JARVIS_DISABLE_MOONSHINE", "0") != "1":
+            try:
+                text = await asyncio.to_thread(_transcribe_moonshine_sync)
+                if text:
+                    return text, "moonshine_onnx"
+            except Exception as e:
+                emit_event({"event": "stt_error", "provider": "moonshine", "error": str(e)})
+
+        # Offline Faster-Whisper int8 fallback
+        if os.getenv("JARVIS_DISABLE_WHISPER", "0") != "1":
+            try:
+                model = await asyncio.to_thread(self._load_offline_whisper)
+                if model is not None:
+                    audio_f32 = np.frombuffer(pcm_bytes, dtype=np.int16).astype(np.float32) / 32768.0
+                    segments, _ = await asyncio.to_thread(
+                        model.transcribe,
+                        audio_f32,
+                        beam_size=1,
+                        vad_filter=True,
+                        language="en",
+                    )
+                    text = _clean_stt_text(" ".join(s.text.strip() for s in segments))
+                    if text:
+                        return text, "faster_whisper_int8"
+            except Exception as e:
+                emit_event({"event": "stt_error", "provider": "faster_whisper", "error": str(e)})
+        return "", "none"
 
     async def process_frame(self, frame: Frame, direction: FrameDirection):
         await super().process_frame(frame, direction)
@@ -293,11 +292,19 @@ class EcapaAndSttProcessor(FrameProcessor):
         })
 
         # 2. Transcribe speech
-        text = await self._transcribe(frame.audio)
+        t_stt = time.perf_counter()
+        text, stt_engine = await self._transcribe(frame.audio)
+        stt_ms = round((time.perf_counter() - t_stt) * 1000, 1)
         if text:
             lower = text.lower()
             is_wake = any(w in lower for w in ("hey jarvis", "jarvis", "ok jarvis"))
-            emit_event({"event": "speech", "text": text, "is_wake_word": is_wake})
+            emit_event({
+                "event": "speech",
+                "text": text,
+                "is_wake_word": is_wake,
+                "stt_engine": stt_engine,
+                "stt_ms": stt_ms,
+            })
             await self.push_frame(TextFrame(text=text), direction)
 
 
@@ -342,8 +349,26 @@ async def main():
     vad_oww = SileroWakeWordProcessor()
     ecapa_stt = EcapaAndSttProcessor(verifier)
 
+    # Warm up Silero VAD + Moonshine ONNX at startup to eliminate first-turn cold-start latency
+    try:
+        dummy_vad = torch.zeros(VAD_FRAME_SAMPLES, dtype=torch.float32)
+        with torch.no_grad():
+            _ = vad_oww._vad_model(dummy_vad, SAMPLE_RATE)
+        if os.getenv("JARVIS_DISABLE_MOONSHINE", "0") != "1":
+            m_model, m_tok = await asyncio.to_thread(ecapa_stt._load_offline_moonshine)
+            if m_model is not None and m_tok is not None:
+                _ = await asyncio.to_thread(m_model.generate, np.zeros((1, 3200), dtype=np.float32))
+        emit_event({"event": "stt_warmup_complete"})
+    except Exception as e:
+        emit_event({"event": "stt_warmup_notice", "error": str(e)})
+
     pipeline = Pipeline([vad_oww, ecapa_stt])
-    task = PipelineTask(pipeline)
+    task = PipelineTask(
+        pipeline,
+        idle_timeout_secs=None,
+        cancel_on_idle_timeout=False,
+        cancel_runner_on_idle_timeout=False,
+    )
     runner = PipelineRunner(handle_sigint=False)
 
     loop = asyncio.get_running_loop()

@@ -3992,12 +3992,12 @@ function renderAvailableModelsRoster(models) {
   modelsList.innerHTML = "";
   if (!models || models.length === 0) {
     if (modelRosterPill) {
-      modelRosterPill.textContent = "NO FAST MODELS";
+      modelRosterPill.textContent = "NO MODELS";
       modelRosterPill.className = "gadget-sub-pill";
     }
     const emptyEl = document.createElement("div");
     emptyEl.className = "model-item";
-    emptyEl.innerHTML = `<div class="model-item-top"><span class="model-name">No models &le; 1000ms</span></div>`;
+    emptyEl.innerHTML = `<div class="model-item-top"><span class="model-name">No models available</span></div>`;
     modelsList.appendChild(emptyEl);
     return;
   }
@@ -4005,9 +4005,7 @@ function renderAvailableModelsRoster(models) {
   const activeMod = models.find(m => m.is_active);
   if (modelRosterPill && activeMod) {
     modelRosterPill.textContent = `${activeMod.provider} ACTIVE`;
-    if (activeMod.provider.includes("GEMINI")) {
-      modelRosterPill.className = "gadget-sub-pill pulse-blue";
-    } else if (activeMod.provider.includes("NVIDIA") || activeMod.provider.includes("GROQ")) {
+    if (activeMod.provider.includes("NVIDIA")) {
       modelRosterPill.className = "gadget-sub-pill pulse-emerald";
     } else {
       modelRosterPill.className = "gadget-sub-pill pulse-purple";
@@ -4018,19 +4016,15 @@ function renderAvailableModelsRoster(models) {
     const card = document.createElement("div");
     card.className = `model-item ${m.is_active ? 'active-model' : ''}`;
 
-    let badgeClass = "badge-groq";
+    let badgeClass = "badge-local";
     if (m.is_active) {
       badgeClass = "badge-active";
-    } else if (m.provider.includes("GEMINI")) {
-      badgeClass = "badge-gemini";
-    } else if (m.provider.includes("LOCAL")) {
-      badgeClass = "badge-local";
     }
 
     const spdDisplay = m.speed_tok_s > 0 ? `${Math.round(m.speed_tok_s)} tok/s` : "--";
     const latDisplay = m.latency_ms > 0 ? `${m.latency_ms}ms` : "--";
     const usedDisplay = m.tokens_used > 0 ? m.tokens_used.toLocaleString() : "0";
-    const tierTag = m.latency_ms <= 200 ? "PRIMARY" : "2ND";
+    const tierTag = m.provider.includes("LOCAL") ? "LOCAL" : (m.latency_ms <= 200 ? "PRIMARY" : "2ND");
 
     card.innerHTML = `
       <div class="model-item-top">
@@ -5281,14 +5275,28 @@ function setSystemState(state) {
 // -------------------------------------------------------------
 let currentActiveAudioSource = null;
 let currentNeuralAbortCtrl = null;
+let currentLlmAbortCtrl = null;
+let activeTtsAbortCtrls = new Set();
 let currentSpeechTurnId = 0;
 let lastSpeechEndTime = 0;
+let lastAckKey = null;
+let discussionHistory = [];
 
 function stopAllSpokenAudio() {
   currentSpeechTurnId++;
+  if (currentLlmAbortCtrl) {
+    try { currentLlmAbortCtrl.abort(); } catch (e) {}
+    currentLlmAbortCtrl = null;
+  }
   if (currentNeuralAbortCtrl) {
     try { currentNeuralAbortCtrl.abort(); } catch (e) {}
     currentNeuralAbortCtrl = null;
+  }
+  if (activeTtsAbortCtrls.size > 0) {
+    for (const ctrl of activeTtsAbortCtrls) {
+      try { ctrl.abort(); } catch (e) {}
+    }
+    activeTtsAbortCtrls.clear();
   }
   if (currentActiveAudioSource) {
     try {
@@ -5306,6 +5314,297 @@ function stopAllSpokenAudio() {
   speechVocalAmp = 0.0;
   // Restore background audio ducking if ducked
   try { invoke("set_system_ducking", { duck: false }).catch(() => {}); } catch (e) {}
+}
+
+async function playPreloadedAckClip() {
+  if (voiceMutedByUser) return null;
+  const t0 = performance.now();
+  const turnId = currentSpeechTurnId;
+  const controller = new AbortController();
+  activeTtsAbortCtrls.add(controller);
+  try {
+    const resp = await fetch("http://127.0.0.1:5000/v1/audio/ack", { signal: controller.signal });
+    if (!resp.ok || turnId !== currentSpeechTurnId) return null;
+    const ackKey = resp.headers.get("X-Jarvis-Ack-Key") || "";
+    if (ackKey && ackKey === lastAckKey) {
+      // Server already avoids repeating; track client-side too
+    }
+    lastAckKey = ackKey;
+    const arrayBuffer = await resp.arrayBuffer();
+    if (turnId !== currentSpeechTurnId) return null;
+    const actx = JarvisSoundscape.getAudioCtx();
+    if (!actx) return null;
+    if (actx.state === "suspended") {
+      try { await actx.resume(); } catch (e) {}
+    }
+    const audioBuffer = await actx.decodeAudioData(arrayBuffer);
+    if (turnId !== currentSpeechTurnId) return null;
+    const ackMs = Math.round(performance.now() - t0);
+    console.log(`[Voice Latency] ack_playback_ms=${ackMs} clip=${ackKey}`);
+    await playAudioBufferNode(audioBuffer, turnId);
+    return ackMs;
+  } catch (e) {
+    return null;
+  } finally {
+    activeTtsAbortCtrls.delete(controller);
+  }
+}
+
+async function classifyVoiceMode(transcript) {
+  try {
+    const resp = await fetch("http://127.0.0.1:5008/route_mode", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ transcript }),
+    });
+    if (resp.ok) {
+      return await resp.json();
+    }
+  } catch (e) {}
+  // Fast local JS fallback if port 5008 is unreachable
+  const lower = (transcript || "").toLowerCase().trim();
+  const isCmd = /^(?:open|launch|start|run|close|quit|minimize|maximize|mute|unmute|volume|screenshot|call|dial|remember|recall|undo|git\s+|find\s+file)/i.test(lower);
+  return {
+    mode: isCmd ? "command" : "discussion",
+    reason: isCmd ? "js_fallback_command" : "js_fallback_discussion",
+    fast_path: null,
+    effective_text: transcript,
+  };
+}
+
+function extractSpeakableClause(buffer) {
+  // Prefer complete sentence boundary; fall back to clause boundary (, ; :) if buffer is long enough
+  const sentMatch = buffer.match(/^([\s\S]*?[.!?\n]+)(?:\s+|$)/);
+  if (sentMatch && sentMatch[1].trim().length >= 8) {
+    return { clause: sentMatch[1].trim(), rest: buffer.slice(sentMatch[0].length) };
+  }
+  if (buffer.length >= 65) {
+    const clauseMatch = buffer.match(/^([\s\S]*?[,;:])(?:\s+|$)/);
+    if (clauseMatch && clauseMatch[1].trim().length >= 20) {
+      return { clause: clauseMatch[1].trim(), rest: buffer.slice(clauseMatch[0].length) };
+    }
+  }
+  return null;
+}
+
+async function streamDiscussionAndSpeak(promptText, source = "voice") {
+  stopAllSpokenAudio();
+  const turnId = ++currentSpeechTurnId;
+  const tTurnStart = performance.now();
+
+  const isContinue = /^(?:continue|go\s+on|tell\s+me\s+more|more\s+detail|elaborate)[.!?]*$/i.test(promptText.trim());
+  const effectivePrompt = isContinue
+    ? "Please continue explaining in more detail from where you left off."
+    : promptText;
+
+  const llmCtrl = new AbortController();
+  currentLlmAbortCtrl = llmCtrl;
+
+  let fullReply = "";
+  let clauseBuffer = "";
+  let firstTokenMs = null;
+  let firstAudioReadyMs = null;
+  let firstSoundPlayedMs = null;
+
+  // Sequential audio playback queue fed in parallel by TTS fetch promises
+  const audioPromiseQueue = [];
+  let streamDone = false;
+  let queueNotifier = null;
+  const notifyQueue = () => {
+    if (queueNotifier) {
+      const fn = queueNotifier;
+      queueNotifier = null;
+      fn();
+    }
+  };
+
+  const enqueueClauseTTS = (clauseText) => {
+    const cleanClause = clauseText.replace(/[*#_`]/g, "").trim();
+    if (!cleanClause || turnId !== currentSpeechTurnId) return;
+    const ttsCtrl = new AbortController();
+    activeTtsAbortCtrls.add(ttsCtrl);
+    const p = (async () => {
+      try {
+        const resp = await fetch("http://127.0.0.1:5000/v1/audio/speech", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ input: cleanClause, voice: "jarvis", speed: 1.0 }),
+          signal: ttsCtrl.signal,
+        });
+        if (!resp.ok || turnId !== currentSpeechTurnId) return null;
+        const arr = await resp.arrayBuffer();
+        if (turnId !== currentSpeechTurnId) return null;
+        const actx = JarvisSoundscape.getAudioCtx();
+        if (!actx) return null;
+        if (actx.state === "suspended") {
+          try { await actx.resume(); } catch (e) {}
+        }
+        const buf = await actx.decodeAudioData(arr);
+        if (firstAudioReadyMs === null) {
+          firstAudioReadyMs = Math.round(performance.now() - tTurnStart);
+        }
+        return buf;
+      } catch (e) {
+        return null;
+      } finally {
+        activeTtsAbortCtrls.delete(ttsCtrl);
+      }
+    })();
+    audioPromiseQueue.push({ text: cleanClause, promise: p });
+    notifyQueue();
+  };
+
+  // Start playback consumer in parallel with LLM token streaming
+  const playbackTask = (async () => {
+    isSpeakingTTS = true;
+    setSystemState("speaking");
+    try { invoke("set_voice_listening", { active: false }).catch(() => {}); } catch (e) {}
+    try { invoke("set_system_ducking", { duck: true }).catch(() => {}); } catch (e) {}
+
+    while (turnId === currentSpeechTurnId) {
+      if (audioPromiseQueue.length === 0) {
+        if (streamDone) break;
+        await new Promise((res) => { queueNotifier = res; });
+        continue;
+      }
+      const item = audioPromiseQueue.shift();
+      const audioBuf = await item.promise;
+      if (turnId !== currentSpeechTurnId) break;
+      if (audioBuf) {
+        if (firstSoundPlayedMs === null) {
+          firstSoundPlayedMs = Math.round(performance.now() - tTurnStart);
+          console.log(
+            `[Voice Latency] llm_first_token_ms=${firstTokenMs} tts_first_audio_ms=${firstAudioReadyMs} total_time_to_first_sound_ms=${firstSoundPlayedMs}`
+          );
+        }
+        await playAudioBufferNode(audioBuf, turnId);
+      }
+    }
+    if (turnId === currentSpeechTurnId) {
+      finishSpeechTurn(turnId);
+    }
+  })();
+
+  const discussionSysPrompt =
+    "You are JARVIS, a concise, natural, conversational AI assistant. Respond clearly in spoken English without markdown formatting or bullet lists. Keep answers focused and invite the user to say 'continue' if more detail is needed.";
+
+  async function openDiscussionStreamResponse() {
+    // 1. Primary: Unified AI Router (:5008/chat/stream)
+    try {
+      const healthCtrl = new AbortController();
+      const hTimer = setTimeout(() => healthCtrl.abort(), 350);
+      const hResp = await fetch("http://127.0.0.1:5008/health", { signal: healthCtrl.signal });
+      clearTimeout(hTimer);
+      if (hResp.ok) {
+        const resp = await fetch("http://127.0.0.1:5008/chat/stream", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            prompt: effectivePrompt,
+            history: discussionHistory.slice(-10),
+            model_override: "llama3.2:3b",
+            num_ctx: 2048,
+            num_predict: 250,
+            offline_only: true,
+            system_prompt: discussionSysPrompt,
+          }),
+          signal: llmCtrl.signal,
+        });
+        if (resp.ok && resp.body) {
+          return { resp, format: "router" };
+        }
+      }
+    } catch (e) {
+      if (e?.name === "AbortError" && llmCtrl.signal.aborted) throw e;
+    }
+
+    // 2. Discussion-Mode-only Fallback: Direct Ollama (:11434/api/chat) preserving history & streaming
+    console.warn("[Discussion Mode] Port 5008 unavailable; using direct Ollama fallback (11434).");
+    const messages = [
+      { role: "system", content: discussionSysPrompt },
+      ...discussionHistory.slice(-10),
+      { role: "user", content: effectivePrompt },
+    ];
+    const resp = await fetch("http://127.0.0.1:11434/api/chat", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        model: "llama3.2:3b",
+        messages,
+        stream: true,
+        keep_alive: -1,
+        options: { num_ctx: 2048, num_predict: 250, num_thread: 6 },
+      }),
+      signal: llmCtrl.signal,
+    });
+    if (!resp.ok || !resp.body) {
+      throw new Error(`Ollama fallback HTTP ${resp.status}`);
+    }
+    return { resp, format: "ollama" };
+  }
+
+  try {
+    const { resp, format } = await openDiscussionStreamResponse();
+
+    const reader = resp.body.getReader();
+    const decoder = new TextDecoder();
+    let ndjsonBuf = "";
+
+    while (turnId === currentSpeechTurnId) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      ndjsonBuf += decoder.decode(value, { stream: true });
+      const lines = ndjsonBuf.split("\n");
+      ndjsonBuf = lines.pop() || "";
+
+      for (const line of lines) {
+        const trimmed = line.trim();
+        if (!trimmed) continue;
+        let msg;
+        try { msg = JSON.parse(trimmed); } catch (e) { continue; }
+        const tok = format === "ollama" ? (msg?.message?.content || "") : (msg?.token || "");
+        if (tok) {
+          if (firstTokenMs === null) {
+            firstTokenMs = (format === "router" && msg.first_token_ms) ? msg.first_token_ms : Math.round(performance.now() - tTurnStart);
+          }
+          fullReply += tok;
+          clauseBuffer += tok;
+          showJarvisFeedback(fullReply, "discussion", false);
+
+          const extracted = extractSpeakableClause(clauseBuffer);
+          if (extracted) {
+            clauseBuffer = extracted.rest;
+            enqueueClauseTTS(extracted.clause);
+          }
+        }
+      }
+    }
+
+    if (clauseBuffer.trim() && turnId === currentSpeechTurnId) {
+      enqueueClauseTTS(clauseBuffer.trim());
+    }
+    if (fullReply.trim() && turnId === currentSpeechTurnId) {
+      discussionHistory.push({ role: "user", content: effectivePrompt });
+      discussionHistory.push({ role: "assistant", content: fullReply.trim() });
+      if (discussionHistory.length > 16) {
+        discussionHistory = discussionHistory.slice(-16);
+      }
+    }
+  } catch (err) {
+    if (err?.name !== "AbortError") {
+      console.warn("[Discussion Stream Error]:", err);
+      const fallbackMsg = "Local language engine unavailable, sir. Please check Ollama.";
+      showJarvisFeedback(fallbackMsg, "error");
+      enqueueClauseTTS(fallbackMsg);
+    }
+  } finally {
+    if (currentLlmAbortCtrl === llmCtrl) {
+      currentLlmAbortCtrl = null;
+    }
+    streamDone = true;
+    notifyQueue();
+    await playbackTask;
+  }
 }
 
 function splitTextIntoSentences(text) {
@@ -5338,9 +5637,8 @@ function finishSpeechTurn(turnId) {
   }
 }
 
-async function fetchNeuralAudioBuffer(sentenceText, turnId) {
+async function fetchNeuralAudioBuffer(sentenceText, turnId, engineOverride = "auto") {
   if (!sentenceText || turnId !== currentSpeechTurnId) return null;
-  const hasTelugu = /[\u0C00-\u0C7F]/.test(sentenceText);
   const controller = new AbortController();
   const timeoutId = setTimeout(() => controller.abort(), 7000);
 
@@ -5350,8 +5648,9 @@ async function fetchNeuralAudioBuffer(sentenceText, turnId) {
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({
         input: sentenceText,
-        voice: hasTelugu ? "telugu" : "jarvis",
-        speed: 1.0
+        voice: "jarvis",
+        speed: 1.0,
+        engine: engineOverride,
       }),
       signal: controller.signal
     });
@@ -5425,9 +5724,9 @@ function playAudioBufferNode(audioBuffer, turnId) {
   });
 }
 
-async function playNeuralPiperVoice(cleanText, turnId) {
+async function playNeuralPiperVoice(cleanText, turnId, engineOverride = "auto") {
   try {
-    const buf = await fetchNeuralAudioBuffer(cleanText, turnId);
+    const buf = await fetchNeuralAudioBuffer(cleanText, turnId, engineOverride);
     if (buf && turnId === currentSpeechTurnId) {
       await playAudioBufferNode(buf, turnId);
       return true;
@@ -5440,7 +5739,7 @@ async function playNeuralPiperVoice(cleanText, turnId) {
   return false;
 }
 
-async function speakResponse(text) {
+async function speakResponse(text, options = {}) {
   if (voiceMutedByUser) {
     stopAllSpokenAudio();
     return;
@@ -5502,8 +5801,9 @@ async function speakResponse(text) {
       return;
     }
   } else {
-    // Single sentence: direct neural playback
-    const usedNeural = await playNeuralPiperVoice(clean, turnId);
+    // Single sentence: use fast Piper (~80-100ms) for short command confirmations, Kokoro otherwise
+    const engineOverride = options.fastCommand && clean.length <= 60 ? "piper" : (options.engine || "auto");
+    const usedNeural = await playNeuralPiperVoice(clean, turnId, engineOverride);
     if (usedNeural && turnId === currentSpeechTurnId) {
       finishSpeechTurn(turnId);
       return;
@@ -5593,7 +5893,7 @@ async function speakResponse(text) {
 // -------------------------------------------------------------
 // EXECUTE USER DIRECTIVE (Queen Model as Brain + Admin Execution)
 // -------------------------------------------------------------
-async function processDirective(prompt, shouldOpenInput = false) {
+async function processDirective(prompt, shouldOpenInput = false, source = "text") {
   const clean = prompt.trim();
   if (!clean) return;
 
@@ -5643,9 +5943,45 @@ async function processDirective(prompt, shouldOpenInput = false) {
 
   const normalizedQuery = lowerDirective.replace(/['\u2019"?!.,]/g, "").replace(/\s+/g, " ").trim();
 
+  // Fast-Path: Local Greetings (Skip LLM)
+  if (/^(?:hi|hello|hey|good\s+(?:morning|afternoon|evening)|how\s+are\s+you|greetings)(?:\s+jarvis)?$/i.test(normalizedQuery)) {
+    const hr = new Date().getHours();
+    const tod = hr < 12 ? "Good morning" : hr < 17 ? "Good afternoon" : "Good evening";
+    const replyMsg = normalizedQuery.includes("how are you")
+      ? "All systems nominal, sir. Ready to assist."
+      : `${tod}, sir. Standing by.`;
+    showJarvisFeedback(replyMsg, "greeting");
+    await speakResponse(replyMsg);
+    setSystemState("idle");
+    return;
+  }
+
+  // Fast-Path: Simple Application Launching (Acknowledge -> Execute -> Verify -> Confirm, Skip LLM)
+  const launchMatch = clean.match(/^(?:please\s+)?(?:open|launch|start|run)\s+([a-z0-9][a-z0-9 .+\-]{1,40})[.!?]*$/i);
+  if (launchMatch && !/^(?:phone|call|dialer|keypad|file\s+search|memory|clipboard)/i.test(launchMatch[1])) {
+    const targetApp = launchMatch[1].trim();
+    await playPreloadedAckClip();
+    showJarvisFeedback(`Launching ${targetApp}...`, "open_app", true);
+    try {
+      const out = await invoke("run_direct_action", { action: "open_app", target: targetApp });
+      const verified = typeof out === "string" && out.trim().length > 0 && !/error|failed|not\s+found|unable/i.test(out);
+      const replyMsg = verified
+        ? `${targetApp} is open, sir.`
+        : `I could not verify launching ${targetApp}, sir.`;
+      showJarvisFeedback(replyMsg, verified ? "open_app" : "error");
+      await speakResponse(replyMsg, { fastCommand: true });
+    } catch (err) {
+      const errMsg = `Failed to launch ${targetApp}, sir.`;
+      showJarvisFeedback(errMsg, "error");
+      await speakResponse(errMsg, { fastCommand: true });
+    }
+    setSystemState("idle");
+    return;
+  }
+
   // Fast-Path: Dynamic Local System Time Query
   if (
-    /^(?:(?:what(?:\s+is|\s*s)?|tell\s+me|check|show|get)\s+(?:the\s+)?(?:current\s+)?time|what\s+time\s+is\s+it(?:\s+now)?|current\s+time|time\s+now|time|clock)$/i.test(normalizedQuery)
+    /^(?:(?:what(?:\s+is|\s*s)?|tell\s+me|check|show|get)\s+(?:the\s+)?(?:current\s+)?time(?:\s+now)?|what\s+time(?:\s+is\s+it)?(?:\s+now)?|current\s+time|time\s+now|time|clock)$/i.test(normalizedQuery)
   ) {
     const now = new Date();
     const tz = Intl.DateTimeFormat().resolvedOptions().timeZone;
@@ -6406,18 +6742,45 @@ async function processDirective(prompt, shouldOpenInput = false) {
     JarvisSoundscape.play("confirm");
   }
 
-  showJarvisFeedback("Thinking... Analyzing directive with Queen neural model.", null, true);
+  // Mode Router: Fast local rules (Command vs Discussion, default Discussion if uncertain)
+  const routeDecision = await classifyVoiceMode(clean);
+  const activeMode = routeDecision.mode || "discussion";
+  const effectivePrompt = routeDecision.effective_text || clean;
+  console.log(`[Mode Router] mode=${activeMode} reason=${routeDecision.reason} text="${clean}"`);
+
+  if (routeDecision.explicit_override && effectivePrompt === clean) {
+    const modeAck = activeMode === "command"
+      ? "Command mode engaged, sir."
+      : "Discussion mode engaged, sir.";
+    showJarvisFeedback(modeAck, "mode");
+    await speakResponse(modeAck);
+    setSystemState("idle");
+    return;
+  }
+
+  if (activeMode === "discussion") {
+    showJarvisFeedback("Thinking... Streaming local response.", null, true);
+    setSystemState("thinking");
+    await streamDiscussionAndSpeak(effectivePrompt, source);
+    setSystemState("idle");
+    return;
+  }
+
+  // Command Mode: Acknowledge -> Execute -> Verify -> Short Confirmation
+  await playPreloadedAckClip();
+
+  showJarvisFeedback("Executing command...", null, true);
   setSystemState("thinking");
 
   liveStreamActive = true;
   liveStreamStartMs = performance.now();
   liveStreamTokenCount = 0;
-  realTokenRegistry = [...clean.split(/\s+/).map(w => w.trim()).filter(Boolean), "→"];
+  realTokenRegistry = [...effectivePrompt.split(/\s+/).map(w => w.trim()).filter(Boolean), "→"];
   updateTokenSlots(realTokenRegistry.length);
   if (kvCacheSlots) kvCacheSlots.textContent = `${realTokenRegistry.length} tokens`;
 
   try {
-    const res = await invoke("ask_jarvis", { prompt: clean });
+    const res = await invoke("ask_jarvis", { prompt: effectivePrompt, mode: currentJarvisMode, source });
     liveStreamActive = false;
 
     // 1. Register real subwords in the token matrix inspector
@@ -6458,8 +6821,13 @@ async function processDirective(prompt, shouldOpenInput = false) {
     } else if (res && res.output === "switch_mode:system") {
       setJarvisMode("system", true);
     }
-    showJarvisFeedback(res.reply || "Directive executed, sir.", res.action);
-    JarvisSoundscape.play("confirm");
+    // Verify command execution before confirming success
+    const cmdFailed = !res || res.ok === false || Boolean(res.error);
+    const verifiedReply = cmdFailed
+      ? (res?.error ? `Command failed: ${res.error}` : "Command could not be verified, sir.")
+      : (res.reply || "Done, sir.");
+    showJarvisFeedback(verifiedReply, res?.action);
+    JarvisSoundscape.play(cmdFailed ? "undo" : "confirm");
 
     if (res.action && res.action !== "none") {
       let revAct = null;
@@ -6480,8 +6848,8 @@ async function processDirective(prompt, shouldOpenInput = false) {
       }
     }
 
-    // 5. Vocalize response
-    await speakResponse(res.reply);
+    // 5. Vocalize verified response (Piper fast-path for short confirmations)
+    await speakResponse(verifiedReply, { fastCommand: true });
 
     // Refresh telemetry to reflect active apps or hardware updates
     refreshSystemTelemetry();
@@ -6502,7 +6870,7 @@ function submitVisorDirective() {
   if (val) {
     JarvisSoundscape.play("confirm");
     visorCmdInput.value = "";
-    processDirective(val, true);
+    processDirective(val, true, "text");
   }
 }
 
@@ -6783,7 +7151,7 @@ async function handleVoiceDirective(rawText) {
 
   isProcessingDirective = true;
   try {
-    await processDirective(normalized, true);
+    await processDirective(normalized, true, "voice");
   } finally {
     isProcessingDirective = false;
     if (!isSpeakingTTS && (Date.now() - lastSpeechEndTime >= 600)) {
@@ -7199,9 +7567,13 @@ const NaviDesktopIntelligence = (() => {
   }
 
   function matchesDirective(lower) {
+    const t = lower.trim();
+    if (/^(?:open\s+(?:phone|call|dialer|keypad|clipboard)|launch\s+phone|start\s+phone)$/i.test(t)) {
+      return false;
+    }
     return (
-      /^(?:(?:run\s+)?powershell\s+.+|ps\s+.+|go\s+to\s+(?:desktop|downloads|documents)|open\s+(?:desktop|downloads|documents|browser)|launch\s+browser|read\s+(?:my\s+)?screen|what\s+is\s+on\s+my\s+screen|scan\s+(?:my\s+)?screen|click\s+.+|open\s+that\s+file|open\s+file\s+.+|switch\s+window|next\s+window|maximize\s+(?:this\s+)?window|close\s+(?:this\s+)?(?:application|window|app))$/i.test(
-        lower.trim()
+      /^(?:(?:run\s+)?powershell\s+.+|ps\s+.+|go\s+to\s+.+|navigate\s+to\s+.+|select\s+.+|open\s+.+|launch\s+browser|read\s+(?:my\s+)?screen|what\s+is\s+on\s+my\s+screen|scan\s+(?:my\s+)?screen|click\s+.+|double[\s-]+click\s+.+|right[\s-]+click\s+.+|check\s+.+|uncheck\s+.+|uninstall\s+.+|remove\s+.+|change\s+.+|repair\s+.+|press\s+.+|type\s+.+|switch\s+window|next\s+window|maximize\s+(?:this\s+)?window|close\s+(?:this\s+)?(?:application|window|app))$/i.test(
+        t
       )
     );
   }
@@ -7217,30 +7589,52 @@ const NaviDesktopIntelligence = (() => {
       return true;
     }
 
-    try {
-      const res = await invoke("desktop_smart_command", {
-        command: raw,
-        cursorX: null,
-        cursorY: null
-      });
+    // Support chained navigation commands like "open control panel and go to system and security"
+    const steps = raw
+      .split(/\s+(?:and|then)\s+(?=(?:open|go\s+to|navigate\s+to|select|click|double[\s-]+click|right[\s-]+click|check|uncheck|uninstall|remove|change|repair|press|type|launch|start)\s+)/i)
+      .map(s => s.trim())
+      .filter(Boolean);
 
-      if (res?.handled) {
-        appendLog(`[${res.tier}] ${res.message}`);
-        showJarvisFeedback(`[${res.tier}] ${res.message}`, "desktop_intel");
-        speakResponse(res.message);
-        return true;
-      }
+    let lastMsg = "";
+    let anyHandled = false;
 
-      if (res?.needs_ai_vision) {
-        const visionRes = await invoke("inspect_screen_jarvis", { prompt: raw });
-        const reply = visionRes?.reply || res.message;
-        appendLog(`[AI Vision] ${reply}`);
-        showJarvisFeedback(reply, "vision");
-        speakResponse(reply);
-        return true;
+    for (let i = 0; i < steps.length; i++) {
+      const stepCmd = steps[i];
+      try {
+        const res = await invoke("desktop_smart_command", {
+          command: stepCmd,
+          cursorX: null,
+          cursorY: null
+        });
+
+        if (res?.handled) {
+          anyHandled = true;
+          lastMsg = res.message;
+          appendLog(`[${res.tier}] ${res.message}`);
+          if (i < steps.length - 1) {
+            await new Promise(r => setTimeout(r, 750));
+          }
+          continue;
+        }
+
+        if (res?.needs_ai_vision) {
+          const visionRes = await invoke("inspect_screen_jarvis", { prompt: stepCmd });
+          const reply = visionRes?.reply || res.message;
+          appendLog(`[AI Vision] ${reply}`);
+          showJarvisFeedback(reply, "vision");
+          speakResponse(reply);
+          return true;
+        }
+      } catch (e) {
+        console.warn("[DesktopIntel] directive fallback:", e);
+        return false;
       }
-    } catch (e) {
-      console.warn("[DesktopIntel] directive fallback:", e);
+    }
+
+    if (anyHandled) {
+      showJarvisFeedback(lastMsg, "desktop_intel");
+      speakResponse(lastMsg);
+      return true;
     }
     return false;
   }
@@ -7716,6 +8110,11 @@ function setJarvisMode(mode, silentSound = false) {
   }
 
   window.dispatchEvent(new CustomEvent("jarvis:mode-changed", { detail: { mode: nextMode } }));
+
+  // Sync active model display & router preference for the selected mode
+  const targetModeModel = nextMode === "agent" ? "llama3.2:3b" : "gemma4:26b";
+  invoke("switch_ai_model", { modelId: targetModeModel }).catch(() => {});
+
   return nextMode;
 }
 
