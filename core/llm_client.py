@@ -82,7 +82,7 @@ class LLMRouter:
             p: {"calls": 0, "successes": 0, "failures": 0, "fallbacks": 0, "last_error": None, "last_ok_ts": 0.0}
             for p in ("nvidia", "sarvam", "ollama")
         }
-        self.active_ollama_model = Config.OLLAMA_MODEL or "qwen3.6:35b-a3b"
+        self.active_ollama_model = Config.OLLAMA_MODEL or "llama3.2:3b"
 
         if not self.nvidia_client and not self.sarvam_client:
             logger.info("Operating in 100% local Ollama mode.")
@@ -303,7 +303,7 @@ class LLMRouter:
         for host in candidate_hosts:
             try:
                 client = ollama.AsyncClient(host=host)
-                target_model = model_override or self.active_ollama_model or Config.OLLAMA_MODEL or "qwen3.6:35b-a3b"
+                target_model = model_override or self.active_ollama_model or Config.OLLAMA_MODEL or "llama3.2:3b"
                 listed = await client.list()
                 installed = [
                     (m.get("model") or m.get("name") if isinstance(m, dict) else getattr(m, "model", ""))
@@ -321,7 +321,7 @@ class LLMRouter:
 
                 chat_options = {
                     "num_ctx": int((options or {}).get("num_ctx", 2048)),
-                    "num_thread": int((options or {}).get("num_thread", os.getenv("JARVIS_CPU_THREADS", "6"))),
+                    "num_thread": int((options or {}).get("num_thread", os.getenv("JARVIS_CPU_THREADS", "4"))),
                 }
                 if options and options.get("num_predict") is not None:
                     chat_options["num_predict"] = int(options["num_predict"])
@@ -470,7 +470,56 @@ async def serve_ai_router(port: int = 5008):
 
     from dataclasses import asdict
     from voice.mode_router import LocalModeRouter
+    from memory.memory_manager import get_memory_manager
     mode_router = LocalModeRouter()
+    mem_mgr = get_memory_manager()
+
+    async def handle_memory_health(_req):
+        return web.json_response(mem_mgr.health())
+
+    async def handle_memory_store(req):
+        data = await req.json()
+        res = mem_mgr.store(
+            store=str(data.get("store", "explicit")),
+            content=str(data.get("content", "")),
+            category=data.get("category"),
+            confirmed=bool(data.get("confirmed", False)),
+            risk_level=data.get("risk_level"),
+            source_id=data.get("source_id"),
+            status=str(data.get("status", "active")),
+        )
+        return web.json_response(res, status=200 if res.get("ok") else 400)
+
+    async def handle_memory_recall(req):
+        data = await req.json()
+        res = mem_mgr.recall(
+            query=str(data.get("query", "")),
+            token_budget=int(data.get("token_budget", 220)),
+            stores=data.get("stores"),
+        )
+        return web.json_response(res)
+
+    async def handle_memory_forget(req):
+        data = await req.json()
+        res = mem_mgr.forget(
+            mem_id=data.get("id"),
+            query=data.get("query"),
+            store=data.get("store"),
+        )
+        return web.json_response(res)
+
+    async def handle_memory_list(req):
+        store = req.query.get("store")
+        limit = int(req.query.get("limit", "100"))
+        return web.json_response({"ok": True, "items": mem_mgr.list_memories(store=store, limit=limit)})
+
+    async def handle_memory_backup(_req):
+        path = mem_mgr.create_backup()
+        return web.json_response({"ok": path is not None, "backup": str(path) if path else None})
+
+    async def handle_memory_restore(_req):
+        res = mem_mgr.restore_latest_valid_backup()
+        return web.json_response(res, status=200 if res.get("restored") else 500)
 
     async def handle_route_mode(req):
         data = await req.json()
@@ -485,9 +534,9 @@ async def serve_ai_router(port: int = 5008):
         history = data.get("history") or []
         system_prompt = data.get("system_prompt")
         model_override = data.get("model_override") or os.getenv("JARVIS_VOICE_MODEL", "llama3.2:3b")
-        num_predict = int(data.get("num_predict", 250))
+        num_predict = int(data.get("num_predict", 90))
         num_ctx = int(data.get("num_ctx", 2048))
-        num_thread = int(data.get("num_thread", os.getenv("JARVIS_CPU_THREADS", "6")))
+        num_thread = int(data.get("num_thread", os.getenv("JARVIS_VOICE_THREADS", "4")))
         offline_only = bool(data.get("offline_only", True))
         if not prompt:
             return web.json_response({"ok": False, "error": "Empty prompt"}, status=400)
@@ -504,11 +553,21 @@ async def serve_ai_router(port: int = 5008):
         t_start = time.perf_counter()
         first_token_ms = None
         token_count = 0
+        full_reply_chunks = []
+
+        # Inject ~150-250 token recall context from central Memory Manager
+        recalled = mem_mgr.recall(prompt, token_budget=200)
+        effective_sys = system_prompt or ""
+        if recalled.get("items"):
+            mem_lines = [f"[{it['store']}] {it['content']}" for it in recalled["items"]]
+            mem_block = "Relevant Memory Context:\n" + "\n".join(mem_lines)
+            effective_sys = f"{effective_sys}\n\n{mem_block}".strip()
+
         try:
             async for tok in router.stream_reply(
                 prompt,
                 history=history,
-                system_instruction_override=system_prompt,
+                system_instruction_override=effective_sys or None,
                 model_override=model_override,
                 offline_only=offline_only,
                 options={"num_ctx": num_ctx, "num_predict": num_predict, "num_thread": num_thread},
@@ -517,9 +576,14 @@ async def serve_ai_router(port: int = 5008):
                 if first_token_ms is None:
                     first_token_ms = round((time.perf_counter() - t_start) * 1000, 1)
                 token_count += 1
+                full_reply_chunks.append(tok)
                 line = _json.dumps({"token": tok, "first_token_ms": first_token_ms if token_count == 1 else None}) + "\n"
                 await resp.write(line.encode("utf-8"))
             total_ms = round((time.perf_counter() - t_start) * 1000, 1)
+            reply_text = "".join(full_reply_chunks).strip()
+            if reply_text:
+                mem_mgr.store("session", f"User: {prompt} | Assistant: {reply_text}")
+                mem_mgr.store("conversation", f"User: {prompt} | Assistant: {reply_text}")
             await resp.write((_json.dumps({
                 "done": True,
                 "first_token_ms": first_token_ms,
@@ -532,8 +596,46 @@ async def serve_ai_router(port: int = 5008):
             pass
         return resp
 
+    async def handle_llm_probe(_req):
+        voice_model = os.getenv("JARVIS_VOICE_MODEL", "llama3.2:3b")
+        t0 = time.perf_counter()
+        if ollama is None:
+            return web.json_response({"ok": False, "model": voice_model, "error": "ollama package unavailable"}, status=503)
+        try:
+            import asyncio as _asyncio
+            client = ollama.AsyncClient(host="http://127.0.0.1:11434")
+            await _asyncio.wait_for(
+                client.chat(
+                    model=voice_model,
+                    messages=[{"role": "user", "content": "hi"}],
+                    options={"num_ctx": 4096, "num_predict": 1, "num_thread": 4},
+                    keep_alive=-1,
+                ),
+                timeout=30.0,
+            )
+            return web.json_response({
+                "ok": True,
+                "model": voice_model,
+                "latency_ms": round((time.perf_counter() - t0) * 1000, 1),
+            })
+        except Exception as e:
+            return web.json_response({
+                "ok": False,
+                "model": voice_model,
+                "error": str(e),
+                "latency_ms": round((time.perf_counter() - t0) * 1000, 1),
+            }, status=503)
+
     app = web.Application(middlewares=[cors_middleware])
     app.router.add_get("/health", handle_health)
+    app.router.add_get("/probe", handle_llm_probe)
+    app.router.add_get("/memory/health", handle_memory_health)
+    app.router.add_post("/memory/store", handle_memory_store)
+    app.router.add_post("/memory/recall", handle_memory_recall)
+    app.router.add_post("/memory/forget", handle_memory_forget)
+    app.router.add_get("/memory/list", handle_memory_list)
+    app.router.add_post("/memory/backup", handle_memory_backup)
+    app.router.add_post("/memory/restore", handle_memory_restore)
     app.router.add_get("/models", handle_models)
     app.router.add_post("/models/switch", handle_model_switch)
     app.router.add_post("/route_mode", handle_route_mode)
@@ -550,8 +652,10 @@ async def serve_ai_router(port: int = 5008):
     await site.start()
     print(f"[Unified AI Router] Listening on http://127.0.0.1:{port}", flush=True)
 
-    # Warm up local voice LLM (llama3.2:3b) with num_ctx=2048 and keep_alive=-1
-    if ollama is not None:
+    # Warm up local voice LLM (llama3.2:3b) in background so /probe and /health never block
+    async def _bg_warmup():
+        if ollama is None:
+            return
         try:
             voice_model = os.getenv("JARVIS_VOICE_MODEL", "llama3.2:3b")
             t0 = time.perf_counter()
@@ -559,7 +663,7 @@ async def serve_ai_router(port: int = 5008):
             await client.chat(
                 model=voice_model,
                 messages=[{"role": "user", "content": "hi"}],
-                options={"num_ctx": 2048, "num_predict": 1, "num_thread": int(os.getenv("JARVIS_CPU_THREADS", "6"))},
+                options={"num_ctx": 4096, "num_predict": 1, "num_thread": 4},
                 keep_alive=-1,
             )
             print(f"[Unified AI Router] Warmed up {voice_model} in {(time.perf_counter()-t0)*1000:.1f}ms", flush=True)
@@ -567,6 +671,7 @@ async def serve_ai_router(port: int = 5008):
             print(f"[Unified AI Router] Warmup skipped: {e}", flush=True)
 
     import asyncio
+    asyncio.create_task(_bg_warmup())
     while True:
         await asyncio.sleep(3600)
 

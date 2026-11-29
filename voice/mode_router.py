@@ -29,6 +29,10 @@ _GREETING_RE = re.compile(
     r"^(?:hi|hello|hey|good\s+(?:morning|afternoon|evening)|how\s+are\s+you|greetings)(?:\s+jarvis)?[.!?]*$",
     re.IGNORECASE,
 )
+_STOP_RE = re.compile(
+    r"^(?:stop|cancel|be\s+quiet|stop\s+talking|silence|shh|shut\s+up|hold\s+on|wait)(?:\s+jarvis)?[.!?]*$",
+    re.IGNORECASE,
+)
 _TIME_DATE_RE = re.compile(
     r"^(?:what(?:\s+is|'s)?\s+(?:the\s+)?(?:current\s+)?time(?:\s+now)?|what\s+time(?:\s+is\s+it)?(?:\s+now)?|current\s+time|time\s+now|what(?:\s+is|'s)?\s+(?:the\s+|today's\s+)?(?:date|day)|what\s+(?:day|date)\s+is\s+(?:it|today)|today's\s+date)[.!?]*$",
     re.IGNORECASE,
@@ -112,6 +116,11 @@ class LocalModeRouter:
             return dec
 
         # 2. Fast-path local commands (skip LLM)
+        if _STOP_RE.match(raw):
+            dec = ModeDecision(raw, "command", "fast_path_stop", "stop", False, raw, now)
+            self._log(dec)
+            return dec
+
         if _GREETING_RE.match(raw):
             dec = ModeDecision(raw, "command", "fast_path_greeting", "greeting", False, raw, now)
             self._log(dec)

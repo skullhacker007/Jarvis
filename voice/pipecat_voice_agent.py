@@ -308,19 +308,32 @@ class EcapaAndSttProcessor(FrameProcessor):
             await self.push_frame(TextFrame(text=text), direction)
 
 
-async def run_control_server(vad_proc: SileroWakeWordProcessor, stt_proc: EcapaAndSttProcessor, verifier: EcapaSpeakerVerifier):
+async def run_control_server(vad_proc: SileroWakeWordProcessor, stt_proc: EcapaAndSttProcessor, verifier: EcapaSpeakerVerifier, probe_fn):
+    cors_headers = {
+        "Access-Control-Allow-Origin": "*",
+        "Access-Control-Allow-Methods": "GET, POST, OPTIONS",
+        "Access-Control-Allow-Headers": "Content-Type",
+    }
+
+    async def handle_options(_req):
+        return web.Response(headers=cors_headers)
+
     async def handle_health(_req):
-        return web.json_response({"status": "ok", "engine": "pipecat-silero-oww-ecapa"})
+        return web.json_response({"status": "ok", "engine": "pipecat-silero-oww-ecapa"}, headers=cors_headers)
+
+    async def handle_probe(_req):
+        res = await probe_fn()
+        return web.json_response(res, headers=cors_headers)
 
     async def handle_mute(req):
         data = await req.json()
         vad_proc.muted = bool(data.get("muted", False))
-        return web.json_response({"ok": True, "muted": vad_proc.muted})
+        return web.json_response({"ok": True, "muted": vad_proc.muted}, headers=cors_headers)
 
     async def handle_tts_state(req):
         data = await req.json()
         vad_proc.tts_active = bool(data.get("speaking", False))
-        return web.json_response({"ok": True, "tts_active": vad_proc.tts_active})
+        return web.json_response({"ok": True, "tts_active": vad_proc.tts_active}, headers=cors_headers)
 
     async def handle_enroll(_req):
         # Record 3 seconds from default mic for ECAPA-TDNN enrollment
@@ -330,13 +343,17 @@ async def run_control_server(vad_proc: SileroWakeWordProcessor, stt_proc: EcapaA
             return verifier.enroll(audio.reshape(-1))
 
         ok, msg = await asyncio.to_thread(_record_and_enroll)
-        return web.json_response({"ok": ok, "message": msg}, status=200 if ok else 400)
+        return web.json_response({"ok": ok, "message": msg}, status=200 if ok else 400, headers=cors_headers)
 
     app = web.Application()
     app.router.add_get("/health", handle_health)
+    app.router.add_get("/probe", handle_probe)
     app.router.add_post("/mute", handle_mute)
     app.router.add_post("/tts_state", handle_tts_state)
     app.router.add_post("/enroll", handle_enroll)
+    app.router.add_options("/probe", handle_options)
+    app.router.add_options("/tts_state", handle_options)
+    app.router.add_options("/mute", handle_options)
 
     runner = web.AppRunner(app)
     await runner.setup()
@@ -349,18 +366,101 @@ async def main():
     vad_oww = SileroWakeWordProcessor()
     ecapa_stt = EcapaAndSttProcessor(verifier)
 
-    # Warm up Silero VAD + Moonshine ONNX at startup to eliminate first-turn cold-start latency
-    try:
-        dummy_vad = torch.zeros(VAD_FRAME_SAMPLES, dtype=torch.float32)
-        with torch.no_grad():
-            _ = vad_oww._vad_model(dummy_vad, SAMPLE_RATE)
-        if os.getenv("JARVIS_DISABLE_MOONSHINE", "0") != "1":
-            m_model, m_tok = await asyncio.to_thread(ecapa_stt._load_offline_moonshine)
-            if m_model is not None and m_tok is not None:
-                _ = await asyncio.to_thread(m_model.generate, np.zeros((1, 3200), dtype=np.float32))
+    probe_status = {
+        "mic": {"ok": False, "detail": "pending"},
+        "vad": {"ok": False, "detail": "pending"},
+        "stt": {"ok": False, "detail": "pending"},
+    }
+    mic_frame_seen = False
+
+    async def run_mic_probe() -> dict:
+        if mic_frame_seen:
+            probe_status["mic"] = {"ok": True, "detail": "stream active"}
+            return probe_status["mic"]
+
+        def _read_one_frame():
+            with sd.InputStream(
+                samplerate=SAMPLE_RATE,
+                channels=1,
+                dtype="int16",
+                blocksize=VAD_FRAME_SAMPLES,
+            ) as stream:
+                data, _ = stream.read(VAD_FRAME_SAMPLES)
+                return int(len(data))
+
+        try:
+            t0 = time.perf_counter()
+            n_frames = await asyncio.wait_for(asyncio.to_thread(_read_one_frame), timeout=10.0)
+            ok = n_frames > 0
+            probe_status["mic"] = {
+                "ok": ok,
+                "latency_ms": round((time.perf_counter() - t0) * 1000, 1),
+                "detail": "frame read ok" if ok else "empty frame",
+            }
+        except Exception as e:
+            probe_status["mic"] = {"ok": False, "detail": str(e)}
+        return probe_status["mic"]
+
+    async def run_vad_probe() -> dict:
+        def _vad_silent():
+            dummy_vad = torch.zeros(VAD_FRAME_SAMPLES, dtype=torch.float32)
+            with torch.no_grad():
+                prob = float(vad_oww._vad_model(dummy_vad, SAMPLE_RATE).item())
+            return prob
+
+        try:
+            t0 = time.perf_counter()
+            prob = await asyncio.wait_for(asyncio.to_thread(_vad_silent), timeout=10.0)
+            probe_status["vad"] = {
+                "ok": True,
+                "latency_ms": round((time.perf_counter() - t0) * 1000, 1),
+                "prob": round(prob, 4),
+            }
+        except Exception as e:
+            probe_status["vad"] = {"ok": False, "detail": str(e)}
+        return probe_status["vad"]
+
+    async def run_stt_probe() -> dict:
+        try:
+            t0 = time.perf_counter()
+            silence_1s = bytes(SAMPLE_RATE * 2)  # 1 second of 16kHz 16-bit mono silence
+            _, engine = await asyncio.wait_for(ecapa_stt._transcribe(silence_1s), timeout=10.0)
+            # Moonshine or Faster-Whisper loaded & processed 1s silence without error
+            loaded = (
+                ecapa_stt._moonshine_model is not None
+                or ecapa_stt._faster_whisper is not None
+                or engine != "none"
+            )
+            probe_status["stt"] = {
+                "ok": loaded,
+                "latency_ms": round((time.perf_counter() - t0) * 1000, 1),
+                "engine": "moonshine_onnx" if ecapa_stt._moonshine_model is not None else ("faster_whisper" if ecapa_stt._faster_whisper is not None else engine),
+            }
+        except Exception as e:
+            probe_status["stt"] = {"ok": False, "detail": str(e)}
+        return probe_status["stt"]
+
+    async def run_all_probes() -> dict:
+        tasks = []
+        if not probe_status["mic"]["ok"]:
+            tasks.append(run_mic_probe())
+        if not probe_status["vad"]["ok"]:
+            tasks.append(run_vad_probe())
+        if not probe_status["stt"]["ok"]:
+            tasks.append(run_stt_probe())
+        if tasks:
+            await asyncio.gather(*tasks)
+        all_ok = probe_status["mic"]["ok"] and probe_status["vad"]["ok"] and probe_status["stt"]["ok"]
+        return {"ok": all_ok, **probe_status}
+
+    # Start control server immediately so /probe and /health are reachable
+    await run_control_server(vad_oww, ecapa_stt, verifier, run_all_probes)
+
+    # Run Mic, VAD, and STT (1s silence warmup) probes in parallel (~10s timeout each)
+    probe_res = await run_all_probes()
+    emit_event({"event": "voice_probes_complete", **probe_res})
+    if probe_res["stt"]["ok"]:
         emit_event({"event": "stt_warmup_complete"})
-    except Exception as e:
-        emit_event({"event": "stt_warmup_notice", "error": str(e)})
 
     pipeline = Pipeline([vad_oww, ecapa_stt])
     task = PipelineTask(
@@ -375,6 +475,8 @@ async def main():
     audio_queue: asyncio.Queue[bytes] = asyncio.Queue(maxsize=100)
 
     def mic_callback(indata, frames, time_info, status):
+        nonlocal mic_frame_seen
+        mic_frame_seen = True
         raw = indata.copy().tobytes()
         try:
             loop.call_soon_threadsafe(audio_queue.put_nowait, raw)
@@ -386,8 +488,7 @@ async def main():
             raw = await audio_queue.get()
             await task.queue_frame(InputAudioRawFrame(audio=raw, sample_rate=SAMPLE_RATE, num_channels=1))
 
-    await run_control_server(vad_oww, ecapa_stt, verifier)
-    emit_event({"status": "ready", "engine": "Pipecat_Silero_OpenWakeWord_ECAPA"})
+    emit_event({"status": "ready", "engine": "Pipecat_Silero_OpenWakeWord_ECAPA", "probes": probe_res})
 
     async def _run_pipeline_loop():
         while True:

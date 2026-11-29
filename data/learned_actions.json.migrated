@@ -98,5 +98,35 @@
     "success_count": 1,
     "fail_count": 0,
     "last_used_ms": 1795879791626
+  },
+  {
+    "app_key": "jarvis",
+    "intent_key": "the agent board",
+    "element_name": "the agent board.",
+    "control_type": "Unknown",
+    "method": "not_found",
+    "success_count": 0,
+    "fail_count": 1,
+    "last_used_ms": 1795894734651
+  },
+  {
+    "app_key": "jarvis",
+    "intent_key": "agent mode",
+    "element_name": "Windows PowerShell\nCopyright (C) Microsoft Corporation. All rights reserved.\n[AI Vision] Switching to Agent mode now, sir. Autonomous controls engaged.",
+    "control_type": "Text",
+    "method": "uia_click",
+    "success_count": 2,
+    "fail_count": 2,
+    "last_used_ms": 1795927259883
+  },
+  {
+    "app_key": "volume control",
+    "intent_key": "agent mode",
+    "element_name": "Agent mode.",
+    "control_type": "Unknown",
+    "method": "not_found",
+    "success_count": 0,
+    "fail_count": 1,
+    "last_used_ms": 1795927212463
   }
 ]

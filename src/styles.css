@@ -6120,5 +6120,197 @@ body.is-avatar-dragging * {
   cursor: grabbing;
 }
 
+/* ========================================================= */
+/* AGENT-MODE-ONLY TOP-LEFT SINGLE MODEL SWITCHER            */
+/* ========================================================= */
+body:not(.agent-mode-active) .agent-model-switcher {
+  display: none !important;
+}
+
+.agent-model-switcher {
+  position: fixed;
+  top: 14px;
+  left: 16px;
+  z-index: 2500;
+  display: none;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 10px;
+  background: rgba(15, 10, 14, 0.88);
+  border: 1px solid rgba(244, 63, 94, 0.45);
+  border-radius: 10px;
+  backdrop-filter: blur(14px);
+  box-shadow: 0 4px 18px rgba(0, 0, 0, 0.55);
+}
+
+body.agent-mode-active .agent-model-switcher {
+  display: flex;
+}
+
+.agent-model-label {
+  font-family: 'Orbitron', monospace;
+  font-size: 10px;
+  font-weight: 700;
+  letter-spacing: 1.2px;
+  color: #fb7185;
+}
+
+.agent-model-select {
+  background: rgba(24, 16, 22, 0.95);
+  color: #f8fafc;
+  border: 1px solid rgba(244, 63, 94, 0.35);
+  border-radius: 6px;
+  padding: 4px 8px;
+  font-family: 'JetBrains Mono', monospace;
+  font-size: 11px;
+  outline: none;
+  cursor: pointer;
+}
+
+.agent-model-select:disabled {
+  opacity: 0.55;
+  cursor: wait;
+}
+
+.agent-model-status {
+  font-family: 'JetBrains Mono', monospace;
+  font-size: 10px;
+  font-weight: 600;
+  padding: 2px 7px;
+  border-radius: 5px;
+  background: rgba(16, 185, 129, 0.18);
+  color: #34d399;
+  border: 1px solid rgba(16, 185, 129, 0.4);
+}
+
+.agent-model-status.switching {
+  background: rgba(245, 158, 11, 0.2);
+  color: #fbbf24;
+  border-color: rgba(245, 158, 11, 0.5);
+  animation: tunnel-warning-pulse 1s infinite ease-in-out;
+}
 
 
+
+
+/* =====================================================================
+   AUTOMATIC STARTUP BOOT GATE (ROTATING RADIATOR + LOADING OVERLAY)
+   ===================================================================== */
+.full-screen-stage > *:not(.ironman-stage-container):not(.jarvis-boot-status-line) {
+  transition: opacity 0.55s ease, filter 0.55s ease;
+}
+
+body.jarvis-booting .full-screen-stage > *:not(.ironman-stage-container):not(.jarvis-boot-status-line) {
+  opacity: 0 !important;
+  pointer-events: none !important;
+  filter: blur(4px);
+}
+
+body.jarvis-booting .reactor-rotor {
+  animation: reactor-rotor-spin 2.2s linear infinite !important;
+  filter: drop-shadow(0 0 8px rgba(56, 189, 248, 0.75)) !important;
+}
+
+body.jarvis-booting .reactor-ambient-glow {
+  opacity: 1 !important;
+  filter: drop-shadow(0 0 28px rgba(56, 189, 248, 0.85));
+}
+
+.jarvis-boot-status-line {
+  position: fixed;
+  left: 50%;
+  bottom: 16px;
+  transform: translateX(-50%);
+  z-index: 9500;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 3px;
+  width: max-content;
+  max-width: 92vw;
+  text-align: center;
+  background: transparent;
+  border: none;
+  box-shadow: none;
+  pointer-events: none;
+  opacity: 0;
+  transition: opacity 0.4s ease;
+}
+
+body.jarvis-booting .jarvis-boot-status-line {
+  opacity: 1;
+}
+
+.jarvis-boot-line-text {
+  font-family: 'Orbitron', sans-serif;
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 0.22em;
+  color: rgba(56, 189, 248, 0.92);
+  text-shadow: 0 0 10px rgba(56, 189, 248, 0.45);
+}
+
+.jarvis-boot-line-detail {
+  font-family: 'JetBrains Mono', monospace;
+  font-size: 10px;
+  letter-spacing: 0.1em;
+  color: rgba(148, 163, 184, 0.85);
+}
+
+/* =====================================================================
+   GLOBAL JARVIS HUD SCROLLBARS (SYSTEM MODE BLUE + AGENT MODE RED)
+   ===================================================================== */
+* {
+  scrollbar-width: thin;
+  scrollbar-color: rgba(56, 189, 248, 0.38) rgba(3, 7, 18, 0.35);
+}
+
+::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+
+::-webkit-scrollbar-track {
+  background: rgba(3, 7, 18, 0.35);
+  border-radius: 999px;
+}
+
+::-webkit-scrollbar-thumb {
+  background: linear-gradient(180deg, rgba(56, 189, 248, 0.48), rgba(14, 165, 233, 0.32));
+  border-radius: 999px;
+  border: 1px solid rgba(56, 189, 248, 0.25);
+  transition: background 0.2s ease, box-shadow 0.2s ease;
+}
+
+::-webkit-scrollbar-thumb:hover {
+  background: linear-gradient(180deg, rgba(56, 189, 248, 0.8), rgba(14, 165, 233, 0.6));
+  box-shadow: 0 0 8px rgba(56, 189, 248, 0.5);
+}
+
+::-webkit-scrollbar-corner {
+  background: transparent;
+}
+
+body.agent-mode-active * {
+  scrollbar-color: rgba(244, 63, 94, 0.42) rgba(10, 4, 8, 0.35);
+}
+
+body.agent-mode-active ::-webkit-scrollbar-thumb {
+  background: linear-gradient(180deg, rgba(244, 63, 94, 0.5), rgba(225, 29, 72, 0.35));
+  border-color: rgba(244, 63, 94, 0.3);
+}
+
+body.agent-mode-active ::-webkit-scrollbar-thumb:hover {
+  background: linear-gradient(180deg, rgba(244, 63, 94, 0.82), rgba(225, 29, 72, 0.65));
+  box-shadow: 0 0 8px rgba(244, 63, 94, 0.5);
+}
+
+.left-master-deck,
+.right-system-deck,
+.center-dock-body,
+.models-list,
+.apps-list,
+.agent-swarm-hud {
+  scroll-behavior: smooth;
+  overscroll-behavior: contain;
+}

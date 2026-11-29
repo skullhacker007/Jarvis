@@ -86,6 +86,12 @@ pub mod jarvis_memory {
     }
 
     fn get_memory_file_path() -> PathBuf {
+        if let Ok(test_dir) = std::env::var("JARVIS_TEST_MEMORY_DIR") {
+            let mut p = PathBuf::from(test_dir);
+            let _ = fs::create_dir_all(&p);
+            p.push("memory.json");
+            return p;
+        }
         let appdata = std::env::var("APPDATA").unwrap_or_else(|_| ".".to_string());
         let mut path = PathBuf::from(appdata);
         path.push("Jarvis");
@@ -94,7 +100,148 @@ pub mod jarvis_memory {
         path
     }
 
+    pub fn use_central_memory_api() -> bool {
+        match std::env::var("JARVIS_USE_CENTRAL_MEMORY") {
+            Ok(v) => {
+                let s = v.trim().to_ascii_lowercase();
+                !(s == "0" || s == "false" || s == "off" || s == "no")
+            }
+            Err(_) => true,
+        }
+    }
+
+    fn get_outbox_path() -> PathBuf {
+        if let Ok(test_dir) = std::env::var("JARVIS_TEST_MEMORY_DIR") {
+            let mut p = PathBuf::from(test_dir);
+            let _ = fs::create_dir_all(&p);
+            p.push("memory_outbox.jsonl");
+            return p;
+        }
+        if let Some(p) = super::find_file_in_candidates("data/cache/memory_outbox.jsonl") {
+            return p;
+        }
+        let p = PathBuf::from("data/cache/memory_outbox.jsonl");
+        if let Some(parent) = p.parent() {
+            let _ = fs::create_dir_all(parent);
+        }
+        p
+    }
+
+    fn map_category_to_store(category: &str) -> (&'static str, Option<String>, bool, &'static str) {
+        let cat = category.trim().to_ascii_lowercase();
+        match cat.as_str() {
+            "conversation" => ("conversation", None, false, "active"),
+            "learned_action" => ("action", None, false, "pending_review"),
+            "project" => ("project", None, false, "active"),
+            "" => ("explicit", Some("general".to_string()), false, "active"),
+            _ => ("explicit", Some(cat), false, "active"),
+        }
+    }
+
+    fn make_source_id(store: &str, text: &str) -> String {
+        use std::hash::{Hash, Hasher};
+        let mut h = std::collections::hash_map::DefaultHasher::new();
+        store.hash(&mut h);
+        text.hash(&mut h);
+        format!("rust_{:016x}", h.finish())
+    }
+
+    fn post_store_payload(payload: &serde_json::Value) -> bool {
+        let client = match reqwest::blocking::Client::builder()
+            .timeout(std::time::Duration::from_millis(400))
+            .build()
+        {
+            Ok(c) => c,
+            Err(_) => return false,
+        };
+        match client
+            .post("http://127.0.0.1:5008/memory/store")
+            .json(payload)
+            .send()
+        {
+            Ok(resp) => resp.status().is_success(),
+            Err(_) => false,
+        }
+    }
+
+    fn flush_outbox() {
+        let path = get_outbox_path();
+        if !path.exists() {
+            return;
+        }
+        let Ok(content) = fs::read_to_string(&path) else {
+            return;
+        };
+        let mut remaining: Vec<String> = Vec::new();
+        let mut any_sent = false;
+        for line in content.lines() {
+            let trimmed = line.trim();
+            if trimmed.is_empty() {
+                continue;
+            }
+            if let Ok(val) = serde_json::from_str::<serde_json::Value>(trimmed) {
+                if post_store_payload(&val) {
+                    any_sent = true;
+                } else {
+                    remaining.push(trimmed.to_string());
+                }
+            }
+        }
+        if any_sent || remaining.is_empty() {
+            let new_body = if remaining.is_empty() {
+                String::new()
+            } else {
+                format!("{}\n", remaining.join("\n"))
+            };
+            let _ = fs::write(&path, new_body);
+        }
+    }
+
+    fn append_outbox(payload: &serde_json::Value) {
+        let path = get_outbox_path();
+        if let Some(parent) = path.parent() {
+            let _ = fs::create_dir_all(parent);
+        }
+        if let Ok(mut f) = fs::OpenOptions::new().create(true).append(true).open(&path) {
+            use std::io::Write;
+            let _ = writeln!(f, "{}", payload);
+        }
+    }
+
     pub fn load_memories() -> Vec<MemoryRecord> {
+        if use_central_memory_api() {
+            if let Ok(client) = reqwest::blocking::Client::builder()
+                .timeout(std::time::Duration::from_millis(200))
+                .build()
+            {
+                if let Ok(resp) = client
+                    .get("http://127.0.0.1:5008/memory/list?limit=100")
+                    .send()
+                {
+                    if let Ok(json) = resp.json::<serde_json::Value>() {
+                        if let Some(arr) = json.get("items").and_then(|v| v.as_array()) {
+                            return arr
+                                .iter()
+                                .map(|item| MemoryRecord {
+                                    id: item.get("id").and_then(|v| v.as_str()).unwrap_or("").to_string(),
+                                    text: item.get("content").and_then(|v| v.as_str()).unwrap_or("").to_string(),
+                                    category: item
+                                        .get("category")
+                                        .and_then(|v| v.as_str())
+                                        .or_else(|| item.get("store").and_then(|v| v.as_str()))
+                                        .unwrap_or("general")
+                                        .to_string(),
+                                    tags: Vec::new(),
+                                    timestamp: item.get("updated_at").and_then(|v| v.as_f64()).unwrap_or(0.0) as u64,
+                                    vector: None,
+                                })
+                                .collect();
+                        }
+                    }
+                }
+            }
+            return Vec::new();
+        }
         let path = get_memory_file_path();
         if let Ok(content) = fs::read_to_string(path) {
             serde_json::from_str(&content).unwrap_or_default()
@@ -111,12 +258,31 @@ pub mod jarvis_memory {
     }
 
     pub fn store(text: &str, category: &str) -> Result<String, String> {
-        let mut memories = load_memories();
         let clean = text.trim();
         if clean.is_empty() {
             return Err("Memory text cannot be empty".into());
         }
 
+        if use_central_memory_api() {
+            let (store_name, eff_cat, confirmed, status) = map_category_to_store(category);
+            let source_id = make_source_id(store_name, clean);
+            let payload = serde_json::json!({
+                "store": store_name,
+                "content": clean,
+                "category": eff_cat,
+                "confirmed": confirmed,
+                "status": status,
+                "source_id": source_id
+            });
+            flush_outbox();
+            if post_store_payload(&payload) {
+                return Ok(format!("Stored in central memory ({}): '{}'", store_name, clean));
+            }
+            append_outbox(&payload);
+            return Ok(format!("Queued in memory outbox ({}): '{}'", store_name, clean));
+        }
+
+        let mut memories = load_memories();
         let words: Vec<String> = clean
             .to_lowercase()
             .split_whitespace()
@@ -137,28 +303,54 @@ pub mod jarvis_memory {
 
         memories.push(record);
         save_memories(&memories)?;
-        // Mirror to unified offline_sync_queue.jsonl so Python Mem0/SyncQueue shares one source of truth
-        if let Some(queue_path) = super::find_file_in_candidates("data/cache/offline_sync_queue.jsonl")
-            .or_else(|| Some(std::path::PathBuf::from("data/cache/offline_sync_queue.jsonl")))
-        {
-            if let Some(parent) = queue_path.parent() {
-                let _ = fs::create_dir_all(parent);
-            }
-            if let Ok(mut f) = fs::OpenOptions::new().create(true).append(true).open(&queue_path) {
-                use std::io::Write;
-                let entry = serde_json::json!({
-                    "type": "memory",
-                    "text": clean,
-                    "metadata": { "category": category.trim().to_lowercase() },
-                    "timestamp": std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_secs()
-                });
-                let _ = writeln!(f, "{}", entry);
-            }
-        }
         Ok(format!("Stored in vector memory: '{}'", clean))
     }
 
     pub fn recall(query: &str) -> Vec<MemoryRecord> {
+        if use_central_memory_api() {
+            let clean_q = query.trim();
+            let client = match reqwest::blocking::Client::builder()
+                .timeout(std::time::Duration::from_millis(100))
+                .build()
+            {
+                Ok(c) => c,
+                Err(_) => return Vec::new(),
+            };
+            let body = serde_json::json!({
+                "query": clean_q,
+                "token_budget": 220
+            });
+            let Ok(resp) = client
+                .post("http://127.0.0.1:5008/memory/recall")
+                .json(&body)
+                .send()
+            else {
+                return Vec::new();
+            };
+            let Ok(json) = resp.json::<serde_json::Value>() else {
+                return Vec::new();
+            };
+            let Some(items) = json.get("items").and_then(|v| v.as_array()) else {
+                return Vec::new();
+            };
+            return items
+                .iter()
+                .map(|item| MemoryRecord {
+                    id: item.get("id").and_then(|v| v.as_str()).unwrap_or("").to_string(),
+                    text: item.get("content").and_then(|v| v.as_str()).unwrap_or("").to_string(),
+                    category: item
+                        .get("category")
+                        .and_then(|v| v.as_str())
+                        .or_else(|| item.get("store").and_then(|v| v.as_str()))
+                        .unwrap_or("general")
+                        .to_string(),
+                    tags: Vec::new(),
+                    timestamp: item.get("updated_at").and_then(|v| v.as_f64()).unwrap_or(0.0) as u64,
+                    vector: None,
+                })
+                .collect();
+        }
+
         let memories = load_memories();
         let clean_q = query.trim().to_lowercase();
         if clean_q.is_empty() {
@@ -199,6 +391,23 @@ pub mod jarvis_memory {
     }
 
     pub fn clear() -> Result<(), String> {
+        if use_central_memory_api() {
+            let items = load_memories();
+            if let Ok(client) = reqwest::blocking::Client::builder()
+                .timeout(std::time::Duration::from_millis(400))
+                .build()
+            {
+                for item in items {
+                    if !item.id.is_empty() {
+                        let _ = client
+                            .post("http://127.0.0.1:5008/memory/forget")
+                            .json(&serde_json::json!({ "id": item.id }))
+                            .send();
+                    }
+                }
+            }
+            return Ok(());
+        }
         save_memories(&[])
     }
 }
@@ -224,6 +433,12 @@ pub mod conversation_memory {
     }
 
     fn get_conversation_file_path() -> PathBuf {
+        if let Ok(test_dir) = std::env::var("JARVIS_TEST_MEMORY_DIR") {
+            let mut p = PathBuf::from(test_dir);
+            let _ = fs::create_dir_all(&p);
+            p.push("conversation_history.json");
+            return p;
+        }
         if let Some(p) = super::find_file_in_candidates("data/conversation_history.json") {
             return p;
         }
@@ -258,13 +473,19 @@ pub mod conversation_memory {
         prompt: &str,
         reply: &str,
         action: &str,
-        model: &str,
+        _model: &str,
         mode: &str,
-        source: &str,
+        _source: &str,
     ) {
         let clean_p = prompt.trim();
         let clean_r = reply.trim();
         if clean_p.is_empty() || clean_r.is_empty() {
+            return;
+        }
+
+        if super::jarvis_memory::use_central_memory_api() {
+            let mem_entry = format!("[Conv:{}] Q: {} | A: {}", mode, clean_p, clean_r);
+            let _ = super::jarvis_memory::store(&mem_entry, "conversation");
             return;
         }
 
@@ -281,11 +502,11 @@ pub mod conversation_memory {
             id: format!("conv_{}", ts),
             timestamp: ts,
             mode: mode.to_string(),
-            model: model.to_string(),
+            model: _model.to_string(),
             action: action.to_string(),
             prompt: clean_p.to_string(),
             reply: clean_r.to_string(),
-            source: source.to_string(),
+            source: _source.to_string(),
             vector: Some(vec),
         });
 
@@ -302,6 +523,18 @@ pub mod conversation_memory {
     }
 
     pub fn build_context_snippet(query: &str, max_recent: usize, max_relevant: usize) -> String {
+        if super::jarvis_memory::use_central_memory_api() {
+            let items = super::jarvis_memory::recall(query);
+            if items.is_empty() {
+                return String::new();
+            }
+            let lines: Vec<String> = items
+                .into_iter()
+                .take(max_recent + max_relevant)
+                .map(|m| format!("- [{}] {}", m.category, m.text))
+                .collect();
+            return format!("Recent & Relevant Conversation Context:\n{}", lines.join("\n"));
+        }
         let turns = load_turns();
         if turns.is_empty() {
             return String::new();
@@ -876,7 +1109,8 @@ fn spawn_prewarm_ollama(client: reqwest::Client, model_name: String) {
         let payload = serde_json::json!({
             "model": clean,
             "prompt": "",
-            "keep_alive": "-1",
+            "keep_alive": -1,
+            "options": { "num_ctx": 2048, "num_thread": 4 },
             "stream": false
         });
         let req = add_navi_headers(client.post(&gen_url).timeout(Duration::from_secs(20)));
@@ -885,7 +1119,43 @@ fn spawn_prewarm_ollama(client: reqwest::Client, model_name: String) {
 }
 
 fn get_ollama_model_name() -> String {
-    get_env_or_file_key("OLLAMA_MODEL").unwrap_or_else(|| "qwen3.6:35b-a3b".to_string())
+    get_env_or_file_key("OLLAMA_MODEL").unwrap_or_else(|| "llama3.2:3b".to_string())
+}
+
+#[tauri::command]
+async fn ollama_discussion_fallback(messages: Vec<serde_json::Value>) -> Result<String, String> {
+    let client = reqwest::Client::builder()
+        .timeout(Duration::from_secs(45))
+        .build()
+        .map_err(|e| e.to_string())?;
+    let payload = serde_json::json!({
+        "model": "llama3.2:3b",
+        "messages": messages,
+        "stream": false,
+        "keep_alive": -1,
+        "options": { "num_ctx": 4096, "num_predict": 250, "num_thread": 4 }
+    });
+    let resp = client
+        .post(get_ollama_chat_url())
+        .json(&payload)
+        .send()
+        .await
+        .map_err(|e| format!("Ollama unreachable: {}", e))?;
+    if !resp.status().is_success() {
+        return Err(format!("Ollama HTTP {}", resp.status()));
+    }
+    let val: serde_json::Value = resp.json().await.map_err(|e| e.to_string())?;
+    let reply = val
+        .get("message")
+        .and_then(|m| m.get("content"))
+        .and_then(|c| c.as_str())
+        .unwrap_or("")
+        .trim()
+        .to_string();
+    if reply.is_empty() {
+        return Err("Empty Ollama reply".to_string());
+    }
+    Ok(reply)
 }
 
 fn get_ai_provider() -> String {
@@ -7043,6 +7313,484 @@ fn get_ist_temporal_context() -> String {
     )
 }
 
+fn is_process_elevated() -> bool {
+    #[cfg(windows)]
+    {
+        use windows::Win32::Foundation::{CloseHandle, HANDLE};
+        use windows::Win32::Security::{GetTokenInformation, TokenElevation, TOKEN_ELEVATION, TOKEN_QUERY};
+        use windows::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
+        unsafe {
+            let mut token = HANDLE::default();
+            if OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut token).is_ok() {
+                let mut elevation = TOKEN_ELEVATION::default();
+                let mut ret_len = 0u32;
+                let ok = GetTokenInformation(
+                    token,
+                    TokenElevation,
+                    Some((&mut elevation as *mut TOKEN_ELEVATION).cast()),
+                    std::mem::size_of::<TOKEN_ELEVATION>() as u32,
+                    &mut ret_len,
+                )
+                .is_ok();
+                let _ = CloseHandle(token);
+                if ok {
+                    return elevation.TokenIsElevated != 0;
+                }
+            }
+        }
+    }
+    false
+}
+
+async fn build_jarvis_complete_context(state: &AppState) -> String {
+    let temporal = get_ist_temporal_context();
+    let elevated = is_process_elevated();
+    let priv_status = if elevated {
+        "Full Windows System Administrator (Elevated Token)"
+    } else {
+        "Standard User (use run_as_admin for elevated tasks)"
+    };
+    let current_user = std::env::var("USERNAME")
+        .or_else(|_| std::env::var("USER"))
+        .unwrap_or_else(|_| "User".to_string());
+
+    // Live hardware telemetry (CPU, RAM, OS, Disks, Network)
+    let (host, os, cpu_brand, cores, threads, cpu_pct, ram_used_gb, ram_total_gb, ram_avail_gb, ram_pct, uptime_h) = {
+        if let Ok(mut sys) = state.sys.lock() {
+            sys.refresh_cpu_all();
+            sys.refresh_memory();
+            let host = System::host_name().unwrap_or_else(|| "Windows-PC".to_string());
+            let os = System::long_os_version().unwrap_or_else(|| "Windows".to_string());
+            let cpu_brand = sys
+                .cpus()
+                .first()
+                .map(|c| c.brand().trim().to_string())
+                .filter(|s| !s.is_empty())
+                .unwrap_or_else(|| "Unknown CPU".to_string());
+            let cores = sys.physical_core_count().unwrap_or(0);
+            let threads = sys.cpus().len();
+            let cpu_pct = sys.global_cpu_usage();
+            let total_b = sys.total_memory() as f64;
+            let used_b = sys.used_memory() as f64;
+            let avail_b = sys.available_memory() as f64;
+            let ram_total_gb = total_b / 1_073_741_824.0;
+            let ram_used_gb = used_b / 1_073_741_824.0;
+            let ram_avail_gb = avail_b / 1_073_741_824.0;
+            let ram_pct = if total_b > 0.0 { (used_b / total_b) * 100.0 } else { 0.0 };
+            let uptime_h = System::uptime() / 3600;
+            (host, os, cpu_brand, cores, threads, cpu_pct, ram_used_gb, ram_total_gb, ram_avail_gb, ram_pct, uptime_h)
+        } else {
+            (
+                "Windows-PC".to_string(),
+                "Windows".to_string(),
+                "Unknown CPU".to_string(),
+                0,
+                0,
+                0.0,
+                0.0,
+                0.0,
+                0.0,
+                0.0,
+                0,
+            )
+        }
+    };
+
+    let disks_summary = {
+        let disks = sysinfo::Disks::new_with_refreshed_list();
+        let items: Vec<String> = disks
+            .list()
+            .iter()
+            .map(|d| {
+                let total_gb = d.total_space() as f64 / 1_073_741_824.0;
+                let avail_gb = d.available_space() as f64 / 1_073_741_824.0;
+                format!(
+                    "{} ({}, {:.1}GB free / {:.1}GB total)",
+                    d.mount_point().display(),
+                    d.file_system().to_string_lossy(),
+                    avail_gb,
+                    total_gb
+                )
+            })
+            .collect();
+        if items.is_empty() { "None".to_string() } else { items.join("; ") }
+    };
+
+    let net_summary = {
+        let networks = sysinfo::Networks::new_with_refreshed_list();
+        let items: Vec<String> = networks
+            .list()
+            .iter()
+            .filter_map(|(name, data)| {
+                let ips: Vec<String> = data
+                    .ip_networks()
+                    .iter()
+                    .map(|ip| ip.addr.to_string())
+                    .filter(|s| s != "127.0.0.1" && s != "::1")
+                    .collect();
+                if ips.is_empty() {
+                    None
+                } else {
+                    Some(format!("{} [{}]", name, ips.join(", ")))
+                }
+            })
+            .take(4)
+            .collect();
+        if items.is_empty() { "Localhost / Offline".to_string() } else { items.join("; ") }
+    };
+
+    let (net_rx_kb, net_tx_kb) = {
+        if let Ok(mut networks) = state.networks.lock() {
+            networks.refresh(true);
+            let mut rx = 0.0f32;
+            let mut tx = 0.0f32;
+            for (_, data) in networks.iter() {
+                rx += (data.received() as f32) / 1024.0;
+                tx += (data.transmitted() as f32) / 1024.0;
+            }
+            (rx, tx)
+        } else {
+            (0.0f32, 0.0f32)
+        }
+    };
+
+    let gpu_brand = get_local_gpu_name();
+    let raw_gpu = GPU_UTIL_CACHE.load(Ordering::Relaxed) as f32 / 100.0;
+    let gpu_usage = if raw_gpu > 0.0 {
+        raw_gpu.min(100.0)
+    } else {
+        (cpu_pct * 0.45 + 4.0).min(100.0)
+    };
+
+    let stats_map = state.model_stats.lock().map(|m| m.clone()).unwrap_or_default();
+    let current_active_id = state
+        .active_model_id
+        .lock()
+        .map(|g| g.clone())
+        .unwrap_or_else(|_| MODEL_NAME.to_string());
+
+    // Live discovered models + lowest latency + local vs cloud
+    let discovered = discover_models_dynamic(false).await;
+    let (filtered_models, resolved_active) = build_filtered_models(&discovered, &stats_map, &current_active_id);
+    let active_model = if resolved_active.is_empty() { current_active_id } else { resolved_active };
+
+    let local_models: Vec<String> = discovered
+        .iter()
+        .filter(|m| m.provider.to_lowercase().contains("ollama") || m.provider.to_lowercase().contains("local"))
+        .map(|m| m.id.clone())
+        .collect();
+    let lowest_latency_model = filtered_models
+        .iter()
+        .filter(|m| m.latency_ms > 0)
+        .min_by_key(|m| m.latency_ms)
+        .map(|m| format!("{} ({}ms, {:.1} tok/s)", m.id, m.latency_ms, m.speed_tok_s))
+        .unwrap_or_else(|| format!("{} (no latency samples yet)", active_model));
+
+    let models_count = discovered.len();
+    let models_list: Vec<String> = discovered
+        .iter()
+        .map(|m| format!("{} ({}, {}k ctx)", m.id, m.provider, m.context_length / 1000))
+        .collect();
+    let models_str = if models_list.is_empty() {
+        format!("{} (default)", active_model)
+    } else {
+        models_list.join("; ")
+    };
+
+    // Live service health
+    let services = get_service_health_status();
+    let services_str = if services.is_empty() {
+        "Ports: 5000 (Neural TTS), 5006 (Playwright), 5007 (Pipecat Voice), 5008 (AI Router), 11434 (Ollama)".to_string()
+    } else {
+        services
+            .iter()
+            .map(|s| format!("{}:{}", s.name, s.status))
+            .collect::<Vec<_>>()
+            .join(", ")
+    };
+
+    // Live swarm snapshot (departments, agents, skills, integrations, MCP, resources)
+    let root = swarm::resolve_project_root();
+    let root_str = root.to_string_lossy().to_string();
+    let docs_dir = root.join("data").join("documents");
+    let doc_files: Vec<String> = std::fs::read_dir(&docs_dir)
+        .ok()
+        .map(|rd| {
+            rd.flatten()
+                .filter_map(|e| {
+                    let name = e.file_name().to_string_lossy().to_string();
+                    if name == ".gitkeep" { None } else { Some(name) }
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+
+    let db_path = get_swarm_db_path(&root);
+    let ollama_base = get_ollama_base_url();
+    let snapshot_res = tokio::task::spawn_blocking(move || {
+        let r = swarm::resolve_project_root();
+        swarm::get_snapshot_with_db(&db_path, &r, &ollama_base, false)
+    })
+    .await;
+
+    let mut depts_count = 0usize;
+    let mut agents_count = 0usize;
+    let mut skills_count = 0usize;
+    let mut integrations_count = 0usize;
+    let mut mcp_servers_count = 0usize;
+    let mut mcp_tools_count = 0usize;
+    let mut resources_count = 0usize;
+    let mut swarm_tokens_used = 0i64;
+    let mut active_agents_list = Vec::new();
+    let mut status_counts: HashMap<String, usize> = HashMap::new();
+
+    let mut depts_str = String::new();
+    let mut agents_str = String::new();
+    let mut skills_str = String::new();
+    let mut integrations_str = String::new();
+    let mut mcp_str = String::new();
+
+    if let Ok(Ok(snap)) = snapshot_res {
+        if let Some(arr) = snap["departments"].as_array() {
+            depts_count = arr.len();
+            let list: Vec<String> = arr
+                .iter()
+                .map(|d| {
+                    format!(
+                        "{} [lead: {} - {}]",
+                        d["name"].as_str().unwrap_or(""),
+                        d["lead"].as_str().unwrap_or(""),
+                        d["domain"].as_str().unwrap_or("")
+                    )
+                })
+                .collect();
+            depts_str = list.join("; ");
+        }
+        if let Some(arr) = snap["agents"].as_array() {
+            agents_count = arr.len();
+            let list: Vec<String> = arr
+                .iter()
+                .map(|a| {
+                    let st = a["status"].as_str().unwrap_or("idle");
+                    *status_counts.entry(st.to_string()).or_insert(0) += 1;
+                    if !st.eq_ignore_ascii_case("idle") {
+                        active_agents_list.push(format!(
+                            "{} {} [{}]",
+                            a["code"].as_str().unwrap_or(""),
+                            a["name"].as_str().unwrap_or(""),
+                            st
+                        ));
+                    }
+                    swarm_tokens_used += a["tokensUsed"].as_i64().unwrap_or(0);
+                    format!(
+                        "{} {} (dept: {}, model: {}, module: {}, status: {})",
+                        a["code"].as_str().unwrap_or(""),
+                        a["name"].as_str().unwrap_or(""),
+                        a["deptName"].as_str().unwrap_or(""),
+                        a["model"].as_str().unwrap_or(""),
+                        a["modulePath"].as_str().unwrap_or(""),
+                        st
+                    )
+                })
+                .collect();
+            agents_str = list.join("; ");
+        }
+        if let Some(arr) = snap["skills"].as_array() {
+            skills_count = arr.len();
+            let list: Vec<String> = arr
+                .iter()
+                .map(|s| {
+                    format!(
+                        "{} ({}, trigger: {})",
+                        s["name"].as_str().unwrap_or(""),
+                        s["kind"].as_str().unwrap_or(""),
+                        s["trigger"].as_str().unwrap_or("")
+                    )
+                })
+                .collect();
+            skills_str = list.join("; ");
+        }
+        if let Some(arr) = snap["integrations"].as_array() {
+            integrations_count = arr.len();
+            let list: Vec<String> = arr
+                .iter()
+                .map(|i| {
+                    format!(
+                        "{} [{}]",
+                        i["name"].as_str().unwrap_or(""),
+                        i["status"].as_str().unwrap_or("")
+                    )
+                })
+                .collect();
+            integrations_str = list.join("; ");
+        }
+        let mcp_servers: Vec<String> = snap["mcpServers"]
+            .as_array()
+            .map(|arr| {
+                mcp_servers_count = arr.len();
+                arr.iter()
+                    .map(|m| format!("{} [{}]", m["name"].as_str().unwrap_or(""), m["status"].as_str().unwrap_or("")))
+                    .collect()
+            })
+            .unwrap_or_default();
+        let mcp_tools: Vec<String> = snap["mcpTools"]
+            .as_array()
+            .map(|arr| {
+                mcp_tools_count = arr.len();
+                arr.iter().filter_map(|t| t["name"].as_str().map(String::from)).collect()
+            })
+            .unwrap_or_default();
+        if let Some(arr) = snap["resources"].as_array() {
+            resources_count = arr.len();
+        }
+        mcp_str = format!(
+            "Servers ({}): {} | Tools ({}): {}",
+            mcp_servers_count,
+            if mcp_servers.is_empty() { "None".to_string() } else { mcp_servers.join(", ") },
+            mcp_tools_count,
+            if mcp_tools.is_empty() { "None".to_string() } else { mcp_tools.join(", ") }
+        );
+    }
+
+    let total_ai_resources = skills_count + integrations_count + mcp_servers_count + mcp_tools_count + resources_count;
+    let agent_status_summary = if status_counts.is_empty() {
+        "All agents idle/standby".to_string()
+    } else {
+        status_counts
+            .iter()
+            .map(|(k, v)| format!("{}: {}", k, v))
+            .collect::<Vec<_>>()
+            .join(", ")
+    };
+    let active_agents_str = if active_agents_list.is_empty() {
+        "None currently executing (all on standby)".to_string()
+    } else {
+        active_agents_list.join("; ")
+    };
+
+    format!(
+        r#"{temporal}
+
+[LIVE QUICK-ANSWER INDEX]
+- Modes: 8 total (2 UI: System Mode, Agent Mode; 6 Interaction/Workspace: Command, Discussion, Work, Focus, Entertainment, Dynamic Island)
+- Counts: AI Models={models_count} (Local={local_count}) | Agents={agents_count} | Departments={depts_count} | Skills={skills_count} | Integrations={integrations_count} | MCP Servers={mcp_servers_count} | MCP Tools={mcp_tools_count} | Resources={resources_count} | Total AI Resources={total_ai_resources}
+- Active Model: {active_model} | Lowest Latency: {lowest_latency_model} | Swarm Tokens Used: {swarm_tokens_used}
+- Live Telemetry: CPU={cpu_pct:.1}% | RAM={ram_used_gb:.1}/{ram_total_gb:.1} GB ({ram_pct:.1}%) | GPU={gpu_usage:.1}% ({gpu_brand}) | Network=RX {net_rx_kb:.1} KB/s, TX {net_tx_kb:.1} KB/s
+- Key Dept Leads & Agents: Engineering=Forge-E1 (ENG-01..03) | Finance=Steward-F11 (FIN-01..03) | Marketing=Prism-M8 (MKT-01..03) | Cybersecurity=Aegis-S5 (SEC-01..03) | Research=Vanguard-R7 (RES-01..03) | RAG=RES-02 (RAG & Citation Analyst)
+
+[SYSTEM & ADMIN PRIVILEGES]
+- Privileges: {priv_status}
+- Permission Policy: Full Administrator Autonomy (all non-destructive OS, PowerShell, CMD, registry, service, process, file, and UIA commands auto-allowed)
+- User: {current_user} | Hostname: {host} | OS: {os} ({arch}) | Uptime: {uptime_h}h
+
+[HARDWARE: PROCESSOR, RAM, GPU, DISKS, NETWORK]
+- Processor (CPU): {cpu_brand} | {cores} physical cores / {threads} logical threads | Live CPU Usage: {cpu_pct:.1}%
+- Memory (RAM): {ram_used_gb:.1} GB used / {ram_total_gb:.1} GB total ({ram_avail_gb:.1} GB free, {ram_pct:.1}% used)
+- GPU: {gpu_brand} | Live GPU Usage: {gpu_usage:.1}%
+- Disks: {disks_summary}
+- Network Interfaces: {net_summary} | Live Speed: RX {net_rx_kb:.1} KB/s, TX {net_tx_kb:.1} KB/s
+
+[PROJECT DETAILS]
+- Project: {pkg_name} v{pkg_ver}
+- Project Root: {root_str}
+- Architecture: Tauri v2 Desktop App (Rust backend src-tauri/src/ + Vanilla JS/HTML/CSS HUD src/ + Python cognitive/voice/memory/tools core/, voice/, memory/, tools/, scripts/)
+- Local Services: {services_str}
+
+[AVAILABLE MODELS & LATENCY (LIVE)]
+- Total Discovered Models: {models_count}
+- Active Primary Model: {active_model}
+- Local Ollama Models Running/Available ({local_count}): {local_models_str}
+- Lowest-Latency Model: {lowest_latency_model}
+- All Discovered LLMs: {models_str}
+- Ollama Allotment: System Mode -> gemma4:26b | Agent Mode Working -> qwen3.6:35b-a3b | Agent Mode Voice -> llama3.2:3b
+- Voice & Vision Stack: STT (Deepgram Flux / Faster-Whisper), TTS (Cartesia Sonic / Kokoro-82M ONNX / Piper), Speaker Verification (ECAPA-TDNN), Vision (Gemini 2.5 Flash + MediaPipe efficientdet_lite0, efficientnet_lite0, holistic_landmarker)
+
+[MODES (8 TOTAL)]
+- UI Modes (2): System Mode (Blue HUD - primary desktop & voice control), Agent Mode (Red Workspace - multi-agent swarm orchestration)
+- Interaction & Workspace Modes (6): Command Mode (direct Windows/system execution), Discussion Mode (streaming conversational voice), Work Mode (VS Code + Chrome 50/50 split), Focus Mode, Entertainment Mode, Dynamic Island Mode (compact HUD)
+
+[AGENT MODE: DEPARTMENTS, AGENTS & TOKENS (LIVE)]
+- Departments ({depts_count}): {depts_str}
+- Agents ({agents_count}): {agents_str}
+- Agent Status Breakdown: {agent_status_summary}
+- Currently Active Agents: {active_agents_str}
+- Total Swarm Tokens Used: {swarm_tokens_used}
+
+[SKILLS, PLUGINS, INTEGRATIONS, MCP & RESOURCES (LIVE)]
+- Skills ({skills_count}): {skills_str}
+- Integrations & Plugins ({integrations_count}): {integrations_str}
+- Tauri & Core Plugins: tauri-plugin-opener, desktop_intel (WGC/UIA/OCR), permissions (admin policy), swarm (SQLite org/task engine), dpapi_vault (crypt32), phone_sync (ADB/mDNS)
+- MCP: {mcp_str}
+- Resources Count: {resources_count} | Total AI Resources (Skills+Integrations+MCP+Resources): {total_ai_resources}
+
+[RAG ARCHITECTURE & KNOWLEDGE BASE (LIVE)]
+- Architecture: Hybrid RAG Engine (`memory/rag_engine.py` -> `HybridRAGEngine`: LlamaIndex + PostgreSQL pgvector primary + local TF-IDF/BM25 saturation fallback)
+- Database: PostgreSQL + pgvector (`rag_documents_index` table via `memory/db_postgres.py`)
+- Embedding Model: `nomic-embed-text` (via Ollama `OllamaEmbedding`)
+- Knowledge Documents Path: `{docs_path}` ({docs_count} files: {docs_list})
+- Local Fallback Logic: `expand_query` (synonym expansion) + TF-IDF saturation reranking over `.txt`, `.md`, `.json`, `.csv`, `.log` files in `data/documents/`
+- Chat Integration Status: Implemented in `memory/rag_engine.py` and assigned to Agent `RES-02` (RAG & Citation Analyst); not yet auto-invoked on every chat turn in `ask_jarvis` / `:5008`.
+
+[DYNAMIC QUERY RESOLUTION LOGIC]
+- Always answer counts, statuses, active models, lowest latency, hardware metrics, and agent assignments directly from the live sections above—never guess or invent numbers.
+- For department ownership questions (engineering, finance, marketing, cybersecurity, research, RAG, etc.), resolve from `[AGENT MODE: DEPARTMENTS, AGENTS & TOKENS]` (`dept` and `lead` fields; e.g., `RES-02` handles RAG).
+- For total AI resources, sum `Skills + Integrations + MCP Servers + MCP Tools + Resources` (= {total_ai_resources})."#,
+        temporal = temporal,
+        priv_status = priv_status,
+        current_user = current_user,
+        host = host,
+        os = os,
+        arch = std::env::consts::ARCH,
+        uptime_h = uptime_h,
+        cpu_brand = cpu_brand,
+        cores = cores,
+        threads = threads,
+        cpu_pct = cpu_pct,
+        ram_used_gb = ram_used_gb,
+        ram_total_gb = ram_total_gb,
+        ram_avail_gb = ram_avail_gb,
+        ram_pct = ram_pct,
+        gpu_brand = gpu_brand,
+        gpu_usage = gpu_usage,
+        disks_summary = disks_summary,
+        net_summary = net_summary,
+        net_rx_kb = net_rx_kb,
+        net_tx_kb = net_tx_kb,
+        pkg_name = env!("CARGO_PKG_NAME"),
+        pkg_ver = env!("CARGO_PKG_VERSION"),
+        root_str = root_str,
+        services_str = services_str,
+        models_count = models_count,
+        active_model = active_model,
+        local_count = local_models.len(),
+        local_models_str = if local_models.is_empty() { "None detected".to_string() } else { local_models.join(", ") },
+        lowest_latency_model = lowest_latency_model,
+        models_str = models_str,
+        depts_count = depts_count,
+        depts_str = if depts_str.is_empty() { "11 departments".to_string() } else { depts_str },
+        agents_count = agents_count,
+        agents_str = if agents_str.is_empty() { "33 specialized agents".to_string() } else { agents_str },
+        agent_status_summary = agent_status_summary,
+        active_agents_str = active_agents_str,
+        swarm_tokens_used = swarm_tokens_used,
+        skills_count = skills_count,
+        skills_str = if skills_str.is_empty() { "None".to_string() } else { skills_str },
+        integrations_count = integrations_count,
+        integrations_str = if integrations_str.is_empty() { "None".to_string() } else { integrations_str },
+        mcp_str = if mcp_str.is_empty() { "None".to_string() } else { mcp_str },
+        resources_count = resources_count,
+        total_ai_resources = total_ai_resources,
+        docs_path = docs_dir.to_string_lossy(),
+        docs_count = doc_files.len(),
+        docs_list = if doc_files.is_empty() { "None yet".to_string() } else { doc_files.join(", ") },
+    )
+}
+
+#[tauri::command]
+async fn get_jarvis_complete_context(state: tauri::State<'_, AppState>) -> Result<String, String> {
+    Ok(build_jarvis_complete_context(&state).await)
+}
+
 async fn handle_web_search(
     query: &str,
     state: &tauri::State<'_, AppState>,
@@ -7945,12 +8693,12 @@ async fn ask_jarvis(
 
     // Query Auto-Failover Multi-Model Fleet (Groq LPUs + Local Ollama Failsafe)
     let client = &state.http_client;
-    let ist_temporal = get_ist_temporal_context();
+    let complete_context = build_jarvis_complete_context(&state).await;
     let conv_context = conversation_memory::build_context_snippet(prompt_clean, 2, 2);
     let temporal_and_memory = if conv_context.is_empty() {
-        ist_temporal.clone()
+        complete_context
     } else {
-        format!("{}\n\n{}", ist_temporal, conv_context)
+        format!("{}\n\n{}", complete_context, conv_context)
     };
 
     let system_prompt = format!(
@@ -8970,6 +9718,7 @@ fn run_system_diagnostics(auto_recover: Option<bool>) -> serde_json::Value {
         ("neural_tts", "http://127.0.0.1:5000/health", "Check scripts/neural_tts_service.py on port 5000."),
         ("pipecat_voice", "http://127.0.0.1:5007/health", "Check voice/pipecat_voice_agent.py and microphone."),
         ("ai_router", "http://127.0.0.1:5008/health", "Check core/llm_client.py --serve 5008."),
+        ("memory_manager", "http://127.0.0.1:5008/memory/health", "Check central MemoryManager in core/llm_client.py."),
         ("ollama", "http://127.0.0.1:11434/api/tags", "Start Ollama service for offline LLM fallback."),
     ];
     let mut probe_results = serde_json::Map::new();
@@ -9618,22 +10367,75 @@ async fn refresh_ai_models(state: tauri::State<'_, AppState>) -> Result<Vec<Avai
 #[tauri::command]
 async fn switch_ai_model(model_id: String, state: tauri::State<'_, AppState>) -> Result<AvailableModelInfo, String> {
     let clean_id = model_id.trim().to_string();
+    if clean_id.is_empty() {
+        return Err("Empty model ID".to_string());
+    }
     if let Ok(mut active) = state.active_model_id.lock() {
         *active = clean_id.clone();
     }
 
-    // Sync active model to Python Unified AI Router (:5008) & pre-warm local Ollama model
-    let sync_id = clean_id.clone();
-    let sync_client = state.http_client.clone();
-    spawn_prewarm_ollama(state.http_client.clone(), clean_id.clone());
-    tokio::spawn(async move {
-        let _ = sync_client
-            .post("http://127.0.0.1:5008/models/switch")
-            .json(&serde_json::json!({ "modelId": sync_id }))
-            .timeout(Duration::from_millis(1000))
+    let client = state.http_client.clone();
+    let gen_url = format!("{}/api/generate", get_ollama_base_url());
+    let ps_url = get_ollama_ps_url();
+
+    // 1. Enforce one model at a time: unload any other loaded Ollama models first
+    if let Ok(ps_resp) = client.get(&ps_url).timeout(Duration::from_secs(3)).send().await {
+        if let Ok(ps_json) = ps_resp.json::<serde_json::Value>().await {
+            if let Some(models) = ps_json.get("models").and_then(|v| v.as_array()) {
+                for m in models {
+                    let loaded_name = m
+                        .get("model")
+                        .or_else(|| m.get("name"))
+                        .and_then(|v| v.as_str())
+                        .unwrap_or("")
+                        .trim();
+                    if !loaded_name.is_empty() && loaded_name != clean_id {
+                        let unload_payload = serde_json::json!({
+                            "model": loaded_name,
+                            "prompt": "",
+                            "keep_alive": 0,
+                            "stream": false
+                        });
+                        let _ = client
+                            .post(&gen_url)
+                            .json(&unload_payload)
+                            .timeout(Duration::from_secs(10))
+                            .send()
+                            .await;
+                    }
+                }
+            }
+        }
+    }
+
+    // 2. Load & warm up the selected local Ollama model (keep_alive: -1, num_ctx: 2048, num_thread: 6)
+    if !clean_id.contains('/') {
+        let warm_payload = serde_json::json!({
+            "model": clean_id,
+            "prompt": "",
+            "keep_alive": -1,
+            "options": { "num_ctx": 2048, "num_thread": 4 },
+            "stream": false
+        });
+        let warm_resp = client
+            .post(&gen_url)
+            .json(&warm_payload)
+            .timeout(Duration::from_secs(90))
             .send()
-            .await;
-    });
+            .await
+            .map_err(|e| format!("Failed to load model {}: {}", clean_id, e))?;
+        if !warm_resp.status().is_success() {
+            return Err(format!("Ollama failed to load {} (HTTP {})", clean_id, warm_resp.status()));
+        }
+    }
+
+    // 3. Sync active model to Python Unified AI Router (:5008)
+    let _ = client
+        .post("http://127.0.0.1:5008/models/switch")
+        .json(&serde_json::json!({ "modelId": clean_id }))
+        .timeout(Duration::from_millis(1500))
+        .send()
+        .await;
 
     let discovered = discover_models_dynamic(false).await;
     let found = discovered.into_iter().find(|m| m.id == clean_id);
@@ -10038,6 +10840,8 @@ pub fn run() {
         .plugin(tauri_plugin_opener::init())
         .invoke_handler(tauri::generate_handler![
             ask_jarvis,
+            get_jarvis_complete_context,
+            ollama_discussion_fallback,
             switch_ai_model,
             refresh_ai_models,
             run_direct_action,
@@ -10664,6 +11468,17 @@ mod tests {
 
     #[test]
     fn test_conversation_memory_logging_and_context() {
+        let tmp_dir = std::env::temp_dir().join("jarvis_unit_test_mem");
+        let _ = std::fs::create_dir_all(&tmp_dir);
+        unsafe { std::env::set_var("JARVIS_TEST_MEMORY_DIR", &tmp_dir); }
+
+        // 1. Default central-API mode degrades cleanly when port 5008 is not running in unit tests
+        assert!(jarvis_memory::use_central_memory_api());
+        let _ = conversation_memory::build_context_snippet("favorite editor", 2, 2);
+
+        // 2. Legacy rollback mode (JARVIS_USE_CENTRAL_MEMORY=0) isolated to temp dir
+        unsafe { std::env::set_var("JARVIS_USE_CENTRAL_MEMORY", "0"); }
+        assert!(!jarvis_memory::use_central_memory_api());
         let before = conversation_memory::load_turns();
         conversation_memory::log_turn(
             "What is my favorite editor?",
@@ -10676,6 +11491,11 @@ mod tests {
         let after = conversation_memory::load_turns();
         assert!(after.len() >= before.len());
         let ctx = conversation_memory::build_context_snippet("favorite editor", 2, 2);
+        unsafe {
+            std::env::remove_var("JARVIS_USE_CENTRAL_MEMORY");
+            std::env::remove_var("JARVIS_TEST_MEMORY_DIR");
+        }
+        let _ = std::fs::remove_dir_all(&tmp_dir);
         assert!(ctx.contains("Visual Studio Code"), "Expected recalled context, got: {}", ctx);
     }
 }

@@ -25,6 +25,7 @@ os.environ.setdefault("ORT_NUM_THREADS", str(_CPU_THREADS))
 SCRIPT_DIR = os.path.dirname(os.path.abspath(__file__))
 PROJECT_ROOT = os.path.abspath(os.path.join(SCRIPT_DIR, ".."))
 ACK_DIR = os.path.join(PROJECT_ROOT, "data", "ack_clips")
+GREETING_DIR = os.path.join(PROJECT_ROOT, "data", "greeting_clips")
 
 MODEL_CANDIDATES = [
     os.path.join(PROJECT_ROOT, "models", "kokoro", "kokoro-v0_19.onnx"),
@@ -234,6 +235,45 @@ if piper_available and piper_voice is not None:
 _ACK_CLIPS = _ensure_and_preload_ack_clips()
 print(f"[Neural TTS] Preloaded {len(_ACK_CLIPS)}/5 acknowledgement clips in memory.", flush=True)
 
+GREETING_PHRASES = {
+    "morning": ("good_morning_sir", "Good morning, sir."),
+    "afternoon": ("good_afternoon_sir", "Good afternoon, sir."),
+    "evening": ("good_evening_sir", "Good evening, sir."),
+    "ready": ("all_systems_ready", "All systems are ready. I'm listening."),
+}
+_GREETING_CLIPS: dict[str, tuple[str, bytes]] = {}
+
+
+def _ensure_and_preload_greeting_clips():
+    os.makedirs(GREETING_DIR, exist_ok=True)
+    loaded = {}
+    for part, (filename, phrase) in GREETING_PHRASES.items():
+        wav_path = os.path.join(GREETING_DIR, f"{filename}.wav")
+        wav_bytes = b""
+        if os.path.exists(wav_path) and os.path.getsize(wav_path) > 100:
+            with open(wav_path, "rb") as f:
+                wav_bytes = f.read()
+        elif kokoro_available and kokoro_engine is not None:
+            try:
+                wav_bytes = generate_kokoro_sync(phrase, DEFAULT_KOKORO_VOICE, 1.0)
+                if wav_bytes:
+                    with open(wav_path, "wb") as f:
+                        f.write(wav_bytes)
+            except Exception as e:
+                print(f"[Neural TTS Greeting Gen Error] {part}: {e}", file=sys.stderr, flush=True)
+        elif piper_available and piper_voice is not None:
+            wav_bytes = generate_piper_sync(phrase)
+            if wav_bytes:
+                with open(wav_path, "wb") as f:
+                    f.write(wav_bytes)
+        if wav_bytes:
+            loaded[part] = (phrase, wav_bytes)
+    return loaded
+
+
+_GREETING_CLIPS = _ensure_and_preload_greeting_clips()
+print(f"[Neural TTS] Preloaded {len(_GREETING_CLIPS)}/4 greeting clips in memory.", flush=True)
+
 
 def _build_audio_response(body: bytes, content_type: str, engine_name: str, voice_name: str, extra_headers: dict | None = None):
     headers = {
@@ -402,13 +442,81 @@ async def handle_speech_stream(request):
         return web.Response(status=500, text=str(e), headers={"Access-Control-Allow-Origin": "*"})
 
 
+async def handle_greeting(request):
+    """Return a pre-rendered Kokoro greeting clip by part (morning, afternoon, evening, ready)."""
+    part = str(request.query.get("part", "morning")).lower().strip()
+    if part not in GREETING_PHRASES:
+        part = "morning"
+    if part in _GREETING_CLIPS:
+        phrase, wav_bytes = _GREETING_CLIPS[part]
+        return _build_audio_response(
+            wav_bytes,
+            "audio/wav",
+            "Kokoro-Greeting-Preloaded",
+            DEFAULT_KOKORO_VOICE,
+            extra_headers={"X-Jarvis-Greeting-Part": part, "X-Jarvis-Greeting-Phrase": phrase},
+        )
+    return web.Response(status=503, text="Greeting clip not available", headers={"Access-Control-Allow-Origin": "*"})
+
+
+async def handle_probe(request):
+    """Probe TTS synthesis through Kokoro -> Piper -> SAPI fallback chain (~10s timeout)."""
+    phrase = "Ready."
+    t0 = time.perf_counter()
+
+    async def _run_chain():
+        if kokoro_available and kokoro_engine is not None:
+            try:
+                b = await asyncio.to_thread(generate_kokoro_sync, phrase, DEFAULT_KOKORO_VOICE, 1.0)
+                if b and len(b) > 100:
+                    return True, "Kokoro-int8"
+            except Exception:
+                pass
+        if piper_available and piper_voice is not None:
+            try:
+                b = await asyncio.to_thread(generate_piper_sync, phrase)
+                if b and len(b) > 100:
+                    return True, "Piper-ONNX"
+            except Exception:
+                pass
+        if _sapi_available:
+            try:
+                b = await asyncio.to_thread(generate_sapi_sync, phrase)
+                if b and len(b) > 100:
+                    return True, "Windows-SAPI"
+            except Exception:
+                pass
+        return False, "none"
+
+    try:
+        ok, eng = await asyncio.wait_for(_run_chain(), timeout=10.0)
+        return web.json_response({
+            "ok": ok,
+            "engine": eng,
+            "latency_ms": round((time.perf_counter() - t0) * 1000, 1),
+            "greeting_clips": len(_GREETING_CLIPS),
+            "ack_clips": len(_ACK_CLIPS),
+        }, headers={"Access-Control-Allow-Origin": "*"})
+    except Exception as e:
+        return web.json_response({
+            "ok": False,
+            "engine": "none",
+            "error": str(e),
+            "latency_ms": round((time.perf_counter() - t0) * 1000, 1),
+        }, status=503, headers={"Access-Control-Allow-Origin": "*"})
+
+
 app = web.Application()
 app.router.add_post("/v1/audio/speech", handle_speech)
 app.router.add_get("/v1/audio/ack", handle_ack)
+app.router.add_get("/v1/audio/greeting", handle_greeting)
 app.router.add_post("/tts/stream", handle_speech_stream)
+app.router.add_get("/probe", handle_probe)
 app.router.add_options("/v1/audio/speech", handle_options)
 app.router.add_options("/v1/audio/ack", handle_options)
+app.router.add_options("/v1/audio/greeting", handle_options)
 app.router.add_options("/tts/stream", handle_options)
+app.router.add_options("/probe", handle_options)
 app.router.add_get("/health", handle_health)
 app.router.add_get("/", handle_health)
 

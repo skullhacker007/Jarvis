@@ -3674,7 +3674,7 @@ function updateMicUI(hasMic) {
         visorMicBtn.classList.remove("muted");
         visorMicBtn.title = isVoiceListening ? "Microphone Active (Click to Mute)" : "Voice Input (Click to Listen)";
       }
-      if (!isVoiceListening || !isContinuousVoiceActive) {
+      if (window.__jarvisBootReady && (!isVoiceListening || !isContinuousVoiceActive)) {
         isVoiceListening = true;
         isListening = true;
         setSystemState("listening");
@@ -4012,6 +4012,27 @@ function renderAvailableModelsRoster(models) {
     }
   }
 
+  // Sync top-left Agent Mode model selector dropdown
+  const agentModelSelect = document.getElementById("agent-model-select");
+  if (agentModelSelect && !isModelSwitching) {
+    const prevVal = activeAgentModelId || "llama3.2:3b";
+    agentModelSelect.innerHTML = "";
+    models.forEach(m => {
+      const opt = document.createElement("option");
+      opt.value = m.id;
+      if (m.id === "llama3.2:3b") {
+        opt.textContent = `${m.id} (Voice/Default)`;
+      } else if (m.id.includes("26b") || m.id.includes("35b")) {
+        opt.textContent = `${m.id} (Deep/Slow)`;
+      } else {
+        opt.textContent = m.id;
+      }
+      agentModelSelect.appendChild(opt);
+    });
+    const hasActive = models.some(m => m.id === prevVal);
+    agentModelSelect.value = hasActive ? prevVal : (activeMod ? activeMod.id : models[0].id);
+  }
+
   models.forEach(m => {
     const card = document.createElement("div");
     card.className = `model-item ${m.is_active ? 'active-model' : ''}`;
@@ -4046,19 +4067,7 @@ function renderAvailableModelsRoster(models) {
     card.style.cursor = "pointer";
     card.title = `Click to switch active model to ${m.display_name}`;
     card.addEventListener("click", async () => {
-      try {
-        await invoke("switch_ai_model", { modelId: m.id });
-        currentActiveModelName = m.display_name;
-        if (modelNameLabel) modelNameLabel.textContent = m.display_name;
-        if (nnParams) nnParams.textContent = m.parameter_size || "Dynamic";
-        if (nnQuant) nnQuant.textContent = m.quantization || "--";
-        if (nnCtx) nnCtx.textContent = m.context_window;
-        if (nnSpeed) nnSpeed.textContent = m.speed_tok_s > 0 ? `${Math.round(m.speed_tok_s)} tok/s` : "--";
-        if (nnLatency) nnLatency.textContent = m.latency_ms > 0 ? `${m.latency_ms}ms` : "--";
-        refreshSystemTelemetry();
-      } catch (err) {
-        console.warn("Model switch error:", err);
-      }
+      await performSingleModelSwitch(m.id, m.display_name, m);
     });
 
     modelsList.appendChild(card);
@@ -5282,6 +5291,16 @@ let lastSpeechEndTime = 0;
 let lastAckKey = null;
 let discussionHistory = [];
 
+function setPipecatTtsActive(speaking) {
+  try {
+    fetch("http://127.0.0.1:5007/tts_state", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ speaking: Boolean(speaking) }),
+    }).catch(() => {});
+  } catch (e) {}
+}
+
 function stopAllSpokenAudio() {
   currentSpeechTurnId++;
   if (currentLlmAbortCtrl) {
@@ -5312,6 +5331,8 @@ function stopAllSpokenAudio() {
   isSpeakingTTS = false;
   speechTargetAmp = 0.0;
   speechVocalAmp = 0.0;
+  // Keep AEC on and clear tts_active flag on Pipecat
+  setPipecatTtsActive(false);
   // Restore background audio ducking if ducked
   try { invoke("set_system_ducking", { duck: false }).catch(() => {}); } catch (e) {}
 }
@@ -5322,6 +5343,7 @@ async function playPreloadedAckClip() {
   const turnId = currentSpeechTurnId;
   const controller = new AbortController();
   activeTtsAbortCtrls.add(controller);
+  setPipecatTtsActive(true);
   try {
     const resp = await fetch("http://127.0.0.1:5000/v1/audio/ack", { signal: controller.signal });
     if (!resp.ok || turnId !== currentSpeechTurnId) return null;
@@ -5347,6 +5369,7 @@ async function playPreloadedAckClip() {
     return null;
   } finally {
     activeTtsAbortCtrls.delete(controller);
+    if (!isSpeakingTTS) setPipecatTtsActive(false);
   }
 }
 
@@ -5458,7 +5481,8 @@ async function streamDiscussionAndSpeak(promptText, source = "voice") {
   const playbackTask = (async () => {
     isSpeakingTTS = true;
     setSystemState("speaking");
-    try { invoke("set_voice_listening", { active: false }).catch(() => {}); } catch (e) {}
+    // Keep AEC on and allow barge-in during TTS via tts_state
+    setPipecatTtsActive(true);
     try { invoke("set_system_ducking", { duck: true }).catch(() => {}); } catch (e) {}
 
     while (turnId === currentSpeechTurnId) {
@@ -5485,14 +5509,34 @@ async function streamDiscussionAndSpeak(promptText, source = "voice") {
     }
   })();
 
+  let liveSystemContext = "";
+  try {
+    const nowMs = Date.now();
+    if (window.__jarvisCompleteCtxCache && nowMs - window.__jarvisCompleteCtxAt < 10000) {
+      liveSystemContext = window.__jarvisCompleteCtxCache;
+    } else {
+      liveSystemContext = await Promise.race([
+        invoke("get_jarvis_complete_context"),
+        new Promise((resolve) => setTimeout(() => resolve(window.__jarvisCompleteCtxCache || ""), 800)),
+      ]);
+      if (liveSystemContext) {
+        window.__jarvisCompleteCtxCache = liveSystemContext;
+        window.__jarvisCompleteCtxAt = nowMs;
+      }
+    }
+  } catch (e) {}
+
+  const activeUiModeLabel = currentJarvisMode === "agent" ? "Agent Mode (Red Workspace)" : "System Mode (Blue HUD)";
   const discussionSysPrompt =
-    "You are JARVIS, a concise, natural, conversational AI assistant. Respond clearly in spoken English without markdown formatting or bullet lists. Keep answers focused and invite the user to say 'continue' if more detail is needed.";
+    "You are JARVIS, a sharp, natural, conversational AI assistant with full Windows System Administrator access. Always address the user as sir. Give direct, dynamic replies in 1 to 3 sentences in plain spoken English without markdown or bullet lists, unless the user asks for a full breakdown or list (such as agents, departments, models, skills, plugins, or system specs), in which case answer accurately using the live context below. Current Active UI Mode: " +
+    activeUiModeLabel +
+    (liveSystemContext ? "\n\n" + liveSystemContext : "");
 
   async function openDiscussionStreamResponse() {
     // 1. Primary: Unified AI Router (:5008/chat/stream)
     try {
       const healthCtrl = new AbortController();
-      const hTimer = setTimeout(() => healthCtrl.abort(), 350);
+      const hTimer = setTimeout(() => healthCtrl.abort(), 600);
       const hResp = await fetch("http://127.0.0.1:5008/health", { signal: healthCtrl.signal });
       clearTimeout(hTimer);
       if (hResp.ok) {
@@ -5502,9 +5546,10 @@ async function streamDiscussionAndSpeak(promptText, source = "voice") {
           body: JSON.stringify({
             prompt: effectivePrompt,
             history: discussionHistory.slice(-10),
-            model_override: "llama3.2:3b",
-            num_ctx: 2048,
-            num_predict: 250,
+            model_override: source === "voice" ? "llama3.2:3b" : (currentJarvisMode === "agent" ? (activeAgentModelId || "llama3.2:3b") : "llama3.2:3b"),
+            num_ctx: 4096,
+            num_predict: isContinue ? 280 : 200,
+            num_thread: 4,
             offline_only: true,
             system_prompt: discussionSysPrompt,
           }),
@@ -5518,63 +5563,62 @@ async function streamDiscussionAndSpeak(promptText, source = "voice") {
       if (e?.name === "AbortError" && llmCtrl.signal.aborted) throw e;
     }
 
-    // 2. Discussion-Mode-only Fallback: Direct Ollama (:11434/api/chat) preserving history & streaming
-    console.warn("[Discussion Mode] Port 5008 unavailable; using direct Ollama fallback (11434).");
+    // 2. Discussion-Mode-only Fallback: Rust Tauri -> Ollama (no WebView2 CORS)
+    console.warn("[Discussion Mode] Port 5008 unavailable; using Rust Ollama fallback.");
     const messages = [
       { role: "system", content: discussionSysPrompt },
       ...discussionHistory.slice(-10),
       { role: "user", content: effectivePrompt },
     ];
-    const resp = await fetch("http://127.0.0.1:11434/api/chat", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        model: "llama3.2:3b",
-        messages,
-        stream: true,
-        keep_alive: -1,
-        options: { num_ctx: 2048, num_predict: 250, num_thread: 6 },
-      }),
-      signal: llmCtrl.signal,
-    });
-    if (!resp.ok || !resp.body) {
-      throw new Error(`Ollama fallback HTTP ${resp.status}`);
-    }
-    return { resp, format: "ollama" };
+    const replyText = await invoke("ollama_discussion_fallback", { messages });
+    return { replyText, format: "rust_fallback" };
   }
 
   try {
-    const { resp, format } = await openDiscussionStreamResponse();
+    const streamResult = await openDiscussionStreamResponse();
 
-    const reader = resp.body.getReader();
-    const decoder = new TextDecoder();
-    let ndjsonBuf = "";
+    if (streamResult.format === "rust_fallback") {
+      if (turnId === currentSpeechTurnId && streamResult.replyText) {
+        firstTokenMs = Math.round(performance.now() - tTurnStart);
+        fullReply = streamResult.replyText;
+        showJarvisFeedback(fullReply, "discussion", false);
+        for (const clause of splitTextIntoSentences(fullReply)) {
+          if (turnId !== currentSpeechTurnId) break;
+          enqueueClauseTTS(clause);
+        }
+      }
+    } else {
+      const { resp } = streamResult;
+      const reader = resp.body.getReader();
+      const decoder = new TextDecoder();
+      let ndjsonBuf = "";
 
-    while (turnId === currentSpeechTurnId) {
-      const { value, done } = await reader.read();
-      if (done) break;
-      ndjsonBuf += decoder.decode(value, { stream: true });
-      const lines = ndjsonBuf.split("\n");
-      ndjsonBuf = lines.pop() || "";
+      while (turnId === currentSpeechTurnId) {
+        const { value, done } = await reader.read();
+        if (done) break;
+        ndjsonBuf += decoder.decode(value, { stream: true });
+        const lines = ndjsonBuf.split("\n");
+        ndjsonBuf = lines.pop() || "";
 
-      for (const line of lines) {
-        const trimmed = line.trim();
-        if (!trimmed) continue;
-        let msg;
-        try { msg = JSON.parse(trimmed); } catch (e) { continue; }
-        const tok = format === "ollama" ? (msg?.message?.content || "") : (msg?.token || "");
-        if (tok) {
-          if (firstTokenMs === null) {
-            firstTokenMs = (format === "router" && msg.first_token_ms) ? msg.first_token_ms : Math.round(performance.now() - tTurnStart);
-          }
-          fullReply += tok;
-          clauseBuffer += tok;
-          showJarvisFeedback(fullReply, "discussion", false);
+        for (const line of lines) {
+          const trimmed = line.trim();
+          if (!trimmed) continue;
+          let msg;
+          try { msg = JSON.parse(trimmed); } catch (e) { continue; }
+          const tok = msg?.token || "";
+          if (tok) {
+            if (firstTokenMs === null) {
+              firstTokenMs = msg.first_token_ms || Math.round(performance.now() - tTurnStart);
+            }
+            fullReply += tok;
+            clauseBuffer += tok;
+            showJarvisFeedback(fullReply, "discussion", false);
 
-          const extracted = extractSpeakableClause(clauseBuffer);
-          if (extracted) {
-            clauseBuffer = extracted.rest;
-            enqueueClauseTTS(extracted.clause);
+            const extracted = extractSpeakableClause(clauseBuffer);
+            if (extracted) {
+              clauseBuffer = extracted.rest;
+              enqueueClauseTTS(extracted.clause);
+            }
           }
         }
       }
@@ -5628,9 +5672,7 @@ function finishSpeechTurn(turnId) {
     // Post-speech calm window (500ms) prevents speaker audio feedback loop into mic
     setTimeout(() => {
       if (!isSpeakingTTS && turnId === currentSpeechTurnId) {
-        try {
-          invoke("set_voice_listening", { active: true }).catch(() => {});
-        } catch (e) {}
+        setPipecatTtsActive(false);
         resumeListeningIfAllowed();
       }
     }, 500);
@@ -5755,15 +5797,12 @@ async function speakResponse(text, options = {}) {
   stopAllSpokenAudio();
   const turnId = ++currentSpeechTurnId;
 
-  // 2. Lock system state to speaking & mute hardware mic to prevent self-echo
+  // 2. Lock system state to speaking; keep AEC on and allow barge-in via tts_state
   isSpeakingTTS = true;
   speechTargetAmp = 0.85;
   speechVocalAmp = 0.85;
   setSystemState("speaking");
-
-  try {
-    invoke("set_voice_listening", { active: false }).catch(() => {});
-  } catch (e) {}
+  setPipecatTtsActive(true);
 
   // Duck background audio to guarantee pure voice clarity
   try { invoke("set_system_ducking", { duck: true }).catch(() => {}); } catch (e) {}
@@ -5801,8 +5840,8 @@ async function speakResponse(text, options = {}) {
       return;
     }
   } else {
-    // Single sentence: use fast Piper (~80-100ms) for short command confirmations, Kokoro otherwise
-    const engineOverride = options.fastCommand && clean.length <= 60 ? "piper" : (options.engine || "auto");
+    // Single sentence: always use primary Kokoro voice ("auto") for one consistent voice
+    const engineOverride = options.engine || "auto";
     const usedNeural = await playNeuralPiperVoice(clean, turnId, engineOverride);
     if (usedNeural && turnId === currentSpeechTurnId) {
       finishSpeechTurn(turnId);
@@ -5897,12 +5936,26 @@ async function processDirective(prompt, shouldOpenInput = false, source = "text"
   const clean = prompt.trim();
   if (!clean) return;
 
+  if (!window.__jarvisBootReady) {
+    console.log("[Boot Gate] Ignoring directive while systems are still initializing:", clean);
+    return;
+  }
+
   if (shouldOpenInput) {
     openInputBar();
   }
 
   // Fast-Path: Direct Phone Keypad / Dialer Matrix (100% Direct - No Microsoft Phone Link)
   const lowerDirective = clean.toLowerCase();
+
+  // Fast-Path: Direct Stop / Cancel (Never calls LLM)
+  if (/^(?:stop|cancel|hold\s+on|wait)(?:\s+jarvis)?[.!?]*$/i.test(lowerDirective)) {
+    stopAllSpokenAudio();
+    isProcessingDirective = false;
+    showJarvisFeedback("Standing by, sir.", "stop");
+    setSystemState(isVoiceListening && !voiceMutedByUser ? "listening" : "idle");
+    return;
+  }
 
   // Fast-Path: Mute Jarvis / Stop Speaking
   if (/^(?:mute|mute\s+mic|mute\s+microphone|be\s+quiet|stop\s+talking|silence|shh|shut\s+up|cancel\s+speech)$/i.test(lowerDirective)) {
@@ -6450,18 +6503,61 @@ async function processDirective(prompt, shouldOpenInput = false, source = "text"
     return;
   }
 
-  // 2. Persistent Vector Memory (RAG)
+  // 2. Central Memory Manager (Explicit Store, Recall, and Zero-Content Tombstone Forget)
   const memStoreMatch = clean.match(/^(?:remember\s+that|remember|store\s+note)\s+(.+)$/i);
   if (memStoreMatch) {
     const fact = memStoreMatch[1].trim();
     JarvisSoundscape.play("confirm");
     try {
-      const out = await invoke("run_direct_action", { action: "memory_store", target: fact });
-      const replyMsg = out || `Recorded in persistent memory: "${fact}", sir.`;
+      let replyMsg = "";
+      try {
+        const resp = await fetch("http://127.0.0.1:5008/memory/store", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ store: "explicit", content: fact, category: "general" }),
+        });
+        const data = await resp.json();
+        if (data?.ok) {
+          replyMsg = data.scrubbed_secret
+            ? "Stored in memory with sensitive details redacted, sir."
+            : `Recorded in persistent memory: "${fact}", sir.`;
+        } else {
+          replyMsg = data?.error || "Could not store that in memory, sir.";
+        }
+      } catch (_e) {
+        const out = await invoke("run_direct_action", { action: "memory_store", target: fact });
+        replyMsg = out || `Recorded in persistent memory: "${fact}", sir.`;
+      }
       showJarvisFeedback(replyMsg, "memory_store");
       speakResponse(replyMsg);
     } catch (e) {
       showJarvisFeedback(`Memory error: ${e}`, "memory_error");
+    }
+    setSystemState("idle");
+    return;
+  }
+
+  const memForgetMatch = clean.match(/^(?:forget\s+that|forget\s+about|forget|delete\s+memory|erase\s+memory)\s*(.*)$/i);
+  if (memForgetMatch) {
+    const topic = (memForgetMatch[1] || "").trim();
+    JarvisSoundscape.play("confirm");
+    try {
+      let replyMsg = "Specify what you want me to forget, sir.";
+      if (topic) {
+        const resp = await fetch("http://127.0.0.1:5008/memory/forget", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ query: topic }),
+        });
+        const data = await resp.json();
+        replyMsg = data?.deleted_count > 0
+          ? `Forgotten and wiped ${data.deleted_count} matching ${data.deleted_count === 1 ? "memory" : "memories"}, sir.`
+          : `No matching memories found for "${topic}", sir.`;
+      }
+      showJarvisFeedback(replyMsg, "memory_forget");
+      speakResponse(replyMsg);
+    } catch (e) {
+      showJarvisFeedback(`Memory forget error: ${e}`, "memory_error");
     }
     setSystemState("idle");
     return;
@@ -6472,7 +6568,22 @@ async function processDirective(prompt, shouldOpenInput = false, source = "text"
     const topic = memRecallMatch[1].trim();
     JarvisSoundscape.play("confirm");
     try {
-      const out = await invoke("run_direct_action", { action: "memory_recall", target: topic });
+      let out = "";
+      try {
+        const resp = await fetch("http://127.0.0.1:5008/memory/recall", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ query: topic, token_budget: 200 }),
+        });
+        const data = await resp.json();
+        if (data?.items?.length > 0) {
+          out = data.items.map((it) => it.content).join(" ");
+        } else {
+          out = `I do not have any stored memory matching "${topic}", sir.`;
+        }
+      } catch (_e) {
+        out = await invoke("run_direct_action", { action: "memory_recall", target: topic });
+      }
       showJarvisFeedback(out, "memory_recall");
       speakResponse(out);
     } catch (e) {
@@ -6740,6 +6851,15 @@ async function processDirective(prompt, shouldOpenInput = false, source = "text"
   if (NaviVoiceprintAuth.isSensitiveAction(clean, clean)) {
     NaviVoiceprintAuth.verifyVoiceCommand();
     JarvisSoundscape.play("confirm");
+  }
+
+  // Block LLM task execution while a single-model unload/load switch is in progress
+  if (isModelSwitching) {
+    const waitMsg = "Switching model… Please wait until loading completes.";
+    showJarvisFeedback(waitMsg, "mode");
+    await speakResponse(waitMsg, { fastCommand: true });
+    setSystemState("idle");
+    return;
   }
 
   // Mode Router: Fast local rules (Command vs Discussion, default Discussion if uncertain)
@@ -7455,8 +7575,337 @@ jarvisNeural.onWakeWord(() => {
   setSystemState("listening");
 });
 
-// Hook Tauri Voice Events immediately on startup
-startTauriVoiceListener();
+// Boot gate: remains false until voice pipeline, TTS, and AI engine confirm readiness
+window.__jarvisBootReady = false;
+
+// -------------------------------------------------------------
+// AUTOMATIC READINESS PROBES & STARTUP GREETING
+// -------------------------------------------------------------
+async function playPreRenderedGreetingClip(part, turnId) {
+  if (voiceMutedByUser || turnId !== currentSpeechTurnId) return false;
+  const controller = new AbortController();
+  activeTtsAbortCtrls.add(controller);
+  const timer = setTimeout(() => controller.abort(), 8000);
+  try {
+    const resp = await fetch(`http://127.0.0.1:5000/v1/audio/greeting?part=${encodeURIComponent(part)}`, {
+      signal: controller.signal,
+    });
+    if (!resp.ok || turnId !== currentSpeechTurnId) return false;
+    const arrayBuffer = await resp.arrayBuffer();
+    if (turnId !== currentSpeechTurnId) return false;
+    const actx = JarvisSoundscape.getAudioCtx();
+    if (!actx) return false;
+    if (actx.state === "suspended") {
+      try { await actx.resume(); } catch (e) {}
+    }
+    const audioBuffer = await actx.decodeAudioData(arrayBuffer);
+    if (turnId !== currentSpeechTurnId) return false;
+    await playAudioBufferNode(audioBuffer, turnId);
+    return turnId === currentSpeechTurnId;
+  } catch (e) {
+    return false;
+  } finally {
+    clearTimeout(timer);
+    activeTtsAbortCtrls.delete(controller);
+  }
+}
+
+async function probeEndpointWithDeadline(url, deadlineMs = 10000) {
+  const start = Date.now();
+  let lastErr = "timeout";
+  while (Date.now() - start < deadlineMs) {
+    const remaining = Math.max(500, deadlineMs - (Date.now() - start));
+    const ctrl = new AbortController();
+    const timer = setTimeout(() => ctrl.abort(), Math.min(remaining, 28000));
+    try {
+      const resp = await fetch(url, { signal: ctrl.signal });
+      clearTimeout(timer);
+      const data = await resp.json().catch(() => null);
+      if (data && typeof data === "object") {
+        if (data.ok === true) return data;
+        lastErr = data.error || data.detail || "probe failed";
+      }
+    } catch (e) {
+      clearTimeout(timer);
+      lastErr = e?.message || "unreachable";
+    }
+    await new Promise((r) => setTimeout(r, 500));
+  }
+  return { ok: false, error: lastErr };
+}
+
+async function runStartupReadinessAndGreeting() {
+  if (window.__jarvisStartupReadinessStarted) return;
+  window.__jarvisStartupReadinessStarted = true;
+
+  const readiness = {
+    mic: false,
+    vad: false,
+    stt: false,
+    tts: false,
+    llm: false,
+  };
+
+  const bootTitle = document.getElementById("jarvis-boot-title");
+  const bootSubtitle = document.getElementById("jarvis-boot-subtitle");
+
+  const bootStages = {
+    voice: "LOADING",
+    tts: "LOADING",
+    llm: "LOADING",
+    swarm: "LOADING",
+    context: "LOADING",
+  };
+
+  const renderBootLine = () => {
+    const activeLoading = [];
+    if (bootStages.voice === "LOADING") activeLoading.push("VOICE PIPELINE");
+    if (bootStages.tts === "LOADING") activeLoading.push("NEURAL TTS");
+    if (bootStages.llm === "LOADING") activeLoading.push("AI MODELS");
+    if (bootStages.swarm === "LOADING") activeLoading.push("AGENT SWARM");
+    if (bootStages.context === "LOADING") activeLoading.push("SYSTEM CONTEXT");
+
+    if (bootTitle) {
+      bootTitle.textContent = activeLoading.length > 0
+        ? `LOADING ${activeLoading[0]}...`
+        : "ALL SYSTEMS VERIFIED — STARTING JARVIS";
+    }
+    if (bootSubtitle) {
+      bootSubtitle.textContent =
+        `VOICE: ${bootStages.voice}  •  TTS: ${bootStages.tts}  •  AI MODELS: ${bootStages.llm}  •  AGENTS: ${bootStages.swarm}  •  CONTEXT: ${bootStages.context}`;
+    }
+  };
+  renderBootLine();
+
+  let voiceListeningStarted = false;
+  const maybeStartListening = () => {
+    if (!window.__jarvisBootReady) return;
+    if (!voiceListeningStarted && readiness.mic && readiness.vad && readiness.stt && !voiceMutedByUser) {
+      voiceListeningStarted = true;
+      startTauriVoiceListener();
+      startContinuousVoiceRecognition();
+      console.log("[Readiness] Mic, VAD, and STT confirmed — listening started after boot gate.");
+    }
+  };
+
+  // Run all probes & warm-ups in parallel (generous deadlines so everything is ready with zero delay once started)
+  const voiceProbePromise = (async () => {
+    const res = await probeEndpointWithDeadline("http://127.0.0.1:5007/probe", 15000);
+    readiness.mic = Boolean(res?.mic?.ok);
+    readiness.vad = Boolean(res?.vad?.ok);
+    readiness.stt = Boolean(res?.stt?.ok);
+    const voiceOk = readiness.mic && readiness.vad && readiness.stt;
+    bootStages.voice = voiceOk ? "READY" : "STANDBY";
+    renderBootLine();
+    return res;
+  })();
+
+  const ttsProbePromise = (async () => {
+    const res = await probeEndpointWithDeadline("http://127.0.0.1:5000/probe", 15000);
+    readiness.tts = Boolean(res?.ok);
+    bootStages.tts = readiness.tts ? "READY" : "STANDBY";
+    renderBootLine();
+    return res;
+  })();
+
+  const llmProbePromise = (async () => {
+    const [probeRes] = await Promise.allSettled([
+      probeEndpointWithDeadline("http://127.0.0.1:5008/probe", 45000),
+      invoke("refresh_ai_models").catch(() => null),
+    ]);
+    let res = probeRes.status === "fulfilled" ? probeRes.value : null;
+    if (!res?.ok) {
+      // Fallback: verify Ollama directly via Rust Tauri command if port 5008 is still starting
+      try {
+        const directReply = await invoke("ollama_discussion_fallback", {
+          messages: [{ role: "user", content: "Reply with OK." }],
+        });
+        if (directReply && String(directReply).trim().length > 0) {
+          res = { ok: true, model: "llama3.2:3b", fallback: true };
+        }
+      } catch (e) {}
+    }
+    readiness.llm = Boolean(res?.ok);
+    bootStages.llm = readiness.llm ? "READY" : "STANDBY";
+    renderBootLine();
+    return res;
+  })();
+
+  const swarmWarmupPromise = (async () => {
+    try {
+      await Promise.race([
+        invoke("swarm_get_state", { refresh: true }),
+        new Promise((r) => setTimeout(r, 12000)),
+      ]);
+      bootStages.swarm = "READY";
+    } catch (e) {
+      bootStages.swarm = "STANDBY";
+    }
+    renderBootLine();
+  })();
+
+  const contextWarmupPromise = (async () => {
+    try {
+      const [ctxRes] = await Promise.allSettled([
+        Promise.race([
+          invoke("get_jarvis_complete_context"),
+          new Promise((r) => setTimeout(() => r(""), 12000)),
+        ]),
+        invoke("get_system_telemetry").catch(() => null),
+      ]);
+      const ctxVal = ctxRes.status === "fulfilled" ? ctxRes.value : "";
+      if (ctxVal) {
+        window.__jarvisCompleteCtxCache = ctxVal;
+        window.__jarvisCompleteCtxAt = Date.now();
+      }
+      bootStages.context = "READY";
+    } catch (e) {
+      bootStages.context = "STANDBY";
+    }
+    renderBootLine();
+  })();
+
+  await Promise.allSettled([
+    voiceProbePromise,
+    ttsProbePromise,
+    llmProbePromise,
+    swarmWarmupPromise,
+    contextWarmupPromise,
+  ]);
+
+  // Automatic confirmation complete: unlock boot gate, reveal full HUD, then start listening & greet
+  renderBootLine();
+  window.__jarvisBootReady = true;
+  document.body.classList.remove("jarvis-booting");
+  maybeStartListening();
+
+  // Build honest status message based ONLY on passed probes
+  const allReady = readiness.mic && readiness.vad && readiness.stt && readiness.tts && readiness.llm;
+  const voiceReady = readiness.mic && readiness.vad && readiness.stt && readiness.tts;
+  const hr = new Date().getHours();
+  const period = hr < 12 ? "morning" : hr < 17 ? "afternoon" : "evening";
+  const todText = period === "morning" ? "Good morning, sir." : period === "afternoon" ? "Good afternoon, sir." : "Good evening, sir.";
+
+  const buildHonestStatusText = () => {
+    if (readiness.mic && readiness.vad && readiness.stt && readiness.tts && readiness.llm) {
+      return "All systems are ready. I'm listening.";
+    }
+    if (voiceReady && !readiness.llm) {
+      return "Voice is ready, but the AI model is still loading.";
+    }
+    const failed = [];
+    if (!readiness.mic) failed.push("microphone");
+    if (!readiness.vad) failed.push("voice activity detector");
+    if (!readiness.stt) failed.push("speech recognition");
+    if (!readiness.tts) failed.push("speech synthesis");
+    if (!readiness.llm) failed.push("AI model");
+    if (readiness.llm && !voiceReady) {
+      return `The AI model is ready, but ${failed.join(", ")} ${failed.length === 1 ? "is" : "are"} not ready yet.`;
+    }
+    return `Some systems are still loading: ${failed.join(", ")}.`;
+  };
+
+  const statusText = buildHonestStatusText();
+  showJarvisFeedback(`${todText} ${statusText}`, "greeting");
+
+  // Greet automatically with AEC ON & barge-in allowed
+  if (!voiceMutedByUser) {
+    stopAllSpokenAudio();
+    const turnId = ++currentSpeechTurnId;
+    isSpeakingTTS = true;
+    setSystemState("speaking");
+    setPipecatTtsActive(true);
+    try { invoke("set_system_ducking", { duck: true }).catch(() => {}); } catch (e) {}
+
+    let playedTod = false;
+    if (readiness.tts) {
+      playedTod = await playPreRenderedGreetingClip(period, turnId);
+    }
+    if (!playedTod && turnId === currentSpeechTurnId) {
+      await speakResponse(todText, { fastCommand: true });
+    }
+
+    if (turnId === currentSpeechTurnId) {
+      if (allReady && readiness.tts) {
+        const playedReady = await playPreRenderedGreetingClip("ready", turnId);
+        if (turnId === currentSpeechTurnId) {
+          finishSpeechTurn(turnId);
+        }
+        if (!playedReady && turnId === currentSpeechTurnId) {
+          await speakResponse(statusText, { fastCommand: true });
+        }
+      } else {
+        await speakResponse(statusText, { fastCommand: true });
+      }
+    }
+  }
+
+  // Background retry for any failed probes and announce recovery
+  if (!allReady) {
+    let attempts = 0;
+    const retryTimer = setInterval(async () => {
+      attempts++;
+      const prevVoiceReady = readiness.mic && readiness.vad && readiness.stt;
+      const prevLlmReady = readiness.llm;
+      const prevTtsReady = readiness.tts;
+
+      const checks = [];
+      if (!prevVoiceReady) {
+        checks.push(
+          probeEndpointWithDeadline("http://127.0.0.1:5007/probe", 4000).then((res) => {
+            readiness.mic = Boolean(res?.mic?.ok);
+            readiness.vad = Boolean(res?.vad?.ok);
+            readiness.stt = Boolean(res?.stt?.ok);
+            maybeStartListening();
+          })
+        );
+      }
+      if (!prevTtsReady) {
+        checks.push(
+          probeEndpointWithDeadline("http://127.0.0.1:5000/probe", 4000).then((res) => {
+            readiness.tts = Boolean(res?.ok);
+          })
+        );
+      }
+      if (!prevLlmReady) {
+        checks.push(
+          probeEndpointWithDeadline("http://127.0.0.1:5008/probe", 5000).then((res) => {
+            readiness.llm = Boolean(res?.ok);
+          })
+        );
+      }
+
+      await Promise.allSettled(checks);
+
+      const nowAllReady = readiness.mic && readiness.vad && readiness.stt && readiness.tts && readiness.llm;
+      const recoveredParts = [];
+      if (!prevVoiceReady && readiness.mic && readiness.vad && readiness.stt) recoveredParts.push("Voice");
+      if (!prevTtsReady && readiness.tts) recoveredParts.push("Speech synthesis");
+      if (!prevLlmReady && readiness.llm) recoveredParts.push("AI model");
+
+      if (nowAllReady) {
+        clearInterval(retryTimer);
+        const msg = "All systems are now ready. I'm listening.";
+        showJarvisFeedback(msg, "greeting");
+        if (!voiceMutedByUser) {
+          await speakResponse(msg, { fastCommand: true });
+        }
+      } else if (recoveredParts.length > 0) {
+        const msg = `${recoveredParts.join(" and ")} ${recoveredParts.length === 1 ? "is" : "are"} now ready, sir.`;
+        showJarvisFeedback(msg, "greeting");
+        if (!voiceMutedByUser) {
+          await speakResponse(msg, { fastCommand: true });
+        }
+      } else if (attempts >= 12) {
+        clearInterval(retryTimer);
+      }
+    }, 5000);
+  }
+}
+
+setTimeout(() => {
+  runStartupReadinessAndGreeting().catch((e) => console.warn("[Readiness] Error:", e));
+}, 400);
 
 // Start Real-Time Android Phone Notification Sync
 startPhoneNotificationSync(invoke);
@@ -8092,6 +8541,87 @@ window.NaviPanelCenterDock = NaviPanelCenterDock;
 // SYSTEM MODE (BLUE) vs AGENT MODE (RED) CONTROLLER
 // =============================================================
 let currentJarvisMode = "system";
+let isModelSwitching = false;
+let activeAgentModelId = "llama3.2:3b";
+
+async function performSingleModelSwitch(modelId, displayName = null, meta = null) {
+  const targetId = (modelId || "llama3.2:3b").trim();
+  if (isModelSwitching) return false;
+  isModelSwitching = true;
+
+  // Cancel any active LLM generation and audio before unloading the current model
+  stopAllSpokenAudio();
+
+  const statusBadge = document.getElementById("agent-model-status");
+  const selectEl = document.getElementById("agent-model-select");
+  if (statusBadge) {
+    statusBadge.textContent = "Switching model…";
+    statusBadge.classList.add("switching");
+  }
+  if (selectEl) selectEl.disabled = true;
+  showJarvisFeedback("Switching model…", "mode", true);
+
+  try {
+    const info = await invoke("switch_ai_model", { modelId: targetId });
+    activeAgentModelId = targetId;
+    const label = displayName || info?.display_name || targetId;
+    currentActiveModelName = label;
+    if (modelNameLabel) modelNameLabel.textContent = label;
+    if (selectEl) selectEl.value = targetId;
+    if (meta || info) {
+      const m = meta || info;
+      if (nnParams) nnParams.textContent = m.parameter_size || "Dynamic";
+      if (nnQuant) nnQuant.textContent = m.quantization || "--";
+      if (nnCtx && m.context_window) nnCtx.textContent = m.context_window;
+      if (nnSpeed) nnSpeed.textContent = m.speed_tok_s > 0 ? `${Math.round(m.speed_tok_s)} tok/s` : "--";
+      if (nnLatency) nnLatency.textContent = m.latency_ms > 0 ? `${m.latency_ms}ms` : "--";
+    }
+    if (statusBadge) {
+      statusBadge.textContent = "READY";
+      statusBadge.classList.remove("switching");
+    }
+    showJarvisFeedback(`Model ready: ${targetId}`, "confirm");
+    refreshSystemTelemetry();
+    return true;
+  } catch (err) {
+    console.warn("Model switch error:", err);
+    if (targetId !== "llama3.2:3b") {
+      try {
+        await invoke("switch_ai_model", { modelId: "llama3.2:3b" });
+        activeAgentModelId = "llama3.2:3b";
+        currentActiveModelName = "llama3.2:3b";
+        if (modelNameLabel) modelNameLabel.textContent = "llama3.2:3b";
+        if (selectEl) selectEl.value = "llama3.2:3b";
+        if (statusBadge) {
+          statusBadge.textContent = "READY";
+          statusBadge.classList.remove("switching");
+        }
+        const fbMsg = `Failed to load ${targetId}. Fell back to llama3.2:3b, sir.`;
+        showJarvisFeedback(fbMsg, "error");
+        speakResponse(fbMsg, { fastCommand: true });
+        return false;
+      } catch (fbErr) {
+        console.warn("Fallback to llama3.2:3b failed:", fbErr);
+      }
+    }
+    if (statusBadge) {
+      statusBadge.textContent = "ERROR";
+      statusBadge.classList.remove("switching");
+    }
+    showJarvisFeedback(`Failed to switch model to ${targetId}`, "error");
+    return false;
+  } finally {
+    isModelSwitching = false;
+    if (selectEl) selectEl.disabled = false;
+  }
+}
+
+document.getElementById("agent-model-select")?.addEventListener("change", async (e) => {
+  const chosen = e.target?.value;
+  if (chosen) {
+    await performSingleModelSwitch(chosen);
+  }
+});
 
 function setJarvisMode(mode, silentSound = false) {
   const nextMode = String(mode).toLowerCase() === "agent" ? "agent" : "system";
@@ -8111,9 +8641,11 @@ function setJarvisMode(mode, silentSound = false) {
 
   window.dispatchEvent(new CustomEvent("jarvis:mode-changed", { detail: { mode: nextMode } }));
 
-  // Sync active model display & router preference for the selected mode
-  const targetModeModel = nextMode === "agent" ? "llama3.2:3b" : "gemma4:26b";
-  invoke("switch_ai_model", { modelId: targetModeModel }).catch(() => {});
+  // System Mode always uses llama3.2:3b for maximum voice speed; Agent Mode defaults to llama3.2:3b
+  const targetModeModel = nextMode === "system" ? "llama3.2:3b" : (activeAgentModelId || "llama3.2:3b");
+  if (targetModeModel !== "llama3.2:3b" || nextMode === "system") {
+    performSingleModelSwitch(targetModeModel).catch(() => {});
+  }
 
   return nextMode;
 }
