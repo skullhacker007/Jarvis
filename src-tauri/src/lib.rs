@@ -2402,6 +2402,7 @@ pub struct DiscoveredModelEntry {
     pub parameter_size: String,
     pub quantization: String,
     pub probe_latency_ms: u128,
+    pub probe_speed_tok_s: f32,
 }
 
 #[derive(Default)]
@@ -2449,9 +2450,15 @@ async fn discover_models_dynamic(force_refresh: bool) -> Vec<DiscoveredModelEntr
         }
     }
 
+    let models_url = if force_refresh {
+        "http://127.0.0.1:5008/models?refresh=1"
+    } else {
+        "http://127.0.0.1:5008/models"
+    };
+    let timeout_secs = if force_refresh { 18 } else { 8 };
     let response = get_shared_discovery_client()
-        .get("http://127.0.0.1:5008/models")
-        .timeout(Duration::from_secs(8))
+        .get(models_url)
+        .timeout(Duration::from_secs(timeout_secs))
         .send()
         .await;
     let payload = match response {
@@ -2492,13 +2499,14 @@ async fn discover_models_dynamic(force_refresh: bool) -> Vec<DiscoveredModelEntr
                 parameter_size: model["parameter_size"].as_str().unwrap_or("Dynamic").to_string(),
                 quantization: model["quantization"].as_str().unwrap_or("Provider managed").to_string(),
                 probe_latency_ms: model["latency_ms"].as_u64().unwrap_or(0) as u128,
+                probe_speed_tok_s: model["speed_tok_s"].as_f64().unwrap_or(0.0) as f32,
             })
         })
         .collect::<Vec<_>>();
 
     let mut guard = get_catalog_cache().lock().await;
     guard.models = models.clone();
-    guard.last_fetched = Some(Instant::now());
+    guard.last_fetched = if models.is_empty() { None } else { Some(Instant::now()) };
     models
 }
 
@@ -8217,12 +8225,15 @@ fn start_ai_router_worker() {
     let Some(script_buf) = find_file_in_candidates("core/llm_client.py") else {
         return;
     };
-    let script_path = script_buf.to_string_lossy().to_string();
+    let abs_script = std::fs::canonicalize(&script_buf).unwrap_or(script_buf);
+    let script_path = abs_script.to_string_lossy().to_string();
     let py_exe = resolve_project_python();
     let mut cmd = silent_command(&py_exe);
-    if let Some(root_dir) = script_buf.parent().and_then(|p| p.parent()) {
-        cmd.current_dir(root_dir);
-        cmd.env("PYTHONPATH", root_dir);
+    if let Some(root_dir) = abs_script.parent().and_then(|p| p.parent()) {
+        if !root_dir.as_os_str().is_empty() {
+            cmd.current_dir(root_dir);
+            cmd.env("PYTHONPATH", root_dir);
+        }
     }
     cmd.args([&script_path, "--serve", "5008"]);
     if let Ok(child) = spawn_managed_child(cmd) {
@@ -8902,9 +8913,18 @@ fn build_filtered_models(
     stats_map: &HashMap<String, ModelRuntimeStats>,
     current_active_id: &str,
 ) -> (Vec<AvailableModelInfo>, String) {
-    let available_models = discovered
+    let top_candidates: Vec<&DiscoveredModelEntry> = discovered
         .iter()
         .filter(|model| model.status != "OFFLINE")
+        .take(5)
+        .collect();
+    let active_id = if !current_active_id.is_empty() && top_candidates.iter().any(|m| m.id == current_active_id) {
+        current_active_id.to_string()
+    } else {
+        top_candidates.first().map(|m| m.id.clone()).unwrap_or_default()
+    };
+    let available_models = top_candidates
+        .into_iter()
         .enumerate()
         .map(|(index, model)| {
             let stats = stats_map.get(&model.id).cloned().unwrap_or_default();
@@ -8913,28 +8933,69 @@ fn build_filtered_models(
             } else {
                 model.probe_latency_ms
             };
+            let speed = if stats.speed_tok_s > 0.0 {
+                stats.speed_tok_s
+            } else {
+                model.probe_speed_tok_s
+            };
+            let is_act = !active_id.is_empty() && model.id == active_id;
             AvailableModelInfo {
                 id: model.id.clone(),
                 display_name: model.display_name.clone(),
                 provider: model.provider.clone(),
-                status: if model.id == current_active_id { "ACTIVE" } else { model.status.as_str() }.to_string(),
+                status: if is_act { "ACTIVE" } else { model.status.as_str() }.to_string(),
                 priority: (index + 1) as u32,
                 context_window: model.context_window.clone(),
                 tokens_used: stats.tokens_used,
-                speed_tok_s: stats.speed_tok_s,
+                speed_tok_s: speed,
                 latency_ms: latency,
-                is_active: model.id == current_active_id,
+                is_active: is_act,
                 parameter_size: model.parameter_size.clone(),
                 quantization: model.quantization.clone(),
             }
         })
         .collect::<Vec<_>>();
-    let active_id = available_models
-        .iter()
-        .find(|model| model.is_active)
-        .map(|model| model.id.clone())
-        .unwrap_or_default();
     (available_models, active_id)
+}
+
+#[tauri::command]
+async fn sync_model_telemetry(
+    model_id: String,
+    prompt_tokens: u32,
+    completion_tokens: u32,
+    speed_tok_s: f32,
+    latency_ms: u64,
+    state: tauri::State<'_, AppState>,
+) -> Result<(), String> {
+    let clean_id = model_id.trim().to_string();
+    if !clean_id.is_empty() {
+        if let Ok(mut active) = state.active_model_id.lock() {
+            *active = clean_id.clone();
+        }
+        if let Ok(mut metrics) = state.model_metrics.lock() {
+            metrics.name = clean_id.clone();
+            if speed_tok_s > 0.0 {
+                metrics.eval_tokens_per_sec = speed_tok_s;
+            }
+            metrics.last_prompt_eval_count = prompt_tokens;
+            metrics.last_eval_count = completion_tokens;
+            if latency_ms > 0 {
+                metrics.last_latency_ms = latency_ms as u128;
+            }
+            metrics.is_loaded = true;
+        }
+        if let Ok(mut stats) = state.model_stats.lock() {
+            let entry = stats.entry(clean_id).or_default();
+            entry.tokens_used += (prompt_tokens + completion_tokens) as u64;
+            if speed_tok_s > 0.0 {
+                entry.speed_tok_s = speed_tok_s;
+            }
+            if latency_ms > 0 {
+                entry.latency_ms = latency_ms as u128;
+            }
+        }
+    }
+    Ok(())
 }
 
 #[tauri::command]
@@ -9231,6 +9292,7 @@ pub fn run() {
             get_jarvis_complete_context,
             route_discussion_model,
             refresh_ai_models,
+            sync_model_telemetry,
             run_direct_action,
             get_system_telemetry,
             get_bluetooth_watch_status,
@@ -9758,6 +9820,7 @@ mod tests {
             parameter_size: "Provider reported".to_string(),
             quantization: "Provider managed".to_string(),
             probe_latency_ms: lat,
+            probe_speed_tok_s: 0.0,
         };
         let discovered = vec![
             mk("catalog-first", "Provider A", "ONLINE", 1250),
@@ -9769,8 +9832,9 @@ mod tests {
         assert_eq!(models.len(), 2);
         assert!(models.iter().all(|m| m.status != "OFFLINE"));
         assert_eq!(models[0].id, "catalog-first");
-        assert!(active_id.is_empty());
-        assert!(models.iter().all(|m| !m.is_active));
+        assert_eq!(active_id, "catalog-first");
+        assert!(models[0].is_active);
+        assert!(!models[1].is_active);
         assert_eq!(models[1].id, "catalog-second");
 
         let (models, active_id) = build_filtered_models(&discovered, &stats, "catalog-second");

@@ -3989,8 +3989,12 @@ function renderAvailableModelsRoster(models) {
   const modelRosterPill = document.getElementById("model-roster-pill");
   if (!modelsList) return;
 
+  const top5 = Array.isArray(models) ? models.slice(0, 5) : [];
+  window.__jarvisTopModels = top5;
+
   modelsList.innerHTML = "";
-  if (!models || models.length === 0) {
+  if (top5.length === 0) {
+    window.__jarvisPrimaryVoiceModel = null;
     if (modelRosterPill) {
       modelRosterPill.textContent = "NO MODELS";
       modelRosterPill.className = "gadget-sub-pill";
@@ -4002,37 +4006,40 @@ function renderAvailableModelsRoster(models) {
     return;
   }
 
-  const activeMod = models.find(m => m.is_active);
+  const activeMod = top5.find(m => m.is_active) || top5[0];
+  window.__jarvisPrimaryVoiceModel = activeMod;
+  const modeTag = (typeof currentJarvisMode !== "undefined" && currentJarvisMode === "agent") ? "AGENT" : "SYS";
   if (modelRosterPill && activeMod) {
-    modelRosterPill.textContent = `${activeMod.provider} ACTIVE`;
+    modelRosterPill.textContent = `${activeMod.provider} • TOP ${top5.length} (${modeTag})`;
     modelRosterPill.className = "gadget-sub-pill pulse-purple";
   }
 
-  models.forEach(m => {
+  top5.forEach((m, idx) => {
+    const isPrimary = idx === 0 || m.is_active;
     const card = document.createElement("div");
-    card.className = `model-item ${m.is_active ? 'active-model' : ''}`;
+    card.className = `model-item ${isPrimary ? 'active-model' : ''}`;
 
-    let badgeClass = "badge-local";
-    if (m.is_active) {
-      badgeClass = "badge-active";
-    }
+    const badgeClass = isPrimary ? "badge-active" : "badge-local";
+    const statusText = isPrimary ? "VOICE PRIMARY" : (m.status || "ONLINE");
 
     const spdDisplay = m.speed_tok_s > 0 ? `${Math.round(m.speed_tok_s)} tok/s` : "--";
     const latDisplay = m.latency_ms > 0 ? `${m.latency_ms}ms` : "--";
     const usedDisplay = m.tokens_used > 0 ? m.tokens_used.toLocaleString() : "0";
-    const tierTag = m.provider.includes("LOCAL") ? "LOCAL" : (m.latency_ms <= 200 ? "PRIMARY" : "2ND");
+    const tierTag = m.provider.includes("LOCAL")
+      ? "LOCAL"
+      : (isPrimary ? "SYS+AGENT" : `${m.priority || idx + 1}TH`);
 
     card.innerHTML = `
       <div class="model-item-top">
         <div class="model-name-group">
-          <span class="model-priority">P${m.priority}</span>
+          <span class="model-priority">P${m.priority || idx + 1}</span>
           <span class="model-name">${m.display_name}</span>
         </div>
-        <span class="model-badge ${badgeClass}">${m.status}</span>
+        <span class="model-badge ${badgeClass}">${statusText}</span>
       </div>
       <div class="model-item-sub">
         <span>TIER: <b>${tierTag}</b></span>
-        <span>CTX: <b>${m.context_window}</b></span>
+        <span>CTX: <b>${m.context_window || "Provider"}</b></span>
         <span>USED: <b>${usedDisplay}</b></span>
         <span>SPD: <b>${spdDisplay}</b></span>
         <span>LAT: <b>${latDisplay}</b></span>
@@ -4043,6 +4050,64 @@ function renderAvailableModelsRoster(models) {
   });
 }
 
+function syncNeuralAndTokenFromModel(activeEntry, mm) {
+  const modelDisplay = (activeEntry && activeEntry.display_name) || (mm && mm.name) || currentActiveModelName;
+  if (modelDisplay && !modelDisplay.includes("Dynamic selection")) {
+    currentActiveModelName = modelDisplay;
+  }
+  if (visorStatusLabel && currentState === "idle" && currentActiveModelName) {
+    visorStatusLabel.textContent = `${currentActiveModelName} // ONLINE`;
+  }
+  if (modelNameLabel && currentActiveModelName) {
+    modelNameLabel.textContent = formatCleanModelName(currentActiveModelName);
+  }
+  if (nnParams) {
+    nnParams.textContent = (activeEntry && activeEntry.parameter_size) || (mm && mm.parameter_size) || "Dynamic";
+  }
+  if (nnQuant) {
+    nnQuant.textContent = (activeEntry && activeEntry.quantization) || (mm && mm.quantization) || "Provider managed";
+  }
+  const ctxLen = (mm && mm.context_length) || 0;
+  const ctxDisplay = ctxLen > 0
+    ? (ctxLen >= 1024 ? `${Math.round(ctxLen / 1024)}K` : `${ctxLen}`)
+    : ((activeEntry && activeEntry.context_window && activeEntry.context_window !== "Unknown") ? activeEntry.context_window : "Provider");
+  if (nnCtx) nnCtx.textContent = ctxDisplay;
+
+  const activeSpd = (mm && mm.eval_tokens_per_sec > 0 ? mm.eval_tokens_per_sec : 0)
+    || (activeEntry && activeEntry.speed_tok_s > 0 ? activeEntry.speed_tok_s : 0)
+    || lastSpeedRecorded;
+  if (activeSpd > 0) {
+    lastSpeedRecorded = activeSpd;
+  }
+  if (nnSpeed) nnSpeed.textContent = activeSpd > 0 ? `${Math.round(activeSpd)} tok/s` : "--";
+
+  const activeLat = (mm && mm.last_latency_ms > 0 ? mm.last_latency_ms : 0)
+    || (activeEntry && activeEntry.latency_ms > 0 ? activeEntry.latency_ms : 0);
+  if (nnLatency) nnLatency.textContent = activeLat > 0 ? `${activeLat}ms` : "--";
+
+  if (neuralEngineState) {
+    const modePrefix = (typeof currentJarvisMode !== "undefined" && currentJarvisMode === "agent") ? "AGENT" : "SYS";
+    if (!currentActiveModelName) {
+      neuralEngineState.textContent = "STANDBY";
+      neuralEngineState.className = "neural-status-badge";
+    } else if (currentState === "thinking") {
+      neuralEngineState.textContent = `${modePrefix} // INFERENCE`;
+      neuralEngineState.className = "neural-status-badge active";
+    } else if (currentState === "speaking") {
+      neuralEngineState.textContent = `${modePrefix} // VOCAL SYNTH`;
+      neuralEngineState.className = "neural-status-badge active";
+    } else {
+      neuralEngineState.textContent = `${modePrefix} // ONLINE`;
+      neuralEngineState.className = "neural-status-badge active";
+    }
+  }
+
+  if (decodingSpeed && !liveStreamActive) {
+    decodingSpeed.textContent = activeSpd > 0 ? `${activeSpd.toFixed(1)} tok/s` : "-- tok/s";
+  }
+  updateTokenActivityDisplay();
+}
+
 const refreshModelsBtn = document.getElementById("btn-refresh-models");
 if (refreshModelsBtn) {
   refreshModelsBtn.addEventListener("click", async () => {
@@ -4051,6 +4116,8 @@ if (refreshModelsBtn) {
     try {
       const liveModels = await invoke("refresh_ai_models");
       renderAvailableModelsRoster(liveModels);
+      const primary = (liveModels || []).find(m => m.is_active) || (liveModels || [])[0] || null;
+      syncNeuralAndTokenFromModel(primary, null);
     } catch (err) {
       console.warn("Refresh models error:", err);
     } finally {
@@ -4134,72 +4201,38 @@ async function refreshSystemTelemetry() {
     netHistory.push(netSum);
     drawSparkline(netCanvas, netCtx, netHistory, "#34d399", "rgba(52, 211, 153, 0.12)", 100);
 
-    // 5. Real Model & Token Activity Telemetry (100% Dynamic Fleet Telemetry)
+    // 5. Real Model & Token Activity Telemetry (100% Synchronized Fleet Telemetry)
+    const activeEntry = telem.available_models
+      ? (telem.available_models.find(m => m.is_active) || telem.available_models[0] || null)
+      : null;
+
     if (telem.model_metrics) {
       const mm = telem.model_metrics;
-      if (telem.active_model_id) {
-        const activeEntry = telem.available_models ? telem.available_models.find(m => m.is_active) : null;
-        currentActiveModelName = activeEntry ? activeEntry.display_name : telem.active_model_id;
+      if (telem.active_model_id && !activeEntry) {
+        currentActiveModelName = telem.active_model_id;
       }
-      if (visorStatusLabel && currentState === "idle") {
-        visorStatusLabel.textContent = `${currentActiveModelName} // ONLINE`;
-      }
-
-      if (modelNameLabel) modelNameLabel.textContent = formatCleanModelName(mm.name || currentActiveModelName);
-      if (nnParams) nnParams.textContent = mm.parameter_size || "--";
-      if (nnQuant) nnQuant.textContent = mm.quantization || "--";
-      
-      const ctxDisplay = mm.context_length > 0 ? (mm.context_length >= 1024 ? `${Math.round(mm.context_length / 1024)}K` : `${mm.context_length}`) : "--";
-      if (nnCtx) nnCtx.textContent = ctxDisplay;
-
-      if (nnSpeed) {
-        const spd = mm.eval_tokens_per_sec > 0 ? `${Math.round(mm.eval_tokens_per_sec)} tok/s` : (lastSpeedRecorded > 0 ? `${Math.round(lastSpeedRecorded)} tok/s` : "--");
-        nnSpeed.textContent = spd;
-      }
-      
-      if (nnLatency) {
-        nnLatency.textContent = mm.last_latency_ms > 0 ? `${mm.last_latency_ms}ms` : "--";
-      }
-
-      if (neuralEngineState) {
-        if (currentState === "thinking") {
-          neuralEngineState.textContent = "INFERENCE";
-          neuralEngineState.className = "neural-status-badge active";
-        } else if (currentState === "speaking") {
-          neuralEngineState.textContent = "VOCAL SYNTH";
-          neuralEngineState.className = "neural-status-badge active";
-        } else {
-          neuralEngineState.textContent = "ONLINE";
-          neuralEngineState.className = "neural-status-badge";
-        }
-      }
+      syncNeuralAndTokenFromModel(activeEntry, mm);
 
       const inp = mm.last_prompt_eval_count || 0;
       const gen = mm.last_eval_count || 0;
       const cached = inp + gen;
-      const spd = (mm.eval_tokens_per_sec || 0.0).toFixed(1);
-      if (mm.eval_tokens_per_sec > 0) {
-        lastSpeedRecorded = mm.eval_tokens_per_sec;
-      }
 
       if (!liveStreamActive) {
-        if (refTokenBadge) refTokenBadge.textContent = `${cached} TOKENS`;
-        updateTokenActivityDisplay();
-
-        if (kvCacheSlots) kvCacheSlots.textContent = `${cached} tokens`;
+        const displayCached = cached > 0 ? cached : realTokenRegistry.length;
+        if (refTokenBadge) refTokenBadge.textContent = `${displayCached} TOKENS`;
+        if (kvCacheSlots) kvCacheSlots.textContent = `${displayCached} tokens`;
         if (kvVramFootprint) {
-          kvVramFootprint.textContent = mm.memory_mb > 0 ? `${(mm.memory_mb / 1024.0).toFixed(2)} GB` : "-- GB";
+          kvVramFootprint.textContent = mm.memory_mb > 0 ? `${(mm.memory_mb / 1024.0).toFixed(2)} GB` : "Cloud/API";
         }
-        if (decodingSpeed) decodingSpeed.textContent = mm.eval_tokens_per_sec > 0 ? `${spd} tok/s` : "-- tok/s";
         if (stopCondition) {
           if (currentState === "thinking") {
             stopCondition.textContent = "Generating...";
             stopCondition.className = "ref-cell-val yellow";
-          } else if (cached > 0) {
+          } else if (displayCached > 0) {
             stopCondition.textContent = "Complete";
             stopCondition.className = "ref-cell-val cyan";
           } else {
-            stopCondition.textContent = "Standby";
+            stopCondition.textContent = activeEntry ? "Ready" : "Standby";
             stopCondition.className = "ref-cell-val cyan";
           }
         }
@@ -4208,8 +4241,16 @@ async function refreshSystemTelemetry() {
       }
     }
 
-    // 6. Available AI Models & Auto-Failover Fleet (<= 500ms only, top 5)
-    renderAvailableModelsRoster(telem.available_models || []);
+    // 6. Available AI Models & Auto-Failover Fleet (Top 5, P1 = Best Voice Model)
+    const rosterModels = telem.available_models || [];
+    renderAvailableModelsRoster(rosterModels);
+    if (rosterModels.length === 0 && !window.__jarvisModelRetryPending) {
+      window.__jarvisModelRetryPending = true;
+      setTimeout(() => {
+        window.__jarvisModelRetryPending = false;
+        refreshSystemTelemetry();
+      }, 2000);
+    }
 
     // Dynamic Ollama Model Puller
     const modelPullInput = document.getElementById("model-pull-input");
@@ -5548,6 +5589,25 @@ async function streamDiscussionAndSpeak(promptText, source = "voice") {
       if (turnId === currentSpeechTurnId && streamResult.replyText) {
         firstTokenMs = Math.round(performance.now() - tTurnStart);
         fullReply = streamResult.replyText;
+        const promptWords = effectivePrompt.split(/\s+/).filter(Boolean);
+        const replyWords = fullReply.split(/\s+/).filter(Boolean);
+        realTokenRegistry = [...promptWords, "→", ...replyWords];
+        const estInp = Math.max(1, Math.round(effectivePrompt.length / 4));
+        const estGen = Math.max(1, Math.round(fullReply.length / 4));
+        const estTot = estInp + estGen;
+        const elapsedS = Math.max((performance.now() - tTurnStart) / 1000, 0.01);
+        lastSpeedRecorded = estGen / elapsedS;
+        recordTokenUsage(estInp, estGen, estTot);
+        updateTokenActivityDisplay();
+        if (refTokenBadge) refTokenBadge.textContent = `${estTot} TOKENS`;
+        if (kvCacheSlots) kvCacheSlots.textContent = `${estTot} tokens`;
+        if (decodingSpeed) decodingSpeed.textContent = `${lastSpeedRecorded.toFixed(1)} tok/s`;
+        if (nnSpeed) nnSpeed.textContent = `${Math.round(lastSpeedRecorded)} tok/s`;
+        if (nnLatency) nnLatency.textContent = `${firstTokenMs}ms`;
+        if (stopCondition) {
+          stopCondition.textContent = "Complete";
+          stopCondition.className = "ref-cell-val cyan";
+        }
         showJarvisFeedback(fullReply, "discussion", false);
         for (const clause of splitTextIntoSentences(fullReply)) {
           if (turnId !== currentSpeechTurnId) break;
@@ -5559,6 +5619,14 @@ async function streamDiscussionAndSpeak(promptText, source = "voice") {
       const reader = resp.body.getReader();
       const decoder = new TextDecoder();
       let ndjsonBuf = "";
+      liveStreamActive = true;
+      liveStreamStartMs = performance.now();
+      realTokenRegistry = [...effectivePrompt.split(/\s+/).map(w => w.trim()).filter(Boolean), "→"];
+      updateTokenSlots(realTokenRegistry.length);
+      if (stopCondition) {
+        stopCondition.textContent = "Generating...";
+        stopCondition.className = "ref-cell-val yellow";
+      }
 
       while (turnId === currentSpeechTurnId) {
         const { value, done } = await reader.read();
@@ -5572,6 +5640,40 @@ async function streamDiscussionAndSpeak(promptText, source = "voice") {
           if (!trimmed) continue;
           let msg;
           try { msg = JSON.parse(trimmed); } catch (e) { continue; }
+          if (msg?.done) {
+            liveStreamActive = false;
+            const inp = Number(msg.prompt_tokens) || Math.max(1, Math.round(effectivePrompt.length / 4));
+            const gen = Number(msg.completion_tokens) || Math.max(1, Math.round(fullReply.length / 4));
+            const tot = Number(msg.total_tokens) || (inp + gen);
+            const spdVal = Number(msg.speed_tok_s) || 0;
+            const latVal = Math.round(Number(msg.latency_ms) || Number(msg.total_ms) || (performance.now() - tTurnStart));
+            if (tot > 0) recordTokenUsage(inp, gen, tot);
+            if (spdVal > 0) lastSpeedRecorded = spdVal;
+            if (msg.model) {
+              currentActiveModelName = msg.provider ? `${msg.model} (${msg.provider})` : msg.model;
+              if (modelNameLabel) modelNameLabel.textContent = formatCleanModelName(msg.model);
+            }
+            if (refTokenBadge) refTokenBadge.textContent = `${tot} TOKENS`;
+            if (kvCacheSlots) kvCacheSlots.textContent = `${tot} tokens`;
+            if (decodingSpeed) decodingSpeed.textContent = lastSpeedRecorded > 0 ? `${lastSpeedRecorded.toFixed(1)} tok/s` : "-- tok/s";
+            if (nnSpeed) nnSpeed.textContent = lastSpeedRecorded > 0 ? `${Math.round(lastSpeedRecorded)} tok/s` : "--";
+            if (nnLatency) nnLatency.textContent = latVal > 0 ? `${latVal}ms` : "--";
+            if (stopCondition) {
+              stopCondition.textContent = "Complete";
+              stopCondition.className = "ref-cell-val cyan";
+            }
+            updateTokenActivityDisplay();
+            if (msg.model) {
+              invoke("sync_model_telemetry", {
+                modelId: msg.model,
+                promptTokens: inp,
+                completionTokens: gen,
+                speedTokS: spdVal,
+                latencyMs: latVal,
+              }).then(() => refreshSystemTelemetry()).catch(() => {});
+            }
+            continue;
+          }
           const tok = msg?.token || "";
           if (tok) {
             if (firstTokenMs === null) {
@@ -5579,6 +5681,11 @@ async function streamDiscussionAndSpeak(promptText, source = "voice") {
             }
             fullReply += tok;
             clauseBuffer += tok;
+            const cleanTok = tok.trim();
+            if (cleanTok) {
+              realTokenRegistry.push(cleanTok);
+              updateTokenSlots(realTokenRegistry.length);
+            }
             showJarvisFeedback(fullReply, "discussion", false);
 
             const extracted = extractSpeakableClause(clauseBuffer);
@@ -5589,6 +5696,7 @@ async function streamDiscussionAndSpeak(promptText, source = "voice") {
           }
         }
       }
+      liveStreamActive = false;
     }
 
     if (clauseBuffer.trim() && turnId === currentSpeechTurnId) {
@@ -8516,6 +8624,12 @@ function setJarvisMode(mode, silentSound = false) {
 
   if (!silentSound && typeof JarvisSoundscape !== "undefined") {
     JarvisSoundscape.play("click");
+  }
+
+  // Keep Available AI Models, Neural Network, and Token Activity synchronized across System & Agent modes
+  if (Array.isArray(window.__jarvisTopModels) && window.__jarvisTopModels.length > 0) {
+    renderAvailableModelsRoster(window.__jarvisTopModels);
+    syncNeuralAndTokenFromModel(window.__jarvisPrimaryVoiceModel || window.__jarvisTopModels[0], null);
   }
 
   window.dispatchEvent(new CustomEvent("jarvis:mode-changed", { detail: { mode: nextMode } }));

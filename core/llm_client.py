@@ -208,10 +208,14 @@ async def serve_ai_router(port: int = 5008):
             "provider_stats": router.provider_stats,
         })
 
-    async def handle_models(_req):
-        models = await router.selector.ranked_models(force=True)
+    async def handle_models(req):
+        force = req.query.get("refresh") == "1"
+        models = await router.selector.ranked_models(force=force)
         active = next((model["id"] for model in models if model["is_active"]), "")
-        return web.json_response({"ok": True, "active_model": active, "models": models})
+        if active and not router.active_model_id:
+            router.active_model_id = active
+            router.provider_stats["active_model"] = active
+        return web.json_response({"ok": True, "active_model": active or router.active_model_id, "models": models})
 
     async def handle_chat(req):
         data = await req.json()
@@ -236,9 +240,14 @@ async def serve_ai_router(port: int = 5008):
                 },
             ):
                 chunks.append(tok)
+            prompt_tok = int(router.last_result.get("prompt_tokens") or max(1, len(prompt) // 4))
+            comp_tok = int(router.last_result.get("completion_tokens") or max(1, len("".join(chunks)) // 4))
             return web.json_response({
                 "ok": True,
                 "reply": "".join(chunks),
+                "prompt_tokens": prompt_tok,
+                "completion_tokens": comp_tok,
+                "total_tokens": prompt_tok + comp_tok,
                 **{
                     key: router.last_result.get(key)
                     for key in ("model", "provider", "latency_ms", "speed_tok_s")
@@ -405,10 +414,17 @@ async def serve_ai_router(port: int = 5008):
             if reply_text:
                 mem_mgr.store("session", f"User: {prompt} | Assistant: {reply_text}")
                 mem_mgr.store("conversation", f"User: {prompt} | Assistant: {reply_text}")
+            prompt_tok = int(router.last_result.get("prompt_tokens") or max(1, len(prompt) // 4))
+            comp_tok = int(router.last_result.get("completion_tokens") or max(1, len(reply_text) // 4))
             await resp.write((_json.dumps({
                 "done": True,
                 "first_token_ms": first_token_ms,
                 "total_ms": total_ms,
+                "latency_ms": router.last_result.get("latency_ms", total_ms),
+                "speed_tok_s": router.last_result.get("speed_tok_s", 0.0),
+                "prompt_tokens": prompt_tok,
+                "completion_tokens": comp_tok,
+                "total_tokens": prompt_tok + comp_tok,
                 "chunks": token_count,
                 "model": router.last_result.get("model"),
                 "provider": router.last_result.get("provider"),
@@ -467,9 +483,11 @@ async def serve_ai_router(port: int = 5008):
     async def _bg_warmup():
         try:
             t0 = time.perf_counter()
-            async for _ in router.stream_reply("Reply with OK.", task="warmup", options={"num_predict": 4}):
-                pass
-            print(f"[Unified AI Router] Warmed up selected provider in {(time.perf_counter()-t0)*1000:.1f}ms", flush=True)
+            models = await router.selector.ranked_models(force=True)
+            if models:
+                router.active_model_id = models[0]["id"]
+                router.provider_stats["active_model"] = router.active_model_id
+            print(f"[Unified AI Router] Warmed up top {len(models)} models in {(time.perf_counter()-t0)*1000:.1f}ms (primary={router.active_model_id})", flush=True)
         except Exception as e:
             print(f"[Unified AI Router] Warmup skipped: {e}", flush=True)
 

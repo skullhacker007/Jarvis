@@ -67,14 +67,56 @@ def _positive_int(*values: Any) -> int:
     return 0
 
 
+NON_CHAT_UTILITY_IDS = {
+    "code-files",
+    "code-run",
+    "code-transcribe",
+    "video-tts",
+    "video-tts-expressive",
+    "video-tts-hd",
+    "web-fetch",
+    "web-search",
+    "auto",
+    "auto:cheap",
+    "auto:best",
+}
+
+
+def _is_chat_candidate(model_id: str) -> bool:
+    lowered = model_id.strip().lower()
+    if not lowered or lowered in NON_CHAT_UTILITY_IDS:
+        return False
+    if lowered.startswith(("video-tts", "code-", "web-", "auto:")):
+        return False
+    return True
+
+
+def _voice_suitability_bonus(candidate: "ModelCandidate") -> float:
+    """Dynamic voice/conversational suitability score based on measured latency, speed, and capabilities."""
+    lowered = candidate.id.lower()
+    caps = candidate.capabilities or set()
+    score = 0.0
+    if "audio" in caps or "voice" in caps or "realtime" in caps:
+        score += 0.35
+    if any(tag in lowered for tag in ("audio", "voice", "omni", "chat")):
+        score += 0.25
+    if any(tag in lowered for tag in ("flash", "lightning", "mini", "nano", "luna", "fast")):
+        score += 0.20
+    if candidate.probe_latency_ms > 0 and candidate.probe_latency_ms <= 1500:
+        score += 0.20
+    return min(score, 1.0)
+
+
 class DynamicModelSelector:
     """Discovers provider catalogs and selects from measured, task-suitable models."""
 
     def __init__(self):
         self._catalog: list[ModelCandidate] = []
         self._catalog_at = 0.0
+        self._benchmarked_at = 0.0
         self._refresh_lock = asyncio.Lock()
-        self._probe_lock = asyncio.Semaphore(4)
+        self._benchmark_lock = asyncio.Lock()
+        self._probe_lock = asyncio.Semaphore(1)
 
     @staticmethod
     def _provider_specs() -> list[dict[str, str]]:
@@ -168,10 +210,13 @@ class DynamicModelSelector:
             model_id = entry.get("id") or entry.get("name")
             if not isinstance(model_id, str) or not model_id.strip():
                 continue
+            clean_id = model_id.strip()
+            if not _is_chat_candidate(clean_id):
+                continue
             raw_caps = entry.get("capabilities") or entry.get("supported_capabilities")
             caps = {str(cap).lower() for cap in raw_caps} if isinstance(raw_caps, list) else None
             candidates.append(ModelCandidate(
-                id=model_id.strip(),
+                id=clean_id,
                 provider=spec["provider"],
                 transport="openai",
                 base_url=spec["base_url"],
@@ -247,9 +292,9 @@ class DynamicModelSelector:
         required_context: int,
     ) -> float:
         availability = 1 / (1 + candidate.failures)
-        speed = candidate.measured_speed / (candidate.measured_speed + 30) if candidate.measured_speed > 0 else 0.5
+        speed = candidate.measured_speed / (candidate.measured_speed + 25) if candidate.measured_speed > 0 else 0.35
         latency = candidate.probe_latency_ms
-        latency_score = 1 / (1 + latency / 1000) if latency > 0 else 0.5
+        latency_score = 1 / (1 + latency / 1000) if latency > 0 else 0.4
         context_score = (
             min(candidate.context_tokens / max(required_context, 1), 1.0)
             if candidate.context_tokens else 0.5
@@ -261,18 +306,20 @@ class DynamicModelSelector:
                 1.0 if requirement in candidate.capabilities else 0.0
                 for requirement in requirements
             ) / max(len(requirements), 1)
-        reasoning = candidate.reasoning_score if candidate.reasoning_score is not None else 0.5
+        reasoning = candidate.reasoning_score if candidate.reasoning_score is not None else 0.4
+        voice_bonus = _voice_suitability_bonus(candidate)
         return (
-            0.28 * reasoning
+            0.26 * reasoning
             + 0.24 * speed
-            + 0.18 * latency_score
-            + 0.18 * context_score
-            + 0.12 * capability_score
+            + 0.22 * latency_score
+            + 0.14 * voice_bonus
+            + 0.08 * context_score
+            + 0.06 * capability_score
         ) * availability
 
-    async def _probe(self, candidate: ModelCandidate) -> bool:
+    async def _probe(self, candidate: ModelCandidate, *, force: bool = False) -> bool:
         now = time.monotonic()
-        if candidate.last_tested and now - candidate.last_tested < 900:
+        if not force and candidate.last_tested and now - candidate.last_tested < 300:
             return candidate.available
         async with self._probe_lock:
             started = time.perf_counter()
@@ -280,19 +327,37 @@ class DynamicModelSelector:
                 result = await self._generate(
                     candidate,
                     [{"role": "user", "content": "Calculate 19 multiplied by 23. Reply with only the integer."}],
-                    max_tokens=8,
+                    max_tokens=24,
                     temperature=0,
+                    timeout_s=6.0,
                 )
-                answer = "".join(result.get("text", "").split())
-                candidate.reasoning_score = 1.0 if answer == "437" else (0.5 if answer else 0.0)
-                candidate.probe_latency_ms = (time.perf_counter() - started) * 1000
+                elapsed_s = max(time.perf_counter() - started, 0.001)
+                raw_text = result.get("text", "")
+                answer = "".join(raw_text.split())
+                out_tokens = result.get("completion_tokens") or self._estimated_tokens(raw_text)
+                candidate.reasoning_score = 1.0 if "437" in answer else (0.6 if answer else 0.0)
+                candidate.probe_latency_ms = elapsed_s * 1000
+                candidate.measured_speed = out_tokens / elapsed_s if answer else 0.0
                 candidate.available = bool(answer)
+                if candidate.available:
+                    candidate.failures = 0
                 candidate.last_tested = now
             except Exception as exc:
-                logger.info("Model capability probe failed for %s: %s", candidate.provider, exc)
+                err_str = str(exc)
+                logger.info("Model capability probe failed for %s (%s): %s", candidate.id, candidate.provider, exc)
+                is_permanent = any(code in err_str for code in (
+                    "HTTP 402", "HTTP 403", "HTTP 404", "HTTP 503",
+                    "paid balance", "model_not_found", "free_quota_daily",
+                ))
+                is_rate_limit = ("429" in err_str or "rate_limited" in err_str.lower()) and not is_permanent
+                if is_rate_limit:
+                    candidate.failures += 1
+                    candidate.reasoning_score = candidate.reasoning_score or 0.25
+                    candidate.last_tested = now
+                    return False
                 candidate.reasoning_score = 0.0
                 candidate.available = False
-                candidate.failures += 1
+                candidate.failures += 2 if is_permanent else 1
                 candidate.last_tested = now
         return candidate.available
 
@@ -305,8 +370,9 @@ class DynamicModelSelector:
         temperature: float,
         image_b64: str | None = None,
         image_mime_type: str = "image/jpeg",
+        timeout_s: float = 90.0,
     ) -> dict[str, Any]:
-        timeout = aiohttp.ClientTimeout(total=90)
+        timeout = aiohttp.ClientTimeout(total=timeout_s)
         headers = {}
         if candidate.auth_header == "Authorization":
             headers["Authorization"] = f"Bearer {candidate.api_key}"
@@ -454,16 +520,53 @@ class DynamicModelSelector:
                 logger.warning("Selected model failed; attempting next suitable candidate: %s", exc)
         raise RuntimeError("All suitable discovered models failed: " + "; ".join(errors))
 
-    async def ranked_models(self, force: bool = False) -> list[dict[str, Any]]:
-        catalog = await self.discover(force=force)
-        candidates = [candidate for candidate in catalog if candidate.available]
-        candidates.sort(
-            key=lambda item: self._score(item, set(), 1),
+    async def benchmark_top_models(self, force: bool = False, target_count: int = 5) -> None:
+        now = time.monotonic()
+        if not force and self._benchmarked_at and now - self._benchmarked_at < 300:
+            return
+        async with self._benchmark_lock:
+            now = time.monotonic()
+            if not force and self._benchmarked_at and now - self._benchmarked_at < 300:
+                return
+            catalog = await self.discover(force=force)
+            if not catalog:
+                return
+            ordered = sorted(
+                catalog,
+                key=lambda c: (_voice_suitability_bonus(c), -(c.failures)),
+                reverse=True,
+            )
+            verified_count = sum(1 for c in ordered if c.last_tested > 0 and c.available and c.measured_speed > 0)
+            to_probe = [
+                c for c in ordered
+                if force or not c.last_tested or (time.monotonic() - c.last_tested) >= 300
+            ][:12]
+            for candidate in to_probe:
+                if verified_count >= target_count:
+                    break
+                ok = await self._probe(candidate, force=force)
+                if ok:
+                    verified_count += 1
+                await asyncio.sleep(0.35 if ok else 0.6)
+            self._benchmarked_at = time.monotonic()
+
+    async def ranked_models(self, force: bool = False, limit: int = 5) -> list[dict[str, Any]]:
+        await self.benchmark_top_models(force=force, target_count=limit)
+        catalog = list(self._catalog)
+        if not catalog:
+            catalog = await self.discover(force=False)
+        pool = [c for c in catalog if c.available]
+        pool.sort(
+            key=lambda item: (
+                1 if (item.measured_speed > 0 and (item.reasoning_score or 0) > 0) else 0,
+                self._score(item, {"voice"}, 1),
+            ),
             reverse=True,
         )
+        top_models = pool[:limit]
         return [
             candidate.public_dict(priority=index + 1, active=index == 0)
-            for index, candidate in enumerate(candidates)
+            for index, candidate in enumerate(top_models)
         ]
 
 

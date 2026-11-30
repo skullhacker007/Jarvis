@@ -23,9 +23,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
-from config import LOCAL_ENV, Optional
-
-from config import Config
+from config import Config, LOCAL_ENV
 
 
 def _utc_now() -> str:
