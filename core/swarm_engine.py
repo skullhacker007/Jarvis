@@ -161,48 +161,48 @@ DEFAULT_DEPARTMENTS = [
 
 DEFAULT_AGENTS = [
     # Engineering (3)
-    ("ENG-01", "Desktop UIA Engineer", "engineering", "src-tauri/src/desktop_intel.rs", "ollama:qwen3.6:35b-a3b"),
-    ("ENG-02", "Full-Stack Builder", "engineering", "src-tauri/src/lib.rs", "ollama:qwen3.6:35b-a3b"),
-    ("ENG-03", "Dev Tools Engineer", "engineering", "tools/dev_tools.py", "ollama:gemma4:26b"),
+    ("ENG-01", "Desktop UIA Engineer", "engineering", "src-tauri/src/desktop_intel.rs", "ollama:auto"),
+    ("ENG-02", "Full-Stack Builder", "engineering", "src-tauri/src/lib.rs", "ollama:auto"),
+    ("ENG-03", "Dev Tools Engineer", "engineering", "tools/dev_tools.py", "ollama:auto"),
     # Design (3)
-    ("DES-01", "UI/UX Architect", "design", "src/modules/agentSwarm.js", "ollama:gemma4:26b"),
-    ("DES-02", "Motion & Ring FX", "design", "src/modules/agentRing.js", "ollama:gemma4:26b"),
-    ("DES-03", "Audio & HUD Stylist", "design", "src/modules/soundscape.js", "ollama:llama3.2:3b"),
+    ("DES-01", "UI/UX Architect", "design", "src/modules/agentSwarm.js", "ollama:auto"),
+    ("DES-02", "Motion & Ring FX", "design", "src/modules/agentRing.js", "ollama:auto"),
+    ("DES-03", "Audio & HUD Stylist", "design", "src/modules/soundscape.js", "ollama:auto"),
     # DevOps (3)
     ("OPS-01", "Service Supervisor", "devops", "core/telemetry.py", "local-profiler"),
     ("OPS-02", "Phone & Device Radar", "devops", "src-tauri/src/lib.rs", "adb-mdns"),
     ("OPS-03", "WAL Sync & Infra", "devops", "memory/sync_queue.py", "local-wal"),
     # AI (3)
-    ("AIA-01", "LLM & Multi-Tier Router", "ai_auto", "core/llm_client.py", "ollama:qwen3.6:35b-a3b"),
-    ("AIA-02", "Workflow & Skills Bot", "ai_auto", "core/skills_registry.py", "ollama:gemma4:26b"),
+    ("AIA-01", "LLM & Multi-Tier Router", "ai_auto", "core/llm_client.py", "ollama:auto"),
+    ("AIA-02", "Workflow & Skills Bot", "ai_auto", "core/skills_registry.py", "ollama:auto"),
     ("AIA-03", "Voice & Vision Agent", "ai_auto", "voice/pipecat_voice_agent.py", "deepgram+cartesia"),
     # Cybersecurity (3)
-    ("SEC-01", "Permissions Guard", "security", "src-tauri/src/permissions.rs", "ollama:qwen3.6:35b-a3b"),
+    ("SEC-01", "Permissions Guard", "security", "src-tauri/src/permissions.rs", "ollama:auto"),
     ("SEC-02", "Speaker & Liveness", "security", "voice/ecapa_verifier.py", "ecapa-tdnn"),
-    ("SEC-03", "Injection & Vault Audit", "security", "core/llm_client.py", "ollama:gemma4:26b"),
+    ("SEC-03", "Injection & Vault Audit", "security", "core/llm_client.py", "ollama:auto"),
     # QA (3)
-    ("QAT-01", "Regression & Suite QA", "qa", "tests", "ollama:gemma4:26b"),
-    ("QAT-02", "Playwright Verifier", "qa", "tools/playwright_browser.py", "ollama:llama3.2:3b"),
-    ("QAT-03", "Approval Gate QA", "qa", "core/swarm_engine.py", "ollama:gemma4:26b"),
+    ("QAT-01", "Regression & Suite QA", "qa", "tests", "ollama:auto"),
+    ("QAT-02", "Playwright Verifier", "qa", "tools/playwright_browser.py", "ollama:auto"),
+    ("QAT-03", "Approval Gate QA", "qa", "core/swarm_engine.py", "ollama:auto"),
     # Research (3)
-    ("RES-01", "Web & Market Scout", "research", "tools/web_search.py", "ollama:llama3.2:3b"),
-    ("RES-02", "RAG & Citation Analyst", "research", "memory/rag_engine.py", "ollama:qwen3.6:35b-a3b"),
-    ("RES-03", "Memory & Context Lead", "research", "memory/mem0_store.py", "ollama:gemma4:26b"),
+    ("RES-01", "Web & Market Scout", "research", "tools/web_search.py", "ollama:auto"),
+    ("RES-02", "RAG & Citation Analyst", "research", "memory/rag_engine.py", "ollama:auto"),
+    ("RES-03", "Memory & Context Lead", "research", "memory/mem0_store.py", "ollama:auto"),
     # Marketing (3)
-    ("MKT-01", "SEO & Growth Strategist", "marketing", "core/persona.py", "ollama:llama3.2:3b"),
-    ("MKT-02", "Content & Copy Lead", "marketing", "src/modules/ai.js", "ollama:gemma4:26b"),
+    ("MKT-01", "SEO & Growth Strategist", "marketing", "core/persona.py", "ollama:auto"),
+    ("MKT-02", "Content & Copy Lead", "marketing", "src/modules/ai.js", "ollama:auto"),
     ("MKT-03", "Social & Video Producer", "marketing", "scripts/neural_tts_service.py", "kokoro-82m-onnx"),
     # BizDev (3)
-    ("BIZ-01", "Lead & Outreach Scout", "sales", "tools/web_search.py", "ollama:llama3.2:3b"),
-    ("BIZ-02", "Proposal & Pitch Lead", "sales", "core/task_planner.py", "ollama:gemma4:26b"),
-    ("BIZ-03", "Client & Partner CRM", "sales", "core/context.py", "ollama:llama3.2:3b"),
+    ("BIZ-01", "Lead & Outreach Scout", "sales", "tools/web_search.py", "ollama:auto"),
+    ("BIZ-02", "Proposal & Pitch Lead", "sales", "core/task_planner.py", "ollama:auto"),
+    ("BIZ-03", "Client & Partner CRM", "sales", "core/context.py", "ollama:auto"),
     # Legal (3)
-    ("LEG-01", "Contract & NDA Counsel", "legal", "core/llm_client.py", "ollama:qwen3.6:35b-a3b"),
-    ("LEG-02", "Compliance & Policy Audit", "legal", "src-tauri/src/permissions.rs", "ollama:gemma4:26b"),
-    ("LEG-03", "IP & Licensing Steward", "legal", "core/skills_registry.py", "ollama:llama3.2:3b"),
+    ("LEG-01", "Contract & NDA Counsel", "legal", "core/llm_client.py", "ollama:auto"),
+    ("LEG-02", "Compliance & Policy Audit", "legal", "src-tauri/src/permissions.rs", "ollama:auto"),
+    ("LEG-03", "IP & Licensing Steward", "legal", "core/skills_registry.py", "ollama:auto"),
     # Finance (3)
-    ("FIN-01", "Budget & Cost Controller", "finance", "core/swarm_engine.py", "ollama:gemma4:26b"),
-    ("FIN-02", "Billing & Invoice Ops", "finance", "core/task_planner.py", "ollama:llama3.2:3b"),
+    ("FIN-01", "Budget & Cost Controller", "finance", "core/swarm_engine.py", "ollama:auto"),
+    ("FIN-02", "Billing & Invoice Ops", "finance", "core/task_planner.py", "ollama:auto"),
     ("FIN-03", "Token Spend Analyst", "finance", "core/telemetry.py", "local-profiler"),
 ]
 

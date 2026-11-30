@@ -41,48 +41,48 @@ struct AgentDef {
 
 const DEFAULT_AGENTS: &[AgentDef] = &[
     // Engineering (3)
-    AgentDef { code: "ENG-01", name: "Desktop UIA Engineer", dept_id: "engineering", module_path: "src-tauri/src/desktop_intel.rs", model: "ollama:llama3.2:3b" },
-    AgentDef { code: "ENG-02", name: "Full-Stack Builder", dept_id: "engineering", module_path: "src-tauri/src/lib.rs", model: "ollama:llama3.2:3b" },
-    AgentDef { code: "ENG-03", name: "Dev Tools Engineer", dept_id: "engineering", module_path: "tools/dev_tools.py", model: "ollama:llama3.2:3b" },
+    AgentDef { code: "ENG-01", name: "Desktop UIA Engineer", dept_id: "engineering", module_path: "src-tauri/src/desktop_intel.rs", model: "ollama:auto" },
+    AgentDef { code: "ENG-02", name: "Full-Stack Builder", dept_id: "engineering", module_path: "src-tauri/src/lib.rs", model: "ollama:auto" },
+    AgentDef { code: "ENG-03", name: "Dev Tools Engineer", dept_id: "engineering", module_path: "tools/dev_tools.py", model: "ollama:auto" },
     // Design (3)
-    AgentDef { code: "DES-01", name: "UI/UX Architect", dept_id: "design", module_path: "src/modules/agentSwarm.js", model: "ollama:llama3.2:3b" },
-    AgentDef { code: "DES-02", name: "Motion & Ring FX", dept_id: "design", module_path: "src/modules/agentRing.js", model: "ollama:llama3.2:3b" },
-    AgentDef { code: "DES-03", name: "Audio & HUD Stylist", dept_id: "design", module_path: "src/modules/soundscape.js", model: "ollama:llama3.2:3b" },
+    AgentDef { code: "DES-01", name: "UI/UX Architect", dept_id: "design", module_path: "src/modules/agentSwarm.js", model: "ollama:auto" },
+    AgentDef { code: "DES-02", name: "Motion & Ring FX", dept_id: "design", module_path: "src/modules/agentRing.js", model: "ollama:auto" },
+    AgentDef { code: "DES-03", name: "Audio & HUD Stylist", dept_id: "design", module_path: "src/modules/soundscape.js", model: "ollama:auto" },
     // DevOps (3)
     AgentDef { code: "OPS-01", name: "Service Supervisor", dept_id: "devops", module_path: "core/telemetry.py", model: "local-profiler" },
     AgentDef { code: "OPS-02", name: "Phone & Device Radar", dept_id: "devops", module_path: "src-tauri/src/lib.rs", model: "adb-mdns" },
     AgentDef { code: "OPS-03", name: "WAL Sync & Infra", dept_id: "devops", module_path: "memory/sync_queue.py", model: "local-wal" },
     // AI (3)
-    AgentDef { code: "AIA-01", name: "LLM & Multi-Tier Router", dept_id: "ai_auto", module_path: "core/llm_client.py", model: "ollama:llama3.2:3b" },
-    AgentDef { code: "AIA-02", name: "Workflow & Skills Bot", dept_id: "ai_auto", module_path: "core/skills_registry.py", model: "ollama:llama3.2:3b" },
-    AgentDef { code: "AIA-03", name: "Voice & Vision Agent", dept_id: "ai_auto", module_path: "voice/pipecat_voice_agent.py", model: "ollama:llama3.2:3b" },
+    AgentDef { code: "AIA-01", name: "LLM & Multi-Tier Router", dept_id: "ai_auto", module_path: "core/llm_client.py", model: "ollama:auto" },
+    AgentDef { code: "AIA-02", name: "Workflow & Skills Bot", dept_id: "ai_auto", module_path: "core/skills_registry.py", model: "ollama:auto" },
+    AgentDef { code: "AIA-03", name: "Voice & Vision Agent", dept_id: "ai_auto", module_path: "voice/pipecat_voice_agent.py", model: "ollama:auto" },
     // Cybersecurity (3)
-    AgentDef { code: "SEC-01", name: "Permissions Guard", dept_id: "security", module_path: "src-tauri/src/permissions.rs", model: "ollama:llama3.2:3b" },
+    AgentDef { code: "SEC-01", name: "Permissions Guard", dept_id: "security", module_path: "src-tauri/src/permissions.rs", model: "ollama:auto" },
     AgentDef { code: "SEC-02", name: "Speaker & Liveness", dept_id: "security", module_path: "voice/ecapa_verifier.py", model: "ecapa-tdnn" },
-    AgentDef { code: "SEC-03", name: "Injection & Vault Audit", dept_id: "security", module_path: "core/llm_client.py", model: "ollama:llama3.2:3b" },
+    AgentDef { code: "SEC-03", name: "Injection & Vault Audit", dept_id: "security", module_path: "core/llm_client.py", model: "ollama:auto" },
     // QA (3)
-    AgentDef { code: "QAT-01", name: "Regression & Suite QA", dept_id: "qa", module_path: "tests", model: "ollama:llama3.2:3b" },
-    AgentDef { code: "QAT-02", name: "Playwright Verifier", dept_id: "qa", module_path: "tools/playwright_browser.py", model: "ollama:llama3.2:3b" },
-    AgentDef { code: "QAT-03", name: "Approval Gate QA", dept_id: "qa", module_path: "src-tauri/src/swarm.rs", model: "ollama:llama3.2:3b" },
+    AgentDef { code: "QAT-01", name: "Regression & Suite QA", dept_id: "qa", module_path: "tests", model: "ollama:auto" },
+    AgentDef { code: "QAT-02", name: "Playwright Verifier", dept_id: "qa", module_path: "tools/playwright_browser.py", model: "ollama:auto" },
+    AgentDef { code: "QAT-03", name: "Approval Gate QA", dept_id: "qa", module_path: "src-tauri/src/swarm.rs", model: "ollama:auto" },
     // Research (3)
-    AgentDef { code: "RES-01", name: "Web & Market Scout", dept_id: "research", module_path: "tools/web_search.py", model: "ollama:llama3.2:3b" },
-    AgentDef { code: "RES-02", name: "RAG & Citation Analyst", dept_id: "research", module_path: "memory/rag_engine.py", model: "ollama:llama3.2:3b" },
-    AgentDef { code: "RES-03", name: "Memory & Context Lead", dept_id: "research", module_path: "memory/mem0_store.py", model: "ollama:llama3.2:3b" },
+    AgentDef { code: "RES-01", name: "Web & Market Scout", dept_id: "research", module_path: "tools/web_search.py", model: "ollama:auto" },
+    AgentDef { code: "RES-02", name: "RAG & Citation Analyst", dept_id: "research", module_path: "memory/rag_engine.py", model: "ollama:auto" },
+    AgentDef { code: "RES-03", name: "Memory & Context Lead", dept_id: "research", module_path: "memory/mem0_store.py", model: "ollama:auto" },
     // Marketing (3)
-    AgentDef { code: "MKT-01", name: "SEO & Growth Strategist", dept_id: "marketing", module_path: "core/persona.py", model: "ollama:llama3.2:3b" },
-    AgentDef { code: "MKT-02", name: "Content & Copy Lead", dept_id: "marketing", module_path: "src/modules/ai.js", model: "ollama:llama3.2:3b" },
+    AgentDef { code: "MKT-01", name: "SEO & Growth Strategist", dept_id: "marketing", module_path: "core/persona.py", model: "ollama:auto" },
+    AgentDef { code: "MKT-02", name: "Content & Copy Lead", dept_id: "marketing", module_path: "src/modules/ai.js", model: "ollama:auto" },
     AgentDef { code: "MKT-03", name: "Social & Video Producer", dept_id: "marketing", module_path: "scripts/neural_tts_service.py", model: "kokoro-82m-onnx" },
     // BizDev (3)
-    AgentDef { code: "BIZ-01", name: "Lead & Outreach Scout", dept_id: "sales", module_path: "tools/web_search.py", model: "ollama:llama3.2:3b" },
-    AgentDef { code: "BIZ-02", name: "Proposal & Pitch Lead", dept_id: "sales", module_path: "core/task_planner.py", model: "ollama:llama3.2:3b" },
-    AgentDef { code: "BIZ-03", name: "Client & Partner CRM", dept_id: "sales", module_path: "core/context.py", model: "ollama:llama3.2:3b" },
+    AgentDef { code: "BIZ-01", name: "Lead & Outreach Scout", dept_id: "sales", module_path: "tools/web_search.py", model: "ollama:auto" },
+    AgentDef { code: "BIZ-02", name: "Proposal & Pitch Lead", dept_id: "sales", module_path: "core/task_planner.py", model: "ollama:auto" },
+    AgentDef { code: "BIZ-03", name: "Client & Partner CRM", dept_id: "sales", module_path: "core/context.py", model: "ollama:auto" },
     // Legal (3)
-    AgentDef { code: "LEG-01", name: "Contract & NDA Counsel", dept_id: "legal", module_path: "core/llm_client.py", model: "ollama:llama3.2:3b" },
-    AgentDef { code: "LEG-02", name: "Compliance & Policy Audit", dept_id: "legal", module_path: "src-tauri/src/permissions.rs", model: "ollama:llama3.2:3b" },
-    AgentDef { code: "LEG-03", name: "IP & Licensing Steward", dept_id: "legal", module_path: "core/skills_registry.py", model: "ollama:llama3.2:3b" },
+    AgentDef { code: "LEG-01", name: "Contract & NDA Counsel", dept_id: "legal", module_path: "core/llm_client.py", model: "ollama:auto" },
+    AgentDef { code: "LEG-02", name: "Compliance & Policy Audit", dept_id: "legal", module_path: "src-tauri/src/permissions.rs", model: "ollama:auto" },
+    AgentDef { code: "LEG-03", name: "IP & Licensing Steward", dept_id: "legal", module_path: "core/skills_registry.py", model: "ollama:auto" },
     // Finance (3)
-    AgentDef { code: "FIN-01", name: "Budget & Cost Controller", dept_id: "finance", module_path: "src-tauri/src/swarm.rs", model: "ollama:llama3.2:3b" },
-    AgentDef { code: "FIN-02", name: "Billing & Invoice Ops", dept_id: "finance", module_path: "core/task_planner.py", model: "ollama:llama3.2:3b" },
+    AgentDef { code: "FIN-01", name: "Budget & Cost Controller", dept_id: "finance", module_path: "src-tauri/src/swarm.rs", model: "ollama:auto" },
+    AgentDef { code: "FIN-02", name: "Billing & Invoice Ops", dept_id: "finance", module_path: "core/task_planner.py", model: "ollama:auto" },
     AgentDef { code: "FIN-03", name: "Token Spend Analyst", dept_id: "finance", module_path: "core/telemetry.py", model: "local-profiler" },
 ];
 
@@ -1060,9 +1060,9 @@ pub async fn dispatch_task_with_db(
             .unwrap_or_default();
         let ollama_model = assigned_model
             .strip_prefix("ollama:")
-            .filter(|s| !s.is_empty())
-            .unwrap_or(default_model)
-            .to_string();
+            .filter(|s| !s.is_empty() && *s != "auto")
+            .map(str::to_string)
+            .unwrap_or_else(|| default_model.to_string());
 
         conn.execute(
             "INSERT INTO tasks (id, title, dept_id, agent_id, status, requires_approval, created_at, updated_at) VALUES (?1, ?2, ?3, ?4, 'in_progress', 0, ?5, ?6)",
@@ -1088,11 +1088,10 @@ pub async fn dispatch_task_with_db(
         .build()
         .map_err(|e| e.to_string())?;
 
-    let mut fallback_chain: Vec<&str> = vec![target_model.as_str(), target_model.as_str()];
-    for fb in ["gemma4:26b", "llama3.2:3b"] {
-        if fb != target_model.as_str() {
-            fallback_chain.push(fb);
-        }
+    let mut fallback_chain: Vec<String> = vec![target_model.clone()];
+    if target_model == "ollama:auto" {
+        fallback_chain.clear();
+        fallback_chain.push(default_model.to_string());
     }
 
     let mut final_status = "failed";
@@ -1100,6 +1099,9 @@ pub async fn dispatch_task_with_db(
     let mut tokens_est: i64 = 0;
 
     for model_try in fallback_chain {
+        if model_try.is_empty() {
+            continue;
+        }
         let payload = json!({
             "model": model_try,
             "messages": [
@@ -1254,7 +1256,7 @@ mod tests {
             .iter()
             .find(|a| a["code"] == "ENG-01")
             .unwrap();
-        assert_eq!(eng01["model"], "ollama:llama3.2:3b");
+        assert_eq!(eng01["model"], "ollama:auto");
         let _ = std::fs::remove_file(db);
     }
 

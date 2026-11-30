@@ -73,41 +73,41 @@ Hot-loaded by `core/skills_registry.py` without binary recompilation:
 ## 🛠️ 4. Specialized Capability Modules
 
 ### 1. Dynamic Temporal & Geolocation Anchoring
-* **Modules:** [`core/context.py`](file:///C:/Users/Chowdary/Desktop/Project/Jarvis/core/context.py), [`src/main.js`](file:///C:/Users/Chowdary/Desktop/Project/Jarvis/src/main.js)
+* **Modules:** [`core/context.py`](core/context.py), [`src/main.js`](src/main.js)
 * **Capability:** Dynamically injects the host's live local timezone, date, clock, and CPU/RAM metrics into every prompt. Weather telemetry resolves coordinates dynamically via IP geolocation (`ipapi.co` / `ipwho.is`) and queries Open-Meteo live—returning `--°C` when offline rather than fabricating estimates.
 
 ### 2. Socratic Debate & Persona Logic
-* **Module:** [`core/persona.py`](file:///C:/Users/Chowdary/Desktop/Project/Jarvis/core/persona.py)
+* **Module:** [`core/persona.py`](core/persona.py)
 * **Capability:** Enforces critical thinking, logic flaw detection, and counter-argument generation without generic robotic boilerplate, keeping voice replies concise (1 to 3 sentences).
 
 ### 3. Unified Anti-Collision Voice Matrix & Audio Enhancement
-* **Modules:** [`src/main.js`](file:///C:/Users/Chowdary/Desktop/Project/Jarvis/src/main.js), [`voice/pipecat_voice_agent.py`](file:///C:/Users/Chowdary/Desktop/Project/Jarvis/voice/pipecat_voice_agent.py), [`voice/audio_enhancer.py`](file:///C:/Users/Chowdary/Desktop/Project/Jarvis/voice/audio_enhancer.py), [`voice/ecapa_verifier.py`](file:///C:/Users/Chowdary/Desktop/Project/Jarvis/voice/ecapa_verifier.py)
+* **Modules:** [`src/main.js`](src/main.js), [`voice/pipecat_voice_agent.py`](voice/pipecat_voice_agent.py), [`voice/audio_enhancer.py`](voice/audio_enhancer.py), [`voice/ecapa_verifier.py`](voice/ecapa_verifier.py)
 * **Capability:** Promise-wrapped turn execution (`processDirective`), `stopAllSpokenAudio()`, system audio ducking (`set_system_ducking`), WebRTC AEC3 (`pyaec`) echo cancellation, and ECAPA-TDNN speaker verification.
 
 ### 4. Neural Local Voice Synthesis (Kokoro-82M & Piper)
-* **Modules:** [`scripts/neural_tts_service.py`](file:///C:/Users/Chowdary/Desktop/Project/Jarvis/scripts/neural_tts_service.py), [`voice/tts_piper.py`](file:///C:/Users/Chowdary/Desktop/Project/Jarvis/voice/tts_piper.py)
+* **Modules:** [`scripts/neural_tts_service.py`](scripts/neural_tts_service.py), [`voice/tts_piper.py`](voice/tts_piper.py)
 * **Capability:** Local HTTP neural TTS daemon serving Kokoro-82M ONNX models on `localhost:5000`, with Piper TTS and in-process Kokoro fallbacks.
 
 ### 5. Windows DPAPI Key Vault & Permission Policies
-* **Modules:** [`src-tauri/src/lib.rs`](file:///C:/Users/Chowdary/Desktop/Project/Jarvis/src-tauri/src/lib.rs), [`src-tauri/src/permissions.rs`](file:///C:/Users/Chowdary/Desktop/Project/Jarvis/src-tauri/src/permissions.rs), [`config.py`](file:///C:/Users/Chowdary/Desktop/Project/Jarvis/config.py)
+* **Modules:** [`src-tauri/src/lib.rs`](src-tauri/src/lib.rs), [`src-tauri/src/permissions.rs`](src-tauri/src/permissions.rs), [`config.py`](config.py)
 * **Capability:** Encrypts API keys using `CryptProtectData` (`crypt32.dll`) into `data/vault.enc` and enforces `Allow` / `Ask` / `Deny` permissions on sensitive actions.
 
 ### 6. Resilient Cloud PostgreSQL + `pgvector`, Mem0 & Hybrid RAG
-* **Modules:** [`memory/db_postgres.py`](file:///C:/Users/Chowdary/Desktop/Project/Jarvis/memory/db_postgres.py), [`memory/mem0_store.py`](file:///C:/Users/Chowdary/Desktop/Project/Jarvis/memory/mem0_store.py), [`memory/rag_engine.py`](file:///C:/Users/Chowdary/Desktop/Project/Jarvis/memory/rag_engine.py), [`memory/sync_queue.py`](file:///C:/Users/Chowdary/Desktop/Project/Jarvis/memory/sync_queue.py)
+* **Modules:** [`memory/db_postgres.py`](memory/db_postgres.py), [`memory/mem0_store.py`](memory/mem0_store.py), [`memory/rag_engine.py`](memory/rag_engine.py), [`memory/sync_queue.py`](memory/sync_queue.py)
 * **Capability:** OCI PostgreSQL + `pgvector` storage with offline write-ahead buffering (`data/cache/offline_sync_queue.jsonl`) and dead-letter recovery.
 
 ### 7. Desktop Intelligence, WGC Capture & Native OCR
-* **Module:** [`src-tauri/src/desktop_intel.rs`](file:///C:/Users/Chowdary/Desktop/Project/Jarvis/src-tauri/src/desktop_intel.rs)
+* **Module:** [`src-tauri/src/desktop_intel.rs`](src-tauri/src/desktop_intel.rs)
 * **Capability:** Multi-monitor enumeration, Windows Graphics Capture (WGC) with GDI fallback, Win32 UIA element inspection, and Windows Native OCR.
 
 ### 8. Dynamic Phone Sync Radar & Directory
-* **Modules:** [`src-tauri/src/lib.rs`](file:///C:/Users/Chowdary/Desktop/Project/Jarvis/src-tauri/src/lib.rs), [`src/main.js`](file:///C:/Users/Chowdary/Desktop/Project/Jarvis/src/main.js), [`data/telephone_directory.json`](file:///C:/Users/Chowdary/Desktop/Project/Jarvis/data/telephone_directory.json)
+* **Modules:** [`src-tauri/src/lib.rs`](src-tauri/src/lib.rs), [`src/main.js`](src/main.js), [`data/telephone_directory.json`](data/telephone_directory.json)
 * **Capability:** Generates 37x37 QR pairing codes, discovers Android devices via USB ADB and mDNS (`_adb._tcp`, `_adb-tls-connect._tcp`) without static device/IP fallbacks, and manages contacts dynamically.
 
 ### 9. Playwright Browser & Developer Diagnostics
-* **Modules:** [`tools/playwright_browser.py`](file:///C:/Users/Chowdary/Desktop/Project/Jarvis/tools/playwright_browser.py), [`tools/dev_tools.py`](file:///C:/Users/Chowdary/Desktop/Project/Jarvis/tools/dev_tools.py), [`tools/web_search.py`](file:///C:/Users/Chowdary/Desktop/Project/Jarvis/tools/web_search.py)
+* **Modules:** [`tools/playwright_browser.py`](tools/playwright_browser.py), [`tools/dev_tools.py`](tools/dev_tools.py), [`tools/web_search.py`](tools/web_search.py)
 * **Capability:** Persistent Chromium automation on port `5006`, environment health diagnostics, and Tavily + DuckDuckGo live web search with TTL caching.
 
 ### 10. Speculative Generation, Task Planner & Kernel Job Objects
-* **Modules:** [`core/speculative.py`](file:///C:/Users/Chowdary/Desktop/Project/Jarvis/core/speculative.py), [`core/task_planner.py`](file:///C:/Users/Chowdary/Desktop/Project/Jarvis/core/task_planner.py), [`src/modules/planner.js`](file:///C:/Users/Chowdary/Desktop/Project/Jarvis/src/modules/planner.js), [`src-tauri/src/lib.rs`](file:///C:/Users/Chowdary/Desktop/Project/Jarvis/src-tauri/src/lib.rs)
+* **Modules:** [`core/speculative.py`](core/speculative.py), [`core/task_planner.py`](core/task_planner.py), [`src/modules/planner.js`](src/modules/planner.js), [`src-tauri/src/lib.rs`](src-tauri/src/lib.rs)
 * **Capability:** Preemptive speculative turn drafting, compound directive decomposition with rollback tracking, and kernel `JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE` lifecycle management.

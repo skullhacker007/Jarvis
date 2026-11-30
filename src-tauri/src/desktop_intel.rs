@@ -990,6 +990,7 @@ fn try_uia_interact_element(target_name: &str, preferred_method: Option<&str>) -
 }
 
 /// Try native UIA InvokePattern/SelectionItemPattern by name, otherwise click live bounding rect center.
+#[tauri::command]
 pub fn click_element_by_query(query: &str, double_click: bool) -> Result<String, String> {
     let cached = elements_store()
         .lock()

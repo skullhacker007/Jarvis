@@ -123,9 +123,8 @@ flowchart LR
 
 | Model | Size / Context | Priority | Where & When Allotted | Purpose |
 | :--- | :--- | :--- | :--- | :--- |
-| **`gemma4:26b`** | `25.2B` / `256K` | **System Mode** | System Mode (both working directives and voice) | Primary reasoning, desktop commands, and voice interaction in System Mode. |
-| **`qwen3.6:35b-a3b`** | `35.5B MoE` / `256K` | **Agent Working** | Agent Mode working agents (`src-tauri/src/swarm.rs` `DEFAULT_AGENTS`) | Code synthesis, desktop UIA/architecture, RAG citations, QA, research, security, legal, and task execution in Agent Mode. |
-| **`llama3.2:3b`** | `3.2B` / `128K` | **Agent Voice** | Agent Mode voice agent (`AIA-03` & voice ring directives) | Ultra-low-latency voice responses in Agent Mode. |
+| **Live ranked P1** | **Dynamic** | **System + Agent** | Both modes and swarm agents | Automatically selected from measured speed, latency, availability, and quality. |
+| **Ranked P2-P5** | **Dynamic** | **Automatic fallback** | Both modes and swarm agents | Used in priority order when the primary fails or becomes unavailable. |
 
 ---
 

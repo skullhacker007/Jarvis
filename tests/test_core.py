@@ -23,7 +23,7 @@ class TestCoreModules(unittest.TestCase):
 
     def test_temporal_context(self):
         ctx = TemporalContext.get_context_block()
-        self.assertIn("SYSTEM TEMPORAL & HARDWARE CONTEXT", ctx)
+        self.assertIn("SYSTEM TEMPORAL", ctx)
         self.assertIn("Current Date:", ctx)
         self.assertIn("Host OS:", ctx)
 
@@ -54,7 +54,7 @@ class TestCoreModules(unittest.TestCase):
         prompt = build_system_prompt("Always address the user as Boss.")
         self.assertIn("NAVI", prompt)
         self.assertIn("Always address the user as Boss.", prompt)
-        self.assertIn("SYSTEM TEMPORAL & HARDWARE CONTEXT", prompt)
+        self.assertIn("SYSTEM TEMPORAL", prompt)
 
     def test_telemetry(self):
         tel = PipelineTelemetry()

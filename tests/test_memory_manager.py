@@ -98,12 +98,12 @@ class TestFinalMemoryArchitecture(unittest.TestCase):
         # Verify tombstone table & log contain NO content
         conn = sqlite3.connect(str(self.db_path))
         cols = [r[1] for r in conn.execute("PRAGMA table_info(tombstones)").fetchall()]
-        self.assertEqual(cols, ["id", "deleted_at", "version"])
+        self.assertEqual(cols, ["id", "deleted_at", "version", "source_id", "content_hash"])
         conn.close()
 
         log_lines = self.mgr.tombstone_log_path.read_text(encoding="utf-8").strip().splitlines()
         last_log = json.loads(log_lines[-1])
-        self.assertEqual(set(last_log.keys()), {"id", "deleted_at", "version"})
+        self.assertEqual(set(last_log.keys()), {"id", "deleted_at", "version", "source_id", "content_hash"})
 
         # 3. Corrupt primary DB and trigger startup recovery (restores older backup that still had del_res!)
         self.db_path.write_bytes(b"corrupted sqlite header bytes")

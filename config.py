@@ -77,6 +77,18 @@ class Config:
     SARVAM_BASE_URL = os.getenv("SARVAM_BASE_URL", "https://api.sarvam.ai/v1")
     SARVAM_MODEL = os.getenv("SARVAM_MODEL", "sarvam-m")
 
+    # OneAI API Gateway (Primary Cloud when ONEAI_API_KEY is set)
+    ONEAI_API_KEY = os.getenv("ONEAI_API_KEY", "")
+    ONEAI_BASE_URL = os.getenv("ONEAI_BASE_URL", "https://api.oneaiapikey.com/v1")
+    ONEAI_MODEL = os.getenv("ONEAI_MODEL", "stepaudio-3-chat-preview:free")
+    ONEAI_FALLBACK_MODELS = [
+        "stepaudio-3-chat-preview:free",
+        "nvidia-deepseek-v4-1-flash:free",
+        "minimaxai-minimax-m3-1-flash:free",
+        "gpt-6-luna:free",
+        "nvidia-nemotron-3-ultra-550b-a55b:free",
+    ]
+
     # Secondary Cloud LLM Backup (Gemini Flash)
     GEMINI_API_KEY = os.getenv("GEMINI_API_KEY", "")
     GEMINI_MODEL = os.getenv("GEMINI_MODEL", "gemini-3.5-flash-lite")
@@ -98,7 +110,7 @@ class Config:
 
     # Offline Fallback / Local Primary
     OLLAMA_BASE_URL = os.getenv("OLLAMA_BASE_URL", "http://127.0.0.1:11434")
-    OLLAMA_MODEL = os.getenv("OLLAMA_MODEL", "qwen3.6:35b-a3b")
+    OLLAMA_MODEL = os.getenv("OLLAMA_MODEL", "")
     PIPER_MODEL_PATH = os.getenv("PIPER_MODEL_PATH", str(BASE_DIR / "models" / "piper" / "en_US-lessac-medium.onnx"))
 
     # Local Cache / Buffers

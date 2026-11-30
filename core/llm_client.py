@@ -1,3 +1,4 @@
+import asyncio
 import os
 import sys
 import time
@@ -46,6 +47,20 @@ class LLMRouter:
     """
 
     def __init__(self):
+        # Optional: OneAI API Gateway (Primary when ONEAI_API_KEY is set)
+        if getattr(Config, "ONEAI_API_KEY", "") and AsyncOpenAI is not None:
+            self.oneai_client = AsyncOpenAI(
+                base_url=getattr(Config, "ONEAI_BASE_URL", "https://api.oneaiapikey.com/v1"),
+                api_key=Config.ONEAI_API_KEY,
+                timeout=8.0,
+            )
+            self.oneai_model = getattr(Config, "ONEAI_MODEL", "stepaudio-3-chat-preview:free")
+            self._oneai_semaphore = asyncio.Semaphore(1)
+        else:
+            self.oneai_client = None
+            self.oneai_model = "stepaudio-3-chat-preview:free"
+            self._oneai_semaphore = None
+
         # Optional: NVIDIA NIM API (only used if NVIDIA_API_KEY is explicitly set)
         if Config.NVIDIA_API_KEY and AsyncOpenAI is not None:
             self.nvidia_client = AsyncOpenAI(
@@ -70,21 +85,43 @@ class LLMRouter:
 
         # Circuit breaker cooldown trackers (epoch seconds)
         self.circuit_cooldown_until = {
+            "oneai": 0.0,
             "nvidia": 0.0,
             "sarvam": 0.0,
         }
         self.cooldown_base_seconds = {
+            "oneai": 20.0,
             "nvidia": 25.0,
             "sarvam": 25.0,
         }
         # API availability, failure, and fallback telemetry
         self.provider_stats = {
             p: {"calls": 0, "successes": 0, "failures": 0, "fallbacks": 0, "last_error": None, "last_ok_ts": 0.0}
-            for p in ("nvidia", "sarvam", "ollama")
+            for p in ("oneai", "nvidia", "sarvam", "ollama")
         }
-        self.active_ollama_model = Config.OLLAMA_MODEL or "llama3.2:3b"
+        self.active_ollama_model = Config.OLLAMA_MODEL or ""
+        if ollama is not None:
+            try:
+                sync_client = ollama.Client(host=Config.OLLAMA_BASE_URL)
+                listed = sync_client.list()
+                raw_models = listed.get("models", []) if isinstance(listed, dict) else getattr(listed, "models", [])
+                installed = []
+                for model in raw_models:
+                    name = model.get("model") or model.get("name") if isinstance(model, dict) else getattr(model, "model", "")
+                    if name:
+                        installed.append(name)
+                benchmark_rank = (
+                    "llama3.2:3b",
+                    "gemma4:26b",
+                    "qwen3.6:35b-a3b",
+                )
+                ranked_primary = next((name for name in benchmark_rank if name in installed), installed[0] if installed else "")
+                if ranked_primary:
+                    self.active_ollama_model = ranked_primary
+            except Exception:
+                pass
 
-        if not self.nvidia_client and not self.sarvam_client:
+        if not self.oneai_client and not self.nvidia_client and not self.sarvam_client:
             logger.info("Operating in 100% local Ollama mode.")
 
     @staticmethod
@@ -110,7 +147,7 @@ class LLMRouter:
     def redact_secrets(text: str) -> str:
         """Redacts credentials and tokens from diagnostic logs."""
         return re.sub(
-            r'(nvapi-[a-zA-Z0-9_-]{15,}|AIzaSy[a-zA-Z0-9_-]{30,}|livekit_[a-zA-Z0-9_-]+|gsk_[a-zA-Z0-9_-]{20,}|sk_[a-zA-Z0-9_-]{20,})',
+            r'(nvapi-[a-zA-Z0-9_-]{15,}|AIzaSy[a-zA-Z0-9_-]{30,}|livekit_[a-zA-Z0-9_-]+|gsk_[a-zA-Z0-9_-]{20,}|sk_[a-zA-Z0-9_-]{20,}|sk-[a-zA-Z0-9_-]{20,})',
             '[REDACTED_API_KEY]',
             str(text)
         )
@@ -128,7 +165,52 @@ class LLMRouter:
         compressed_history = ContextCompressor.compress_history(history or [], max_turns=10)
         system_instruction = system_instruction_override or build_system_prompt()
         now = time.time()
-        force_offline = offline_only or os.getenv("JARVIS_OFFLINE_ONLY", "1") == "1"
+        default_offline = "0" if (self.oneai_client or self.nvidia_client or self.sarvam_client) else "1"
+        has_cloud = bool(self.oneai_client or self.nvidia_client or self.sarvam_client)
+        force_offline = (
+            os.getenv("JARVIS_OFFLINE_ONLY", "0") == "1"
+            or (offline_only and not has_cloud)
+        )
+
+        # Primary Cloud: OneAI API Gateway (when ONEAI_API_KEY is configured and online)
+        if not force_offline and self.oneai_client and now >= self.circuit_cooldown_until["oneai"]:
+            oneai_models = []
+            if model_override and model_override.endswith(":free"):
+                oneai_models.append(model_override)
+            oneai_models.append(self.oneai_model)
+            oneai_models.extend(getattr(Config, "ONEAI_FALLBACK_MODELS", []))
+            oneai_models = list(dict.fromkeys(model for model in oneai_models if model and model.endswith(":free")))
+            messages = [{"role": "system", "content": system_instruction}]
+            if compressed_history:
+                messages.extend(compressed_history)
+            messages.append({"role": "user", "content": sanitized_prompt})
+
+            for target_oneai_model in oneai_models:
+                try:
+                    self.provider_stats["oneai"]["calls"] += 1
+                    async with self._oneai_semaphore:
+                        stream = await self.oneai_client.chat.completions.create(
+                            model=target_oneai_model,
+                            messages=messages,
+                            temperature=0.7,
+                            stream=True,
+                        )
+                        async for chunk in stream:
+                            content = chunk.choices[0].delta.content or ""
+                            if content:
+                                yield content
+                    self.circuit_cooldown_until["oneai"] = 0.0
+                    self.provider_stats["oneai"]["successes"] += 1
+                    self.provider_stats["oneai"]["last_ok_ts"] = time.time()
+                    return
+                except Exception as e:
+                    cooldown_jitter = random.uniform(2.0, 5.0)
+                    self.circuit_cooldown_until["oneai"] = now + self.cooldown_base_seconds["oneai"] + cooldown_jitter
+                    safe_err = self.redact_secrets(str(e))
+                    self.provider_stats["oneai"]["failures"] += 1
+                    self.provider_stats["oneai"]["fallbacks"] += 1
+                    self.provider_stats["oneai"]["last_error"] = safe_err
+                    logger.warning(f"OneAI model {target_oneai_model} failed ({safe_err}); trying next ranked cloud model.")
 
         # Optional: NVIDIA LLM API (only if online mode and no local model override)
         if not force_offline and not model_override and self.nvidia_client and now >= self.circuit_cooldown_until["nvidia"]:
@@ -303,7 +385,7 @@ class LLMRouter:
         for host in candidate_hosts:
             try:
                 client = ollama.AsyncClient(host=host)
-                target_model = model_override or self.active_ollama_model or Config.OLLAMA_MODEL or "llama3.2:3b"
+                target_model = model_override or self.active_ollama_model or Config.OLLAMA_MODEL or ""
                 listed = await client.list()
                 installed = [
                     (m.get("model") or m.get("name") if isinstance(m, dict) else getattr(m, "model", ""))
@@ -311,12 +393,13 @@ class LLMRouter:
                 ]
                 installed = [m for m in installed if m]
                 if installed and target_model not in installed:
-                    for preferred in ("qwen3.6:35b-a3b", "gemma4:26b", "llama3.2:3b"):
-                        if preferred in installed:
-                            target_model = preferred
-                            break
-                    else:
-                        target_model = installed[0]
+                    if target_model not in installed:
+                        benchmark_rank = (
+                            "llama3.2:3b",
+                            "gemma4:26b",
+                            "qwen3.6:35b-a3b",
+                        )
+                        target_model = next((name for name in benchmark_rank if name in installed), installed[0])
                     logger.info(f"Using installed local Ollama model '{target_model}' at {host}")
 
                 chat_options = {
@@ -349,8 +432,8 @@ class LLMRouter:
         safe_err = self.redact_secrets(str(last_err))
         self.provider_stats["ollama"]["failures"] += 1
         self.provider_stats["ollama"]["last_error"] = safe_err
-        logger.critical(f"Local Ollama failed: {safe_err}")
-        yield "Local Ollama engine unavailable. Please ensure Ollama is running."
+        logger.critical(f"Cloud and local language engines failed: {safe_err}")
+        yield "No language provider is currently available. Please verify the configured cloud keys or local service."
 
 
 async def serve_ai_router(port: int = 5008):
@@ -533,7 +616,7 @@ async def serve_ai_router(port: int = 5008):
         prompt = str(data.get("prompt", "")).strip()
         history = data.get("history") or []
         system_prompt = data.get("system_prompt")
-        model_override = data.get("model_override") or os.getenv("JARVIS_VOICE_MODEL", "llama3.2:3b")
+        model_override = data.get("model_override") or os.getenv("JARVIS_VOICE_MODEL") or router.active_ollama_model or None
         num_predict = int(data.get("num_predict", 90))
         num_ctx = int(data.get("num_ctx", 2048))
         num_thread = int(data.get("num_thread", os.getenv("JARVIS_VOICE_THREADS", "4")))
@@ -597,7 +680,7 @@ async def serve_ai_router(port: int = 5008):
         return resp
 
     async def handle_llm_probe(_req):
-        voice_model = os.getenv("JARVIS_VOICE_MODEL", "llama3.2:3b")
+        voice_model = os.getenv("JARVIS_VOICE_MODEL") or router.active_ollama_model or ""
         t0 = time.perf_counter()
         if ollama is None:
             return web.json_response({"ok": False, "model": voice_model, "error": "ollama package unavailable"}, status=503)
@@ -652,12 +735,12 @@ async def serve_ai_router(port: int = 5008):
     await site.start()
     print(f"[Unified AI Router] Listening on http://127.0.0.1:{port}", flush=True)
 
-    # Warm up local voice LLM (llama3.2:3b) in background so /probe and /health never block
+    # Warm up the dynamically ranked local voice model in the background.
     async def _bg_warmup():
         if ollama is None:
             return
         try:
-            voice_model = os.getenv("JARVIS_VOICE_MODEL", "llama3.2:3b")
+            voice_model = os.getenv("JARVIS_VOICE_MODEL") or router.active_ollama_model or ""
             t0 = time.perf_counter()
             client = ollama.AsyncClient(host="http://127.0.0.1:11434")
             await client.chat(

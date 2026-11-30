@@ -4015,18 +4015,12 @@ function renderAvailableModelsRoster(models) {
   // Sync top-left Agent Mode model selector dropdown
   const agentModelSelect = document.getElementById("agent-model-select");
   if (agentModelSelect && !isModelSwitching) {
-    const prevVal = activeAgentModelId || "llama3.2:3b";
+    const prevVal = activeAgentModelId || (models[0]?.id || "");
     agentModelSelect.innerHTML = "";
     models.forEach(m => {
       const opt = document.createElement("option");
       opt.value = m.id;
-      if (m.id === "llama3.2:3b") {
-        opt.textContent = `${m.id} (Voice/Default)`;
-      } else if (m.id.includes("26b") || m.id.includes("35b")) {
-        opt.textContent = `${m.id} (Deep/Slow)`;
-      } else {
-        opt.textContent = m.id;
-      }
+      opt.textContent = m.priority === 1 ? `${m.id} (P1 / Primary)` : `${m.id} (P${m.priority})`;
       agentModelSelect.appendChild(opt);
     });
     const hasActive = models.some(m => m.id === prevVal);
@@ -5546,7 +5540,7 @@ async function streamDiscussionAndSpeak(promptText, source = "voice") {
           body: JSON.stringify({
             prompt: effectivePrompt,
             history: discussionHistory.slice(-10),
-            model_override: source === "voice" ? "llama3.2:3b" : (currentJarvisMode === "agent" ? (activeAgentModelId || "llama3.2:3b") : "llama3.2:3b"),
+            model_override: activeAgentModelId || null,
             num_ctx: 4096,
             num_predict: isContinue ? 280 : 200,
             num_thread: 4,
@@ -5564,7 +5558,7 @@ async function streamDiscussionAndSpeak(promptText, source = "voice") {
     }
 
     // 2. Discussion-Mode-only Fallback: Rust Tauri -> Ollama (no WebView2 CORS)
-    console.warn("[Discussion Mode] Port 5008 unavailable; using Rust Ollama fallback.");
+    console.warn("[Discussion Mode] Port 5008 unavailable; using ranked Rust provider fallback.");
     const messages = [
       { role: "system", content: discussionSysPrompt },
       ...discussionHistory.slice(-10),
@@ -5637,7 +5631,7 @@ async function streamDiscussionAndSpeak(promptText, source = "voice") {
   } catch (err) {
     if (err?.name !== "AbortError") {
       console.warn("[Discussion Stream Error]:", err);
-      const fallbackMsg = "Local language engine unavailable, sir. Please check Ollama.";
+      const fallbackMsg = "No language provider is currently available, sir. Reconnecting to the ranked cloud and fallback engines.";
       showJarvisFeedback(fallbackMsg, "error");
       enqueueClauseTTS(fallbackMsg);
     }
@@ -7721,7 +7715,7 @@ async function runStartupReadinessAndGreeting() {
           messages: [{ role: "user", content: "Reply with OK." }],
         });
         if (directReply && String(directReply).trim().length > 0) {
-          res = { ok: true, model: "llama3.2:3b", fallback: true };
+          res = { ok: true, model: activeAgentModelId || "dynamic-primary", fallback: true };
         }
       } catch (e) {}
     }
@@ -8542,10 +8536,10 @@ window.NaviPanelCenterDock = NaviPanelCenterDock;
 // =============================================================
 let currentJarvisMode = "system";
 let isModelSwitching = false;
-let activeAgentModelId = "llama3.2:3b";
+let activeAgentModelId = "";
 
 async function performSingleModelSwitch(modelId, displayName = null, meta = null) {
-  const targetId = (modelId || "llama3.2:3b").trim();
+  const targetId = (modelId || "").trim();
   if (isModelSwitching) return false;
   isModelSwitching = true;
 
@@ -8585,23 +8579,26 @@ async function performSingleModelSwitch(modelId, displayName = null, meta = null
     return true;
   } catch (err) {
     console.warn("Model switch error:", err);
-    if (targetId !== "llama3.2:3b") {
+    if (targetId) {
       try {
-        await invoke("switch_ai_model", { modelId: "llama3.2:3b" });
-        activeAgentModelId = "llama3.2:3b";
-        currentActiveModelName = "llama3.2:3b";
-        if (modelNameLabel) modelNameLabel.textContent = "llama3.2:3b";
-        if (selectEl) selectEl.value = "llama3.2:3b";
+        const models = await invoke("refresh_ai_models");
+        const primary = Array.isArray(models) ? models.find(m => m.priority === 1) || models[0] : null;
+        if (!primary) throw new Error("No ranked model available");
+        await invoke("switch_ai_model", { modelId: primary.id });
+        activeAgentModelId = primary.id;
+        currentActiveModelName = primary.display_name || primary.id;
+        if (modelNameLabel) modelNameLabel.textContent = currentActiveModelName;
+        if (selectEl) selectEl.value = primary.id;
         if (statusBadge) {
           statusBadge.textContent = "READY";
           statusBadge.classList.remove("switching");
         }
-        const fbMsg = `Failed to load ${targetId}. Fell back to llama3.2:3b, sir.`;
+        const fbMsg = `Failed to load ${targetId}. Fell back to ranked primary ${primary.id}, sir.`;
         showJarvisFeedback(fbMsg, "error");
         speakResponse(fbMsg, { fastCommand: true });
         return false;
       } catch (fbErr) {
-        console.warn("Fallback to llama3.2:3b failed:", fbErr);
+        console.warn("Ranked model fallback failed:", fbErr);
       }
     }
     if (statusBadge) {
@@ -8641,10 +8638,15 @@ function setJarvisMode(mode, silentSound = false) {
 
   window.dispatchEvent(new CustomEvent("jarvis:mode-changed", { detail: { mode: nextMode } }));
 
-  // System Mode always uses llama3.2:3b for maximum voice speed; Agent Mode defaults to llama3.2:3b
-  const targetModeModel = nextMode === "system" ? "llama3.2:3b" : (activeAgentModelId || "llama3.2:3b");
-  if (targetModeModel !== "llama3.2:3b" || nextMode === "system") {
-    performSingleModelSwitch(targetModeModel).catch(() => {});
+  // System and Agent modes both use the dynamically ranked P1 model.
+  // Switching models while preserving P1/P2/P3/P4/P5 ranking happens via refresh_ai_models.
+  if (!activeAgentModelId) {
+    invoke("refresh_ai_models")
+      .then(models => {
+        const primary = Array.isArray(models) ? models.find(m => m.priority === 1) || models[0] : null;
+        if (primary) performSingleModelSwitch(primary.id, primary.display_name, primary).catch(() => {});
+      })
+      .catch(() => {});
   }
 
   return nextMode;
