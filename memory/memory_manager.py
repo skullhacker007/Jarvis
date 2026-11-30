@@ -9,8 +9,7 @@ Controls five separate stores:
   4. action       - User-confirmed successful desktop actions (safe vs destructive)
   5. session      - Ephemeral in-memory context for the active conversation
 
-OCI PostgreSQL sync is optional and OFF by default (JARVIS_OCI_MEMORY_SYNC=1 to enable).
-mem0_store.py is kept off the hot path (no extra LLM calls).
+PostgreSQL sync is optional and off by default; enabling it requires complete credentials in .env.local.
 """
 
 from __future__ import annotations
@@ -34,14 +33,17 @@ from dataclasses import dataclass, asdict
 from pathlib import Path
 from typing import Any
 
+from config import Config, LOCAL_ENV
+
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
 DEFAULT_DB_PATH = PROJECT_ROOT / "data" / "jarvis_memory.db"
 DEFAULT_BACKUP_DIR = PROJECT_ROOT / "data" / "backups"
-DEFAULT_ONNX_MODEL_DIR = PROJECT_ROOT / "data" / "models" / "all-MiniLM-L6-v2"
+ONNX_MODEL_PATH = os.getenv("MEMORY_ONNX_MODEL_PATH", "").strip()
+DEFAULT_ONNX_MODEL_DIR = Path(ONNX_MODEL_PATH) if ONNX_MODEL_PATH else PROJECT_ROOT / "data" / "models" / "embeddings"
 MAX_ROLLING_BACKUPS = 5
 HASH_EMBEDDING_DIM = 128
 EMBEDDING_DIM = HASH_EMBEDDING_DIM
-ONNX_MODEL_NAME = "all-MiniLM-L6-v2"
+ONNX_MODEL_NAME = os.getenv("MEMORY_ONNX_MODEL_NAME", "").strip()
 ONNX_EMBEDDING_DIM = 384
 HASH_MODEL_NAME = "hash-128"
 
@@ -148,8 +150,8 @@ def _compute_hash_embedding(text: str, dim: int = HASH_EMBEDDING_DIM) -> list[fl
     return vec
 
 
-class _OnnxMiniLMEmbedder:
-    """Offline ONNX all-MiniLM-L6-v2 (384-d) embedder with lazy singleton loading."""
+class _OnnxMemoryEmbedder:
+    """Optional configured ONNX embedder with lazy singleton loading."""
 
     def __init__(self, model_dir: Path = DEFAULT_ONNX_MODEL_DIR):
         self.model_dir = Path(model_dir)
@@ -167,6 +169,8 @@ class _OnnxMiniLMEmbedder:
             if self._init_attempted:
                 return self._available
             self._init_attempted = True
+            if not ONNX_MODEL_PATH or not ONNX_MODEL_NAME:
+                return False
             model_path = self.model_dir / "model.onnx"
             tok_path = self.model_dir / "tokenizer.json"
             if not (model_path.exists() and tok_path.exists()):
@@ -200,7 +204,7 @@ class _OnnxMiniLMEmbedder:
     def embed(self, text: str) -> tuple[list[float], str, int]:
         if not self._ensure_loaded():
             if not getattr(self, "_warned_fallback", False):
-                _logger.warning("ONNX all-MiniLM-L6-v2 unavailable; falling back to hash-128 embeddings.")
+                _logger.warning("Configured ONNX memory embedder unavailable; falling back to hash-128 embeddings.")
                 self._warned_fallback = True
             return _compute_hash_embedding(text), HASH_MODEL_NAME, HASH_EMBEDDING_DIM
         try:
@@ -226,11 +230,11 @@ class _OnnxMiniLMEmbedder:
             return _compute_hash_embedding(text), HASH_MODEL_NAME, HASH_EMBEDDING_DIM
 
 
-_EMBEDDER = _OnnxMiniLMEmbedder()
+_EMBEDDER = _OnnxMemoryEmbedder()
 
 
 def _compute_embedding(text: str, dim: int | None = None) -> list[float]:
-    """Compute embedding using ONNX all-MiniLM-L6-v2 (384-d) or 128-d hash fallback."""
+    """Compute an optional configured ONNX embedding or use the 128-d hash fallback."""
     if dim == HASH_EMBEDDING_DIM:
         return _compute_hash_embedding(text, dim=HASH_EMBEDDING_DIM)
     vec, _, _ = _EMBEDDER.embed(text)
@@ -299,9 +303,18 @@ class MemoryManager:
         self.tombstone_log_path = self.backup_dir / "tombstones.jsonl"
         self._lock = threading.RLock()
 
-        # OCI PostgreSQL sync is optional and OFF by default
+        # PostgreSQL sync is opt-in and requires its .env.local credentials.
         if oci_sync_enabled is None:
-            self.oci_sync_enabled = os.getenv("JARVIS_OCI_MEMORY_SYNC", "0") == "1"
+            requested_sync = LOCAL_ENV.get("JARVIS_OCI_MEMORY_SYNC", "0") == "1"
+            postgres_configured = all((
+                Config.PG_HOST,
+                Config.PG_DATABASE,
+                Config.PG_USER,
+                Config.PG_PASSWORD,
+            ))
+            self.oci_sync_enabled = requested_sync and postgres_configured
+            if requested_sync and not postgres_configured:
+                _logger.warning("PostgreSQL sync requested but .env.local credentials are incomplete.")
         else:
             self.oci_sync_enabled = bool(oci_sync_enabled)
 

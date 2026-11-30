@@ -17,30 +17,25 @@ Rules:
   for (const q of tests) {
     const t0 = Date.now();
     try {
-      const res = await fetch("http://127.0.0.1:11434/api/chat", {
+      const res = await fetch("http://127.0.0.1:5008/chat", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
-          model: "qwen3.5:2b",
-          messages: [
-            { role: "system", content: systemPrompt },
-            { role: "user", content: q }
-          ],
-          think: false,
-          options: {
-            temperature: 0.0,
-            num_predict: 45,
-            num_thread: 10
-          },
-          keep_alive: "24h",
-          stream: false
+          prompt: q,
+          system_prompt: systemPrompt,
+          task: "command",
+          max_tokens: 45,
+          temperature: 0.0
         })
       });
       const data = await res.json();
+      if (!res.ok || !data.ok) {
+        throw new Error(data.error || `Router returned HTTP ${res.status}`);
+      }
       const elapsed = Date.now() - t0;
-      console.log(`[${elapsed}ms] "${q}" => ${data.message?.content}`);
+      console.log(`[${elapsed}ms] "${q}" => ${data.reply}`);
     } catch (err) {
-      console.error(`[Benchmark Notice] Failed to query Ollama for "${q}": ${err.message}`);
+      console.error(`[Benchmark Notice] Failed to query central model router for "${q}": ${err.message}`);
     }
   }
 }

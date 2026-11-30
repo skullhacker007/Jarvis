@@ -24,8 +24,7 @@ static ACTIVE_TTS_WORKER_PID: AtomicU32 = AtomicU32::new(0);
 static ACTIVE_AI_ROUTER_PID: AtomicU32 = AtomicU32::new(0);
 static SPECULATIVE_DRAFT: Mutex<Option<(String, String, String, String)>> = Mutex::new(None);
 
-const GROQ_CHAT_URL: &str = "https://api.groq.com/openai/v1/chat/completions";
-const MODEL_NAME: &str = "meta/llama-3.3-70b-instruct";
+const MODEL_NAME: &str = "Dynamic selection";
 
 // Compile-time embedded configurations for 100% standalone single-binary portability
 const EMBEDDED_ENV: &str = include_str!("../../.env.local");
@@ -692,42 +691,27 @@ async fn self_heal_code_execution(code: &str, command_hint: &str) -> Result<Stri
                     current_code, error_report
                 );
 
-                let groq_key = get_groq_api_key();
-                if !groq_key.is_empty() {
-                    let client = get_shared_discovery_client();
-                    let payload = serde_json::json!({
-                        "model": "qwen/qwen3.8-27b",
-                        "messages": [
-                            { "role": "system", "content": "You are JARVIS Developer Agent. Return ONLY the raw fixed code." },
-                            { "role": "user", "content": heal_prompt }
-                        ],
-                        "temperature": 0.1,
-                        "max_tokens": 1500
-                    });
-
-                    if let Ok(resp) = client.post("https://api.groq.com/openai/v1/chat/completions")
-                        .header("Authorization", format!("Bearer {}", groq_key))
-                        .json(&payload)
-                        .send()
-                        .await
-                    {
-                        if let Ok(j) = resp.json::<serde_json::Value>().await {
-                            if let Some(fixed) = j["choices"][0]["message"]["content"].as_str() {
-                                let clean_fixed = fixed.trim()
-                                    .trim_start_matches("```python")
-                                    .trim_start_matches("```javascript")
-                                    .trim_start_matches("```")
-                                    .trim_end_matches("```")
-                                    .trim();
-                                if !clean_fixed.is_empty() {
-                                    current_code = clean_fixed.to_string();
-                                    continue;
-                                }
-                            }
-                        }
-                    }
+                let client = get_shared_discovery_client();
+                let fixed = call_model_router(
+                    client,
+                    &heal_prompt,
+                    "You are a code repair agent. Return only the complete corrected source code.",
+                    "code",
+                    None,
+                    1500,
+                )
+                .await
+                .map_err(|error| format!("Code repair request failed: {}", error))?;
+                let fixed_text = fixed["reply"].as_str().unwrap_or("").trim();
+                let clean_fixed = fixed_text
+                    .trim_start_matches("```")
+                    .trim_end_matches("```")
+                    .trim();
+                if clean_fixed.is_empty() {
+                    return Err("Central model router returned empty repaired code".to_string());
                 }
-                return Err(format!("Execution error on attempt {}: {}", attempt, error_report));
+                current_code = clean_fixed.to_string();
+                continue;
             }
             Err(e) => return Err(format!("Failed to spawn process: {}", e)),
         }
@@ -1042,191 +1026,64 @@ fn get_env_or_file_key(key_name: &str) -> Option<String> {
     None
 }
 
-// -------------------------------------------------------------
-// 3-TIER COGNITIVE LLM KEYS & CONFIGURATION
-// Tier 1: NVIDIA NIM (Llama 3.3 70B Primary)
-// Tier 2: Google Gemini Flash (Cloud Backup)
-// Tier 3: Local Ollama (Offline / Failover)
-// -------------------------------------------------------------
-fn get_nvidia_api_key() -> String {
-    get_env_or_file_key("NVIDIA_API_KEY").unwrap_or_default()
+fn get_local_env_key(key_name: &str) -> Option<String> {
+    for candidate in get_candidate_paths(".env.local") {
+        if let Ok(content) = std::fs::read_to_string(&candidate) {
+            if let Some(value) = parse_key_from_env_str(&content, key_name) {
+                return Some(value);
+            }
+        }
+    }
+    parse_key_from_env_str(EMBEDDED_ENV, key_name)
 }
-
-fn get_nvidia_base_url() -> String {
-    get_env_or_file_key("NVIDIA_BASE_URL").unwrap_or_else(|| "https://integrate.api.nvidia.com/v1".to_string())
-}
-
-fn get_nvidia_model() -> String {
-    get_env_or_file_key("NVIDIA_MODEL").unwrap_or_else(|| "meta/llama-3.3-70b-instruct".to_string())
-}
-
-fn get_sarvam_api_key() -> String {
-    get_env_or_file_key("SARVAM_API_KEY").unwrap_or_default()
-}
-
-fn get_sarvam_model() -> String {
-    get_env_or_file_key("SARVAM_MODEL").unwrap_or_else(|| "sarvam-m".to_string())
-}
-
-fn get_gemini_api_key() -> String {
-    get_env_or_file_key("GEMINI_API_KEY").unwrap_or_default()
-}
-
-fn get_gemini_model() -> String {
-    get_env_or_file_key("GEMINI_MODEL").unwrap_or_else(|| "gemini-3.5-flash-lite".to_string())
-}
-
-fn get_groq_api_key() -> String {
-    get_env_or_file_key("GROQ_API_KEY").unwrap_or_default()
-}
-
-fn get_oneai_api_key() -> String {
-    get_env_or_file_key("ONEAI_API_KEY").unwrap_or_default()
-}
-
-fn get_oneai_base_url() -> String {
-    get_env_or_file_key("ONEAI_BASE_URL").unwrap_or_else(|| "https://api.oneaiapikey.com/v1".to_string())
-}
-
 
 fn get_ollama_base_url() -> String {
-    let raw = get_env_or_file_key("OLLAMA_BASE_URL")
+    get_local_env_key("OLLAMA_BASE_URL")
         .map(|u| u.trim_end_matches('/').to_string())
-        .unwrap_or_else(|| "http://127.0.0.1:11434".to_string());
-    if raw.contains("127.0.0.1") || raw.contains("localhost") {
-        raw.replace("localhost", "127.0.0.1")
-    } else {
-        "http://127.0.0.1:11434".to_string()
-    }
-}
-
-fn get_ollama_chat_url() -> String {
-    format!("{}/api/chat", get_ollama_base_url())
+        .unwrap_or_default()
 }
 
 fn get_ollama_ps_url() -> String {
     format!("{}/api/ps", get_ollama_base_url())
 }
 
-fn spawn_prewarm_ollama(client: reqwest::Client, model_name: String) {
-    let clean = model_name.trim().to_string();
-    if clean.is_empty() || clean.contains('/') {
-        return;
-    }
-    let gen_url = format!("{}/api/generate", get_ollama_base_url());
-    tauri::async_runtime::spawn(async move {
-        let payload = serde_json::json!({
-            "model": clean,
-            "prompt": "",
-            "keep_alive": -1,
-            "options": { "num_ctx": 2048, "num_thread": 4 },
-            "stream": false
-        });
-        let req = add_navi_headers(client.post(&gen_url).timeout(Duration::from_secs(20)));
-        let _ = req.json(&payload).send().await;
-    });
-}
-
-fn get_ollama_model_name() -> String {
-    get_env_or_file_key("OLLAMA_MODEL").unwrap_or_default()
-}
-
 #[tauri::command]
-async fn ollama_discussion_fallback(messages: Vec<serde_json::Value>) -> Result<String, String> {
-    let client = reqwest::Client::builder()
-        .timeout(Duration::from_secs(45))
-        .build()
-        .map_err(|e| e.to_string())?;
-    let oneai_key = get_oneai_api_key();
-    if !oneai_key.is_empty() {
-        let discovered = discover_models_dynamic(false).await;
-        let mut oneai_models: Vec<String> = discovered
-            .into_iter()
-            .filter(|m| m.provider == "ONEAI" && m.status != "OFFLINE")
-            .map(|m| m.id)
-            .collect();
-        if oneai_models.is_empty() {
-            oneai_models = vec![
-                "stepaudio-3-chat-preview:free".to_string(),
-                "nvidia-deepseek-v4-1-flash:free".to_string(),
-                "minimaxai-minimax-m3-1-flash:free".to_string(),
-                "gpt-6-luna:free".to_string(),
-            ];
-        }
-        let url = format!("{}/chat/completions", get_oneai_base_url().trim_end_matches('/'));
-        for model in oneai_models {
-            let payload = serde_json::json!({
-                "model": model,
-                "messages": messages,
-                "temperature": 0.35,
-                "max_tokens": 220
-            });
-            if let Ok(resp) = client
-                .post(&url)
-                .header("Authorization", format!("Bearer {}", oneai_key))
-                .header("Content-Type", "application/json")
-                .json(&payload)
-                .send()
-                .await
-            {
-                if resp.status().is_success() {
-                    if let Ok(val) = resp.json::<serde_json::Value>().await {
-                        if let Some(reply) = val["choices"][0]["message"]["content"].as_str() {
-                            let clean = reply.trim();
-                            if !clean.is_empty() {
-                                return Ok(clean.to_string());
-                            }
-                        }
-                    }
-                }
-            }
-        }
+async fn route_discussion_model(messages: Vec<serde_json::Value>) -> Result<String, String> {
+    let last_user_index = messages.iter().rposition(|message| message["role"].as_str() == Some("user"))
+        .ok_or_else(|| "No user message supplied to the model router".to_string())?;
+    let prompt = messages[last_user_index]["content"].as_str().unwrap_or("").to_string();
+    if prompt.trim().is_empty() {
+        return Err("Empty user message supplied to the model router".to_string());
     }
-
-    let ollama_base = get_ollama_base_url();
-    let mut ollama_models: Vec<String> = Vec::new();
-    if let Ok(resp) = client.get(format!("{}/api/tags", ollama_base.trim_end_matches('/'))).send().await {
-        if let Ok(val) = resp.json::<serde_json::Value>().await {
-            if let Some(models) = val["models"].as_array() {
-                ollama_models = models.iter()
-                    .filter_map(|m| m["name"].as_str().or_else(|| m["model"].as_str()).map(str::to_string))
-                    .collect();
-            }
-        }
+    let system_prompt = messages.iter()
+        .find(|message| message["role"].as_str() == Some("system"))
+        .and_then(|message| message["content"].as_str())
+        .unwrap_or("");
+    let history = messages.iter().enumerate()
+        .filter(|(index, message)| *index != last_user_index && message["role"].as_str() != Some("system"))
+        .map(|(_, message)| message.clone())
+        .collect::<Vec<_>>();
+    let response = get_shared_discovery_client()
+        .post("http://127.0.0.1:5008/chat")
+        .timeout(Duration::from_secs(90))
+        .json(&serde_json::json!({
+            "prompt": prompt,
+            "history": history,
+            "system_prompt": system_prompt,
+            "task": "voice",
+        }))
+        .send()
+        .await
+        .map_err(|error| format!("Central model router request failed: {}", error))?;
+    let status = response.status();
+    let payload = response.json::<serde_json::Value>().await
+        .map_err(|error| format!("Central model router returned invalid JSON: {}", error))?;
+    if !status.is_success() || !payload["ok"].as_bool().unwrap_or(false) {
+        return Err(payload["error"].as_str().unwrap_or("Model request failed").to_string());
     }
-    ollama_models.sort_by_key(|m| {
-        let l = m.to_lowercase();
-        if l.contains("llama3.2") { 0 } else if l.contains("gemma4") { 1 } else if l.contains("qwen3.6") { 2 } else { 3 }
-    });
-    for model in ollama_models {
-        let payload = serde_json::json!({
-            "model": model,
-            "messages": messages,
-            "stream": false,
-            "keep_alive": -1,
-            "options": { "num_ctx": 4096, "num_predict": 250, "num_thread": 4 }
-        });
-        if let Ok(resp) = client.post(get_ollama_chat_url()).json(&payload).send().await {
-            if resp.status().is_success() {
-                if let Ok(val) = resp.json::<serde_json::Value>().await {
-                    let reply = val["message"]["content"].as_str()
-                        .or_else(|| val["response"].as_str())
-                        .unwrap_or("")
-                        .trim();
-                    if !reply.is_empty() {
-                        return Ok(reply.to_string());
-                    }
-                    }
-                }
-            }
-        }
-    Err("No configured cloud or local language provider is currently available".to_string())
-}
-
-fn get_ai_provider() -> String {
-    get_env_or_file_key("AI_PROVIDER")
-        .map(|p| p.to_lowercase())
-        .unwrap_or_else(|| "ollama".to_string())
+    payload["reply"].as_str().map(str::to_string)
+        .filter(|reply| !reply.trim().is_empty())
+        .ok_or_else(|| "Central model router returned an empty reply".to_string())
 }
 
 fn get_navi_api_token() -> Option<String> {
@@ -2504,16 +2361,16 @@ pub struct ModelMetrics {
 impl Default for ModelMetrics {
     fn default() -> Self {
         Self {
-            name: "qwen/qwen3.8-27b".to_string(),
-            parameter_size: "27B".to_string(),
-            quantization: "FP16 LPU".to_string(),
-            context_length: 131072,
+            name: "Dynamic selection".to_string(),
+            parameter_size: "Unknown".to_string(),
+            quantization: "Provider managed".to_string(),
+            context_length: 0,
             memory_mb: 0.0,
             eval_tokens_per_sec: 0.0,
             last_eval_count: 0,
             last_prompt_eval_count: 0,
             last_latency_ms: 0,
-            is_loaded: true,
+            is_loaded: false,
         }
     }
 }
@@ -2575,32 +2432,9 @@ async fn invalidate_model_catalog_cache() {
     guard.last_fetched = None;
 }
 
-fn format_context_window(tokens: u64) -> String {
-    if tokens >= 1_000_000 {
-        format!("{}M", ((tokens as f64) / 1_048_576.0).round().max(1.0) as u64)
-    } else if tokens >= 1024 {
-        format!("{}K", ((tokens as f64) / 1024.0).round() as u64)
-    } else if tokens > 0 {
-        tokens.to_string()
-    } else {
-        "--".to_string()
-    }
-}
-
 fn infer_param_size(id: &str) -> String {
-    let lower = id.to_lowercase();
-    for token in lower.split(|c: char| c == ':' || c == '-' || c == '/' || c == '_') {
-        if token.ends_with('b') && token.len() >= 2 && token[..token.len() - 1].chars().all(|ch| ch.is_ascii_digit() || ch == '.') {
-            return token.to_uppercase();
-        }
-    }
-    if lower.contains("flash") {
-        "Flash".to_string()
-    } else if lower.contains("pro") {
-        "Pro".to_string()
-    } else {
-        "Dynamic".to_string()
-    }
+    let _ = id;
+    "Provider reported".to_string()
 }
 
 async fn discover_models_dynamic(force_refresh: bool) -> Vec<DiscoveredModelEntry> {
@@ -2608,267 +2442,64 @@ async fn discover_models_dynamic(force_refresh: bool) -> Vec<DiscoveredModelEntr
         let guard = get_catalog_cache().lock().await;
         if !force_refresh {
             if let Some(ts) = guard.last_fetched {
-                if ts.elapsed() < Duration::from_secs(15) && !guard.models.is_empty() {
+                if ts.elapsed() < Duration::from_secs(15) {
                     return guard.models.clone();
                 }
             }
         }
     }
 
-    let client = get_shared_discovery_client();
-    let nvidia_key = get_nvidia_api_key();
-    let nvidia_configured = get_nvidia_model();
-    let nvidia_base = get_nvidia_base_url();
-    let sarvam_key = get_sarvam_api_key();
-    let sarvam_configured = get_sarvam_model();
-    let ollama_base = get_ollama_base_url();
-    let _ollama_configured = get_ollama_model_name();
-    let is_remote_ollama = !ollama_base.contains("127.0.0.1") && !ollama_base.contains("localhost");
-
-    let nvidia_fut = async {
-        let mut out = Vec::new();
-        if nvidia_key.is_empty() {
-            return out;
-        }
-        let url = format!("{}/models", nvidia_base.trim_end_matches('/'));
-        let probe_start = Instant::now();
-        if let Ok(res) = client
-            .get(&url)
-            .header("Authorization", format!("Bearer {}", nvidia_key))
-            .timeout(Duration::from_millis(3500))
-            .send()
-            .await
-        {
-            let probe_ms = probe_start.elapsed().as_millis();
-            if res.status().is_success() {
-                if let Ok(json) = res.json::<serde_json::Value>().await {
-                    if let Some(arr) = json["data"].as_array() {
-                        if let Some(found) = arr.iter().find(|m| m["id"].as_str() == Some(nvidia_configured.as_str())) {
-                            let id = found["id"].as_str().unwrap_or(&nvidia_configured).to_string();
-                            let ctx_len = found["context_length"].as_u64().unwrap_or(131_072) as u32;
-                            out.push(DiscoveredModelEntry {
-                                id: id.clone(),
-                                display_name: format!("{} (NVIDIA NIM)", id.split('/').last().unwrap_or(&id).to_uppercase()),
-                                provider: "NVIDIA NIM".to_string(),
-                                status: "ONLINE".to_string(),
-                                context_window: format_context_window(ctx_len as u64),
-                                context_length: ctx_len,
-                                parameter_size: infer_param_size(&id),
-                                quantization: "FP8/16".to_string(),
-                                probe_latency_ms: probe_ms,
-                            });
-                        }
-                    }
-                }
+    let response = get_shared_discovery_client()
+        .get("http://127.0.0.1:5008/models")
+        .timeout(Duration::from_secs(8))
+        .send()
+        .await;
+    let payload = match response {
+        Ok(response) if response.status().is_success() => match response.json::<serde_json::Value>().await {
+            Ok(payload) => payload,
+            Err(error) => {
+                eprintln!("Central model catalog returned invalid JSON: {}", error);
+                return get_catalog_cache().lock().await.models.clone();
             }
+        },
+        Ok(response) => {
+            eprintln!("Central model catalog returned HTTP {}", response.status());
+            return get_catalog_cache().lock().await.models.clone();
         }
-        out
+        Err(error) => {
+            eprintln!("Central model catalog request failed: {}", error);
+            return get_catalog_cache().lock().await.models.clone();
+        }
     };
 
-    let ollama_fut = async {
-        let mut out = Vec::new();
-        let tags_url = format!("{}/api/tags", ollama_base);
-        let ps_url = format!("{}/api/ps", ollama_base);
-
-        let tags_req = add_navi_headers(client.get(&tags_url).timeout(Duration::from_millis(1500)));
-        let ps_req = add_navi_headers(client.get(&ps_url).timeout(Duration::from_millis(800)));
-
-        let probe_start = Instant::now();
-        let (tags_res, ps_res) = tokio::join!(tags_req.send(), ps_req.send());
-        let probe_ms = probe_start.elapsed().as_millis();
-
-        let mut loaded_names: Vec<String> = Vec::new();
-        if let Ok(res) = ps_res {
-            if let Ok(ps_json) = res.json::<serde_json::Value>().await {
-                if let Some(arr) = ps_json["models"].as_array() {
-                    for m in arr {
-                        if let Some(n) = m["name"].as_str() {
-                            loaded_names.push(n.to_string());
-                        }
-                    }
-                }
+    let models = payload["models"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|model| {
+            let id = model["id"].as_str()?.trim();
+            if id.is_empty() {
+                return None;
             }
-        }
-
-        let provider_label = if is_remote_ollama { "REMOTE OLLAMA" } else { "LOCAL OLLAMA" };
-        if let Ok(res) = tags_res {
-            if res.status().is_success() {
-                if let Ok(tags_json) = res.json::<serde_json::Value>().await {
-                    if let Some(arr) = tags_json["models"].as_array() {
-                        for m in arr {
-                            let name = m["name"].as_str().unwrap_or("").to_string();
-                            if name.is_empty() {
-                                continue;
-                            }
-                            let param_size = m["details"]["parameter_size"]
-                                .as_str()
-                                .map(|s| s.to_string())
-                                .unwrap_or_else(|| infer_param_size(&name));
-                            let quant = m["details"]["quantization_level"]
-                                .as_str()
-                                .map(|s| s.to_string())
-                                .unwrap_or_else(|| "GGUF".to_string());
-                            let is_loaded = loaded_names.iter().any(|ln| ln == &name);
-                            let status = if is_loaded {
-                                "ONLINE (LOADED)".to_string()
-                            } else if is_remote_ollama {
-                                "ONLINE (GPU)".to_string()
-                            } else {
-                                "ONLINE (LOCAL)".to_string()
-                            };
-                            let (ctx_len, ctx_win) = if name.to_lowercase().contains("qwen3.6") || name.to_lowercase().contains("gemma4") {
-                                (262_144u32, "256K".to_string())
-                            } else {
-                                (131_072u32, "128K".to_string())
-                            };
-                            out.push(DiscoveredModelEntry {
-                                id: name.clone(),
-                                display_name: format!("{} ({})", name.to_uppercase(), if is_remote_ollama { "REMOTE" } else { "LOCAL" }),
-                                provider: provider_label.to_string(),
-                                status,
-                                context_window: ctx_win,
-                                context_length: ctx_len,
-                                parameter_size: param_size,
-                                quantization: quant,
-                                probe_latency_ms: probe_ms,
-                            });
-                        }
-                    }
-                }
-            }
-        }
-        out
-    };
-
-    let (nv_list, oll_list) = tokio::join!(nvidia_fut, ollama_fut);
-    let mut combined = Vec::new();
-    let oneai_key = get_oneai_api_key();
-    if !oneai_key.is_empty() {
-        for (id, param, lat) in [
-            ("stepaudio-3-chat-preview:free", "Step3", 2u128),
-            ("nvidia-deepseek-v4-1-flash:free", "Flash", 3u128),
-            ("minimaxai-minimax-m3-1-flash:free", "Flash", 4u128),
-            ("gpt-6-luna:free", "Luna", 2u128),
-            ("nvidia-nemotron-3-ultra-550b-a55b:free", "550B", 7u128),
-        ] {
-            combined.push(DiscoveredModelEntry {
+            let context_length = model["context_length"].as_u64().unwrap_or(0) as u32;
+            Some(DiscoveredModelEntry {
                 id: id.to_string(),
-                display_name: format!("{} (ONEAI)", id.to_uppercase()),
-                provider: "ONEAI".to_string(),
-                status: "ONLINE".to_string(),
-                context_window: "128K".to_string(),
-                context_length: 131_072,
-                parameter_size: param.to_string(),
-                quantization: "CLOUD".to_string(),
-                probe_latency_ms: lat,
-            });
-        }
-    }
-    combined.extend(nv_list);
-    if !sarvam_key.is_empty() {
-        combined.push(DiscoveredModelEntry {
-            id: sarvam_configured.clone(),
-            display_name: format!("{} (SARVAM AI)", sarvam_configured.to_uppercase()),
-            provider: "SARVAM AI".to_string(),
-            status: "PROBING".to_string(),
-            context_window: "32K".to_string(),
-            context_length: 32_768,
-            parameter_size: "24B".to_string(),
-            quantization: "CLOUD".to_string(),
-            probe_latency_ms: 0,
-        });
-    }
-    combined.extend(oll_list);
+                display_name: model["display_name"].as_str().unwrap_or(id).to_string(),
+                provider: model["provider"].as_str().unwrap_or("Unknown provider").to_string(),
+                status: model["status"].as_str().unwrap_or("UNKNOWN").to_string(),
+                context_window: model["context_window"].as_str().unwrap_or("Unknown").to_string(),
+                context_length,
+                parameter_size: model["parameter_size"].as_str().unwrap_or("Dynamic").to_string(),
+                quantization: model["quantization"].as_str().unwrap_or("Provider managed").to_string(),
+                probe_latency_ms: model["latency_ms"].as_u64().unwrap_or(0) as u128,
+            })
+        })
+        .collect::<Vec<_>>();
 
-    // Fair live inference probe for cloud providers only; Ollama models are already verified via /api/tags
-    // so we avoid cold-loading 20GB+ local weights into VRAM/RAM during telemetry discovery.
-    let mut provider_groups: HashMap<String, Vec<(usize, String)>> = HashMap::new();
-    for (idx, entry) in combined.iter().enumerate() {
-        if entry.provider == "NVIDIA NIM" || entry.provider == "SARVAM AI" {
-            provider_groups
-                .entry(entry.provider.clone())
-                .or_default()
-                .push((idx, entry.id.clone()));
-        }
-    }
-
-    let mut probe_set = tokio::task::JoinSet::new();
-    for (prov, items) in provider_groups {
-        let nv_k = nvidia_key.clone();
-        let nv_b = nvidia_base.clone();
-        let sv_k = sarvam_key.clone();
-        let oll_b = ollama_base.clone();
-        probe_set.spawn(async move {
-            let c = get_shared_discovery_client();
-            let mut results = Vec::with_capacity(items.len());
-            for (idx, id) in items {
-                let t0 = Instant::now();
-                let ok = if prov == "NVIDIA NIM" {
-                    let url = format!("{}/chat/completions", nv_b.trim_end_matches('/'));
-                    let body = serde_json::json!({
-                        "model": id,
-                        "messages": [{"role": "user", "content": "Reply OK"}],
-                        "max_tokens": 4
-                    });
-                    c.post(&url)
-                        .header("Authorization", format!("Bearer {}", nv_k))
-                        .timeout(Duration::from_millis(5000))
-                        .json(&body)
-                        .send()
-                        .await
-                        .map(|r| r.status().is_success())
-                        .unwrap_or(false)
-                } else if prov == "SARVAM AI" {
-                    let body = serde_json::json!({
-                        "model": id,
-                        "messages": [{"role": "user", "content": "Reply OK"}],
-                        "max_tokens": 4
-                    });
-                    c.post("https://api.sarvam.ai/v1/chat/completions")
-                        .header("api-subscription-key", &sv_k)
-                        .timeout(Duration::from_millis(5000))
-                        .json(&body)
-                        .send()
-                        .await
-                        .map(|r| r.status().is_success())
-                        .unwrap_or(false)
-                } else {
-                    let url = format!("{}/api/generate", oll_b.trim_end_matches('/'));
-                    let body = serde_json::json!({
-                        "model": id,
-                        "prompt": "OK",
-                        "stream": false,
-                        "options": {"num_predict": 1}
-                    });
-                    add_navi_headers(c.post(&url).timeout(Duration::from_millis(15000)).json(&body))
-                        .send()
-                        .await
-                        .map(|r| r.status().is_success())
-                        .unwrap_or(false)
-                };
-                let elapsed = t0.elapsed().as_millis();
-                results.push((idx, ok, elapsed));
-            }
-            results
-        });
-    }
-
-    while let Some(res) = probe_set.join_next().await {
-        if let Ok(group_results) = res {
-            for (idx, ok, elapsed) in group_results {
-                if let Some(entry) = combined.get_mut(idx) {
-                    entry.probe_latency_ms = if ok { elapsed } else { 9999 };
-                }
-            }
-        }
-    }
-
-    if !combined.is_empty() {
-        let mut guard = get_catalog_cache().lock().await;
-        guard.models = combined.clone();
-        guard.last_fetched = Some(std::time::Instant::now());
-    }
-    combined
+    let mut guard = get_catalog_cache().lock().await;
+    guard.models = models.clone();
+    guard.last_fetched = Some(Instant::now());
+    models
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
@@ -3248,6 +2879,9 @@ async fn pull_ollama_model(model_name: String) -> Result<String, String> {
         return Err("Model name cannot be empty".into());
     }
     let base_url = get_ollama_base_url();
+    if base_url.is_empty() {
+        return Err("OLLAMA_BASE_URL is not configured in .env.local".into());
+    }
     let pull_url = format!("{}/api/pull", base_url);
     let client = get_shared_discovery_client();
     let payload = serde_json::json!({
@@ -7579,7 +7213,7 @@ async fn build_jarvis_complete_context(state: &AppState) -> String {
         .map(|m| format!("{} ({}, {}k ctx)", m.id, m.provider, m.context_length / 1000))
         .collect();
     let models_str = if models_list.is_empty() {
-        format!("{} (default)", active_model)
+        format!("{} (no discovered model)", active_model)
     } else {
         models_list.join("; ")
     };
@@ -7587,7 +7221,16 @@ async fn build_jarvis_complete_context(state: &AppState) -> String {
     // Live service health
     let services = get_service_health_status();
     let services_str = if services.is_empty() {
-        "Ports: 5000 (Neural TTS), 5006 (Playwright), 5007 (Pipecat Voice), 5008 (AI Router), 11434 (Ollama)".to_string()
+        let mut active_services = vec![
+            "Neural TTS".to_string(),
+            "Playwright".to_string(),
+            "Pipecat Voice".to_string(),
+            "AI Router".to_string(),
+        ];
+        if !get_ollama_base_url().is_empty() {
+            active_services.push("configured local model provider".to_string());
+        }
+        format!("Configured services: {}", active_services.join(", "))
     } else {
         services
             .iter()
@@ -7754,6 +7397,13 @@ async fn build_jarvis_complete_context(state: &AppState) -> String {
     } else {
         active_agents_list.join("; ")
     };
+    let embedding_model = if get_local_env_key("OLLAMA_EMBEDDING_MODEL").is_some()
+        && !get_ollama_base_url().is_empty()
+    {
+        "Configured local embeddings"
+    } else {
+        "Local document fallback"
+    };
 
     format!(
         r#"{temporal}
@@ -7789,8 +7439,8 @@ async fn build_jarvis_complete_context(state: &AppState) -> String {
 - Local Ollama Models Running/Available ({local_count}): {local_models_str}
 - Lowest-Latency Model: {lowest_latency_model}
 - All Discovered LLMs: {models_str}
-- Ollama Model Selection: Dynamic live top-5 ranking; P1 is the primary model shared by System and Agent modes
-- Voice & Vision Stack: STT (Deepgram Flux / Faster-Whisper), TTS (Cartesia Sonic / Kokoro-82M ONNX / Piper), Speaker Verification (ECAPA-TDNN), Vision (Gemini 2.5 Flash + MediaPipe efficientdet_lite0, efficientnet_lite0, holistic_landmarker)
+- Model Selection: Central router ranks currently discovered candidates using measured availability, speed, capability metadata, context, and task requirements; failures advance to the next suitable candidate.
+- Voice & Vision Stack: STT (Deepgram / Faster-Whisper), TTS (Cartesia / local neural synthesis), Speaker Verification (ECAPA-TDNN), Vision (capable connected providers + on-device MediaPipe).
 
 [MODES (8 TOTAL)]
 - UI Modes (2): System Mode (Blue HUD - primary desktop & voice control), Agent Mode (Red Workspace - multi-agent swarm orchestration)
@@ -7811,9 +7461,9 @@ async fn build_jarvis_complete_context(state: &AppState) -> String {
 - Resources Count: {resources_count} | Total AI Resources (Skills+Integrations+MCP+Resources): {total_ai_resources}
 
 [RAG ARCHITECTURE & KNOWLEDGE BASE (LIVE)]
-- Architecture: Hybrid RAG Engine (`memory/rag_engine.py` -> `HybridRAGEngine`: LlamaIndex + PostgreSQL pgvector primary + local TF-IDF/BM25 saturation fallback)
-- Database: PostgreSQL + pgvector (`rag_documents_index` table via `memory/db_postgres.py`)
-- Embedding Model: `nomic-embed-text` (via Ollama `OllamaEmbedding`)
+- Architecture: Local SQLite memory manager with optional configured document retrieval
+- Database: SQLite primary; optional external PostgreSQL requires credentials in `.env.local`
+- Embedding Model: {embedding_model}
 - Knowledge Documents Path: `{docs_path}` ({docs_count} files: {docs_list})
 - Local Fallback Logic: `expand_query` (synonym expansion) + TF-IDF saturation reranking over `.txt`, `.md`, `.json`, `.csv`, `.log` files in `data/documents/`
 - Chat Integration Status: Implemented in `memory/rag_engine.py` and assigned to Agent `RES-02` (RAG & Citation Analyst); not yet auto-invoked on every chat turn in `ask_jarvis` / `:5008`.
@@ -7891,161 +7541,38 @@ async fn handle_web_search(
         .trim_start_matches("google")
         .trim_start_matches("look up")
         .trim();
-
-    let client = &state.http_client;
-    let intelligence = fetch_web_intelligence(client, clean_query).await;
-    let temporal_ctx = get_ist_temporal_context();
-    let search_system_prompt = format!(
-        "You are JARVIS, an articulate and sophisticated AI assistant. Always address the user as \"sir\" and never refer to NAVI. Based on the live web intelligence provided, deliver a refined, natural, and insightful spoken answer for sir in 2-3 engaging sentences. Speak with Paul Bettany's polished British cadence and intelligence. Do not use markdown, bullet points, or robotic summaries.\n\n{}",
-        temporal_ctx
+    let intelligence = fetch_web_intelligence(&state.http_client, clean_query).await;
+    let system_prompt = format!(
+        "You are JARVIS, an articulate assistant. Answer from the live web context, distinguish sourced facts from uncertainty, and cite the source URLs included in the context. Speak naturally and do not use markdown.\n\n{}",
+        get_ist_temporal_context()
     );
-
-    let user_msg = if intelligence.is_empty() {
+    let user_prompt = if intelligence.is_empty() {
         format!("Answer this query based on your knowledge: {}", clean_query)
     } else {
         format!("Live Web Context:\n{}\n\nUser Question: {}", intelligence, clean_query)
     };
-
-    let mut reply = String::new();
-    let mut eval_tokens = 20u32;
-    let mut prompt_tokens = 60u32;
-    let mut used_model = "Web Intelligence".to_string();
-
-    // 1. Try Gemini Flash first (fast cloud synthesis)
-    let gemini_key = get_gemini_api_key();
-    if !gemini_key.is_empty() {
-        let gemini_model = get_gemini_model();
-        let gemini_url = format!(
-            "https://generativelanguage.googleapis.com/v1beta/models/{}:generateContent?key={}",
-            gemini_model, gemini_key
-        );
-        let gemini_payload = serde_json::json!({
-            "contents": [{ "parts": [{ "text": format!("{}\n\n{}", search_system_prompt, user_msg) }] }],
-            "generationConfig": { "temperature": 0.35, "maxOutputTokens": 160 }
-        });
-        if let Ok(res) = client
-            .post(&gemini_url)
-            .header("Content-Type", "application/json")
-            .timeout(Duration::from_millis(3000))
-            .json(&gemini_payload)
-            .send()
-            .await
-        {
-            if res.status().is_success() {
-                if let Ok(json_val) = res.json::<serde_json::Value>().await {
-                    if let Some(content) = json_val["candidates"][0]["content"]["parts"][0]["text"].as_str() {
-                        let cleaned = content.trim().replace('"', "").replace('*', "");
-                        if !cleaned.is_empty() {
-                            reply = cleaned;
-                            used_model = format!("{} (Web Intelligence)", gemini_model);
-                            prompt_tokens = json_val["usageMetadata"]["promptTokenCount"].as_u64().unwrap_or(60) as u32;
-                            eval_tokens = json_val["usageMetadata"]["candidatesTokenCount"].as_u64().unwrap_or(20) as u32;
-                        }
-                    }
-                }
-            }
-        }
-    }
-
-    // 2. Fallback to NVIDIA NIM
+    let result = call_model_router(
+        &state.http_client,
+        &user_prompt,
+        &system_prompt,
+        "web_research",
+        None,
+        180,
+    )
+    .await?;
+    let reply = result["reply"].as_str().unwrap_or("").trim().to_string();
     if reply.is_empty() {
-        let nvidia_key = get_nvidia_api_key();
-        if !nvidia_key.is_empty() {
-            let nvidia_model = get_nvidia_model();
-            let nvidia_url = format!("{}/chat/completions", get_nvidia_base_url().trim_end_matches('/'));
-            let payload = serde_json::json!({
-                "model": nvidia_model,
-                "messages": [
-                    { "role": "system", "content": search_system_prompt },
-                    { "role": "user", "content": user_msg }
-                ],
-                "temperature": 0.35,
-                "max_tokens": 160
-            });
-            if let Ok(res) = client
-                .post(&nvidia_url)
-                .header("Authorization", format!("Bearer {}", nvidia_key))
-                .header("Content-Type", "application/json")
-                .timeout(Duration::from_millis(3500))
-                .json(&payload)
-                .send()
-                .await
-            {
-                if res.status().is_success() {
-                    if let Ok(json_val) = res.json::<serde_json::Value>().await {
-                        if let Some(content) = json_val["choices"][0]["message"]["content"].as_str() {
-                            let cleaned = content.trim().replace('"', "").replace('*', "");
-                            if !cleaned.is_empty() {
-                                reply = cleaned;
-                                used_model = format!("{} (Web Intelligence)", nvidia_model);
-                                prompt_tokens = json_val["usage"]["prompt_tokens"].as_u64().unwrap_or(60) as u32;
-                                eval_tokens = json_val["usage"]["completion_tokens"].as_u64().unwrap_or(20) as u32;
-                            }
-                        }
-                    }
-                }
-            }
-        }
+        return Err("Central model router returned an empty web research response".to_string());
     }
-
-    // 3. Fallback to Groq
-    if reply.is_empty() {
-        let groq_key = get_groq_api_key();
-        if !groq_key.is_empty() {
-            let payload = serde_json::json!({
-                "model": "qwen/qwen3.8-27b",
-                "messages": [
-                    { "role": "system", "content": search_system_prompt },
-                    { "role": "user", "content": user_msg }
-                ],
-                "temperature": 0.35,
-                "max_tokens": 160
-            });
-            if let Ok(res) = client
-                .post(GROQ_CHAT_URL)
-                .header("Authorization", format!("Bearer {}", groq_key))
-                .header("Content-Type", "application/json")
-                .timeout(Duration::from_millis(3000))
-                .json(&payload)
-                .send()
-                .await
-            {
-                if res.status().is_success() {
-                    if let Ok(json_val) = res.json::<serde_json::Value>().await {
-                        if let Some(content) = json_val["choices"][0]["message"]["content"].as_str() {
-                            let cleaned = content.trim().replace('"', "").replace('*', "");
-                            if !cleaned.is_empty() {
-                                reply = cleaned;
-                                used_model = "qwen/qwen3.8-27b (Web Intelligence)".to_string();
-                                prompt_tokens = json_val["usage"]["prompt_tokens"].as_u64().unwrap_or(60) as u32;
-                                eval_tokens = json_val["usage"]["completion_tokens"].as_u64().unwrap_or(20) as u32;
-                            }
-                        }
-                    }
-                }
-            }
-        }
-    }
-
-    // 4. Final fallback: surface the actual snippet instead of a generic placeholder
-    if reply.is_empty() {
-        reply = if !intelligence.is_empty() {
-            let first_line = intelligence.lines().next().unwrap_or(&intelligence);
-            format!("Here is what I found for {}: {}", clean_query, first_line.trim_start_matches("• "))
-        } else {
-            format!("I could not retrieve live web results for {} at the moment, sir.", clean_query)
-        };
-    }
-
+    let model_name = result["model"].as_str().unwrap_or("").to_string();
+    let prompt_tokens = result["prompt_tokens"].as_u64().unwrap_or(0) as u32;
+    let eval_tokens = result["completion_tokens"].as_u64().unwrap_or(0) as u32;
     let latency_ms = start_time.elapsed().as_millis();
+    let tokens_per_sec = result["speed_tok_s"].as_f64().unwrap_or(0.0) as f32;
     let total_tokens = prompt_tokens + eval_tokens;
-    let tokens_per_sec = (eval_tokens as f32) / (latency_ms.max(1) as f32 / 1000.0);
-
-    let words = vec!["Search".into(), "→".into(), clean_query.to_string()];
-
     Ok(JarvisResponse {
-        reply: reply.clone(),
-        action: Some(format!("🌐 Search: {}", clean_query)),
+        reply,
+        action: Some(format!("?? Search: {}", clean_query)),
         command: Some(format!("Web Intelligence: {}", clean_query)),
         output: Some(if intelligence.is_empty() { "No external snippets retrieved.".into() } else { intelligence }),
         latency_ms,
@@ -8053,232 +7580,72 @@ async fn handle_web_search(
         eval_tokens,
         total_tokens,
         tokens_per_sec,
-        model_name: used_model,
-        token_words: words,
+        model_name,
+        token_words: vec!["Search".into(), "?".into(), clean_query.to_string()],
     })
 }
 
 async fn handle_screen_vision(
     prompt: &str,
-    _state: &tauri::State<'_, AppState>,
+    state: &tauri::State<'_, AppState>,
     start_time: Instant,
 ) -> Result<JarvisResponse, String> {
     use base64::Engine;
 
-    let fg_window = get_foreground_window_title();
-    #[cfg(windows)]
-    let active_windows = win32_apps::get_taskbar_windows();
-    #[cfg(not(windows))]
-    let active_windows: Vec<(u32, String)> = Vec::new();
-    let sample_apps: Vec<String> = active_windows.iter().take(5).map(|(_, title)| title.clone()).collect();
-
+    let foreground = get_foreground_window_title();
     #[cfg(windows)]
     let ui_elements = win32_system_agent::get_foreground_ui_elements();
     #[cfg(not(windows))]
     let ui_elements: Vec<String> = Vec::new();
+    #[cfg(windows)]
+    let screen = win32_system_agent::capture_screen_ram();
+    #[cfg(not(windows))]
+    let screen: Option<Vec<u8>> = None;
 
     let ui_summary = if ui_elements.is_empty() {
         String::new()
     } else {
-        format!(". Detected UI Elements: {}", ui_elements.join(", "))
+        format!("\nDetected UI elements: {}", ui_elements.join(", "))
     };
-
-    #[cfg(windows)]
-    let ram_bmp = win32_system_agent::capture_screen_ram();
-    #[cfg(not(windows))]
-    let ram_bmp: Option<Vec<u8>> = None;
-
-    let groq_key = get_groq_api_key();
-    let client = get_shared_discovery_client();
-
-    let ist_temporal = get_ist_temporal_context();
-    let vision_system_prompt = format!(
-        "You are JARVIS Vision Agent. Analyze the user's active display with tactical clarity and natural poise. Provide a sharp, articulate spoken summary in 1-2 polished sentences as NAVI's assistant. Do not use markdown.\n\n{}",
-        ist_temporal
+    let image_b64 = screen.map(|bytes| base64::engine::general_purpose::STANDARD.encode(bytes));
+    let user_prompt = format!(
+        "Foreground window: {}. User request: {}. Use the attached screen image when available.{}",
+        foreground, prompt, ui_summary
     );
-
-    let mut reply = format!("Active on screen: {}{}.", fg_window, if ui_elements.is_empty() { "" } else { " with input controls detected" });
-    let mut eval_tokens = 15u32;
-    let mut prompt_tokens = 40u32;
-    let mut model_used = "qwen/qwen3.8-27b (Vision)".to_string();
-    let mut visual_success = false;
-
-    // 1. Primary: Google Gemini Flash Multimodal Vision (Dynamic Model Redundancy)
-    let gemini_key = get_gemini_api_key();
-    if !gemini_key.is_empty() {
-        if let Some(ref bmp_bytes) = ram_bmp {
-            let b64 = base64::prelude::BASE64_STANDARD.encode(bmp_bytes);
-            let configured_model = get_gemini_model();
-            let mut vision_candidates = vec![configured_model.as_str()];
-            for fb in ["gemini-3.5-flash-lite", "gemini-flash-lite-latest"] {
-                if !vision_candidates.contains(&fb) {
-                    vision_candidates.push(fb);
-                }
-            }
-
-            let prompt_text = format!(
-                "Active Foreground Window: '{}'{}. User instruction: '{}'. Provide a sharp, tactical 1-2 sentence spoken summary as NAVI's assistant JARVIS. Do not use markdown.",
-                fg_window, ui_summary, prompt
-            );
-            let gemini_payload = serde_json::json!({
-                "contents": [{
-                    "parts": [
-                        { "text": prompt_text },
-                        { "inline_data": { "mime_type": "image/bmp", "data": b64 } }
-                    ]
-                }],
-                "generationConfig": {
-                    "temperature": 0.3,
-                    "maxOutputTokens": 150
-                }
-            });
-
-            for candidate_model in vision_candidates {
-                let gemini_url = format!(
-                    "https://generativelanguage.googleapis.com/v1beta/models/{}:generateContent?key={}",
-                    candidate_model, gemini_key
-                );
-
-                if let Ok(res) = client
-                    .post(&gemini_url)
-                    .header("Content-Type", "application/json")
-                    .timeout(Duration::from_millis(5000))
-                    .json(&gemini_payload)
-                    .send()
-                    .await
-                {
-                    if res.status().is_success() {
-                        if let Ok(json_val) = res.json::<serde_json::Value>().await {
-                            if let Some(content) = json_val["candidates"][0]["content"]["parts"][0]["text"].as_str() {
-                                let cleaned = content.trim().replace('"', "").replace('*', "");
-                                if !cleaned.is_empty() {
-                                    reply = cleaned;
-                                    model_used = format!("{} (Multimodal Vision)", candidate_model);
-                                    prompt_tokens = json_val["usageMetadata"]["promptTokenCount"].as_u64().unwrap_or(280) as u32;
-                                    eval_tokens = json_val["usageMetadata"]["candidatesTokenCount"].as_u64().unwrap_or(30) as u32;
-                                    visual_success = true;
-                                    break;
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-        }
+    let system_prompt = format!(
+        "You are the screen analysis agent. Describe only what is visible or supported by the supplied UI context. If no image is available, state uncertainty. Be concise and do not use markdown.\n\n{}",
+        get_ist_temporal_context()
+    );
+    let result = call_model_router(
+        &state.http_client,
+        &user_prompt,
+        &system_prompt,
+        "vision",
+        image_b64,
+        160,
+    )
+    .await?;
+    let reply = result["reply"].as_str().unwrap_or("").trim().to_string();
+    if reply.is_empty() {
+        return Err("Central model router returned an empty screen analysis".to_string());
     }
-
-    if !visual_success && !groq_key.is_empty() {
-        // 2. Secondary: Groq Vision LPU if bitmap captured
-        if let Some(bmp_bytes) = ram_bmp {
-            let b64 = base64::prelude::BASE64_STANDARD.encode(&bmp_bytes);
-            let vision_payload = serde_json::json!({
-                "model": "llama-3.2-11b-vision-preview",
-                "messages": [
-                    {
-                        "role": "user",
-                        "content": [
-                            {
-                                "type": "text",
-                                "text": format!("Active Window: '{}'{}. User request: '{}'. Provide a polished, natural tactical analysis of what is visible on screen in 1-2 spoken sentences as NAVI's assistant. Do not use markdown.", fg_window, ui_summary, prompt)
-                            },
-                            {
-                                "type": "image_url",
-                                "image_url": {
-                                    "url": format!("data:image/bmp;base64,{}", b64)
-                                }
-                            }
-                        ]
-                    }
-                ],
-                "max_tokens": 120,
-                "temperature": 0.3
-            });
-
-            if let Ok(res) = client
-                .post(GROQ_CHAT_URL)
-                .header("Authorization", format!("Bearer {}", groq_key))
-                .header("Content-Type", "application/json")
-                .timeout(Duration::from_millis(4500))
-                .json(&vision_payload)
-                .send()
-                .await
-            {
-                if let Ok(json_val) = res.json::<serde_json::Value>().await {
-                    if let Some(content) = json_val["choices"][0]["message"]["content"].as_str() {
-                        let cleaned = content.trim().replace('"', "").replace('*', "");
-                        if !cleaned.is_empty() {
-                            reply = cleaned;
-                            model_used = "llama-3.2-11b-vision-preview (Groq Vision)".to_string();
-                            prompt_tokens = json_val["usage"]["prompt_tokens"].as_u64().unwrap_or(250) as u32;
-                            eval_tokens = json_val["usage"]["completion_tokens"].as_u64().unwrap_or(20) as u32;
-                            visual_success = true;
-                        }
-                    }
-                }
-            }
-        }
-
-        // 2. Failsafe to Qwen 3.8 27B with UI structure context if vision payload skipped or failed
-        if !visual_success {
-            let vision_context = format!(
-                "Active Foreground Window: \"{}\"{}. Other visible taskbar windows: {}. User request: \"{}\"",
-                fg_window,
-                ui_summary,
-                sample_apps.join(", "),
-                prompt
-            );
-
-            let payload = serde_json::json!({
-                "model": "qwen/qwen3.8-27b",
-                "messages": [
-                    { "role": "system", "content": vision_system_prompt },
-                    { "role": "user", "content": vision_context }
-                ],
-                "temperature": 0.3,
-                "max_tokens": 120
-            });
-
-            if let Ok(res) = client
-                .post(GROQ_CHAT_URL)
-                .header("Authorization", format!("Bearer {}", groq_key))
-                .header("Content-Type", "application/json")
-                .timeout(Duration::from_millis(4000))
-                .json(&payload)
-                .send()
-                .await
-            {
-                if let Ok(json_val) = res.json::<serde_json::Value>().await {
-                    if let Some(content) = json_val["choices"][0]["message"]["content"].as_str() {
-                        let cleaned = content.trim().replace('"', "").replace('*', "");
-                        if !cleaned.is_empty() {
-                            reply = cleaned;
-                        }
-                    }
-                    prompt_tokens = json_val["usage"]["prompt_tokens"].as_u64().unwrap_or(40) as u32;
-                    eval_tokens = json_val["usage"]["completion_tokens"].as_u64().unwrap_or(15) as u32;
-                }
-            }
-        }
-    }
-
+    let model_name = result["model"].as_str().unwrap_or("").to_string();
+    let prompt_tokens = result["prompt_tokens"].as_u64().unwrap_or(0) as u32;
+    let eval_tokens = result["completion_tokens"].as_u64().unwrap_or(0) as u32;
     let latency_ms = start_time.elapsed().as_millis();
-    let total_tokens = prompt_tokens + eval_tokens;
-    let tokens_per_sec = (eval_tokens as f32) / (latency_ms.max(1) as f32 / 1000.0);
-
-    let words = vec!["Vision".into(), "→".into(), fg_window.clone()];
-
+    let tokens_per_sec = result["speed_tok_s"].as_f64().unwrap_or(0.0) as f32;
     Ok(JarvisResponse {
-        reply: reply.clone(),
-        action: Some(format!("👁️ Screen Vision: {}", fg_window)),
-        command: Some(format!("Active Focus: {}", fg_window)),
-        output: Some(format!("Inspected window: {}{}", fg_window, ui_summary)),
+        reply,
+        action: Some(format!("??? Screen Vision: {}", foreground)),
+        command: Some(format!("Active Focus: {}", foreground)),
+        output: Some(format!("Inspected window: {}{}", foreground, ui_summary)),
         latency_ms,
         prompt_tokens,
         eval_tokens,
-        total_tokens,
+        total_tokens: prompt_tokens + eval_tokens,
         tokens_per_sec,
-        model_name: model_used,
-        token_words: words,
+        model_name,
+        token_words: vec!["Vision".into(), "?".into(), foreground],
     })
 }
 
@@ -8291,19 +7658,18 @@ async fn handle_developer_code(
     start_time: Instant,
 ) -> Result<JarvisResponse, String> {
     let lower_prompt = prompt.to_lowercase();
-
-    // Determine target editor: VS Code or Notepad
-    let (target_app_name, open_app_exe) = if lower_prompt.contains("vs code") || lower_prompt.contains("vscode") || lower_prompt.contains("visual studio code") {
+    let (target_app_name, open_app_exe) = if lower_prompt.contains("vs code")
+        || lower_prompt.contains("vscode")
+        || lower_prompt.contains("visual studio code")
+    {
         ("VS Code", "code")
     } else {
         ("Notepad", "notepad")
     };
 
-    // 1. Ensure target application is open and brought to foreground
     #[cfg(windows)]
     {
-        let focused = win32_apps::focus_window(open_app_exe);
-        if !focused {
+        if !win32_apps::focus_window(open_app_exe) {
             let _ = execute_system_action("open_app", open_app_exe);
             tokio::time::sleep(Duration::from_millis(700)).await;
             win32_apps::focus_window(open_app_exe);
@@ -8311,173 +7677,67 @@ async fn handle_developer_code(
         tokio::time::sleep(Duration::from_millis(250)).await;
     }
 
-    // 2. Query Developer Agent: Priority 1 is GPU Model (e.g. Qwen3-Coder 30B on Kaggle GPU / Ollama)
-    let client = get_shared_discovery_client();
-    let mut generated_code = String::new();
-    let ollama_mod = get_ollama_model_name();
-    let mut used_model = format!("{} (GPU)", ollama_mod.to_uppercase());
-    let mut prompt_tokens = 0u32;
-    let mut eval_tokens = 0u32;
-    let mut tokens_per_sec = 45.0f32;
-
-    let dev_system_prompt = r#"You are JARVIS Developer Agent.
-The user wants you to generate code to be typed directly into their editor (Notepad or VS Code).
-CRITICAL RULES:
-1. Output ONLY the raw source code.
-2. Do NOT output markdown code fences (NO ```jsx, NO ```js, NO ```).
-3. Do NOT include greetings, intro text, conversational filler, or explanations.
-4. If asked for React, write a complete, modern React functional component with state and hooks.
-5. Provide complete, fully functional, clean, production-ready code ready to run."#;
-
-    // Step 1: Try GPU Model (Kaggle Cloud GPU / Ollama)
-    let ollama_payload = serde_json::json!({
-        "model": ollama_mod,
-        "messages": [
-            { "role": "system", "content": dev_system_prompt },
-            { "role": "user", "content": prompt }
-        ],
-        "think": false,
-        "options": {
-            "temperature": 0.1,
-            "num_predict": 1200,
-            "num_thread": 10
-        },
-        "keep_alive": "-1",
-        "stream": false
-    });
-
-    let req = client
-        .post(get_ollama_chat_url())
-        .timeout(Duration::from_secs(35));
-    let req = add_navi_headers(req);
-
-    if let Ok(resp) = req
-        .json(&ollama_payload)
-        .send()
-        .await
-    {
-        if resp.status().is_success() {
-            if let Ok(json_val) = resp.json::<serde_json::Value>().await {
-                if let Some(content) = json_val["message"]["content"].as_str() {
-                    generated_code = content.trim().to_string();
-                    eval_tokens = json_val["eval_count"].as_u64().unwrap_or(0) as u32;
-                    prompt_tokens = json_val["prompt_eval_count"].as_u64().unwrap_or(0) as u32;
-                    let dur = json_val["eval_duration"].as_u64().unwrap_or(0);
-                    if dur > 0 {
-                        tokens_per_sec = eval_tokens as f32 / (dur as f32 / 1_000_000_000.0);
-                    }
-                }
-            }
-        }
-    }
-
-    // Step 2: Failsafe backup to Groq LPU if GPU Model was unavailable or timed out
+    let system_prompt = "You are a software developer. Return only complete source code, without markdown fences, greetings, or explanation. Make the requested code ready to use.";
+    let result = call_model_router(
+        &state.http_client,
+        prompt,
+        system_prompt,
+        "code",
+        None,
+        1500,
+    )
+    .await?;
+    let generated_code = result["reply"].as_str().unwrap_or("").trim();
     if generated_code.is_empty() {
-        let groq_key = get_groq_api_key();
-        if !groq_key.is_empty() {
-            used_model = "qwen/qwen3.8-27b (GROQ LPU)".to_string();
-            let groq_payload = serde_json::json!({
-                "model": "qwen/qwen3.8-27b",
-                "messages": [
-                    { "role": "system", "content": dev_system_prompt },
-                    { "role": "user", "content": prompt }
-                ],
-                "temperature": 0.1,
-                "max_tokens": 1500
-            });
-
-            if let Ok(resp) = client
-                .post(GROQ_CHAT_URL)
-                .header("Authorization", format!("Bearer {}", groq_key))
-                .header("Content-Type", "application/json")
-                .timeout(Duration::from_millis(8000))
-                .json(&groq_payload)
-                .send()
-                .await
-            {
-                if resp.status().is_success() {
-                    if let Ok(json_val) = resp.json::<serde_json::Value>().await {
-                        if let Some(content) = json_val["choices"][0]["message"]["content"].as_str() {
-                            generated_code = content.trim().to_string();
-                            prompt_tokens = json_val["usage"]["prompt_tokens"].as_u64().unwrap_or(0) as u32;
-                            eval_tokens = json_val["usage"]["completion_tokens"].as_u64().unwrap_or(0) as u32;
-                            let ctime = json_val["usage"]["completion_time"].as_f64().unwrap_or(0.0);
-                            if ctime > 0.0 {
-                                tokens_per_sec = (eval_tokens as f32) / (ctime as f32);
-                            }
-                        }
-                    }
-                }
-            }
-        }
+        return Err("Central model router returned empty code".to_string());
     }
+    let clean_code = generated_code
+        .trim_start_matches("```")
+        .trim_end_matches("```")
+        .trim();
 
-    // Strip markdown code fences if model included them
-    let mut clean_code = generated_code.as_str().trim();
-    if clean_code.starts_with("```") {
-        if let Some(idx) = clean_code.find('\n') {
-            clean_code = &clean_code[idx + 1..];
-        }
-    }
-    if clean_code.ends_with("```") {
-        clean_code = clean_code.trim_end_matches("```").trim_end();
-    }
-    let clean_code = clean_code.trim();
-
-    // 3. Re-focus editor and paste code
     #[cfg(windows)]
     {
-        if !clean_code.is_empty() {
-            win32_apps::focus_window(open_app_exe);
-            tokio::time::sleep(Duration::from_millis(150)).await;
-            let _ = win32_clipboard::paste_text(clean_code);
+        win32_apps::focus_window(open_app_exe);
+        tokio::time::sleep(Duration::from_millis(150)).await;
+        win32_clipboard::paste_text(clean_code)?;
+    }
+
+    let model_name = result["model"].as_str().unwrap_or("").to_string();
+    let prompt_tokens = result["prompt_tokens"].as_u64().unwrap_or(0) as u32;
+    let eval_tokens = result["completion_tokens"].as_u64().unwrap_or(0) as u32;
+    let latency_ms = start_time.elapsed().as_millis();
+    let tokens_per_sec = result["speed_tok_s"].as_f64().unwrap_or(0.0) as f32;
+    let total_tokens = prompt_tokens + eval_tokens;
+
+    if let Ok(mut metrics) = state.model_metrics.lock() {
+        metrics.name = model_name.clone();
+        metrics.eval_tokens_per_sec = tokens_per_sec;
+        metrics.last_eval_count = eval_tokens;
+        metrics.last_prompt_eval_count = prompt_tokens;
+        metrics.last_latency_ms = latency_ms;
+        metrics.is_loaded = true;
+    }
+    if !model_name.is_empty() {
+        if let Ok(mut stats) = state.model_stats.lock() {
+            let entry = stats.entry(model_name.clone()).or_default();
+            entry.tokens_used += total_tokens as u64;
+            entry.speed_tok_s = tokens_per_sec;
+            entry.latency_ms = latency_ms;
         }
     }
 
-    let latency_ms = start_time.elapsed().as_millis();
-    let total_tokens = prompt_tokens + eval_tokens;
-
-    if let Ok(mut mm) = state.model_metrics.lock() {
-        mm.name = used_model.clone();
-        mm.eval_tokens_per_sec = tokens_per_sec;
-        mm.last_eval_count = eval_tokens;
-        mm.last_prompt_eval_count = prompt_tokens;
-        mm.last_latency_ms = latency_ms;
-        mm.is_loaded = true;
-    }
-    if let Ok(mut stats) = state.model_stats.lock() {
-        let entry = stats.entry(used_model.clone()).or_default();
-        entry.tokens_used += total_tokens as u64;
-        entry.speed_tok_s = tokens_per_sec;
-        entry.latency_ms = latency_ms;
-    }
-
-    let (action_label, reply) = if clean_code.is_empty() {
-        (
-            format!("⚠️ Developer Agent: Synthesis Failed for {}", target_app_name),
-            "I was unable to synthesize the code at this moment, sir.".to_string(),
-        )
-    } else if lower_prompt.contains("react") {
-        (
-            format!("⚡ Developer Agent: Code Injected into {}", target_app_name),
-            format!("I have written the React component into {}, sir.", target_app_name),
-        )
+    let reply = if lower_prompt.contains("react") {
+        format!("I have written the requested component into {}, sir.", target_app_name)
     } else {
-        (
-            format!("⚡ Developer Agent: Code Injected into {}", target_app_name),
-            format!("Code written into {}, sir.", target_app_name),
-        )
+        format!("I have written the requested code into {}, sir.", target_app_name)
     };
-
-    let mut words: Vec<String> = prompt.split_whitespace().map(|s| s.to_string()).collect();
-    words.push("→".to_string());
-    for w in reply.split_whitespace() {
-        words.push(w.to_string());
-    }
-
+    let mut words = prompt.split_whitespace().map(str::to_string).collect::<Vec<_>>();
+    words.push("?".to_string());
+    words.extend(reply.split_whitespace().map(str::to_string));
     Ok(JarvisResponse {
-        reply: reply.clone(),
-        action: Some(action_label),
+        reply,
+        action: Some(format!("? Developer Agent: Code Injected into {}", target_app_name)),
         command: Some(format!("Target: {} | Lines: {}", target_app_name, clean_code.lines().count())),
         output: Some(clean_code.to_string()),
         latency_ms,
@@ -8485,7 +7745,7 @@ CRITICAL RULES:
         eval_tokens,
         total_tokens,
         tokens_per_sec,
-        model_name: used_model,
+        model_name,
         token_words: words,
     })
 }
@@ -8493,60 +7753,6 @@ CRITICAL RULES:
 #[tauri::command]
 async fn write_code_jarvis(prompt: String, state: tauri::State<'_, AppState>) -> Result<JarvisResponse, String> {
     handle_developer_code(&prompt, &state, Instant::now()).await
-}
-
-#[tauri::command]
-async fn transcribe_audio_groq(audio_base64: String, mime_type: Option<String>) -> Result<String, String> {
-    use base64::Engine;
-    let clean_b64 = audio_base64.trim();
-    let data_str = if let Some(idx) = clean_b64.find("base64,") {
-        &clean_b64[(idx + 7)..]
-    } else {
-        clean_b64
-    };
-
-    let audio_bytes = base64::engine::general_purpose::STANDARD
-        .decode(data_str)
-        .map_err(|e| format!("Base64 decode error: {}", e))?;
-
-    let groq_key = get_groq_api_key();
-    if groq_key.is_empty() {
-        return Err("GROQ_API_KEY is not configured".to_string());
-    }
-
-    let mime = mime_type.unwrap_or_else(|| "audio/webm".to_string());
-    let filename = if mime.contains("wav") { "audio.wav" } else { "audio.webm" };
-
-    let part = reqwest::multipart::Part::bytes(audio_bytes)
-        .file_name(filename)
-        .mime_str(&mime)
-        .map_err(|e| format!("Mime format error: {}", e))?;
-
-    let form = reqwest::multipart::Form::new()
-        .part("file", part)
-        .text("model", "whisper-large-v3-turbo")
-        .text("response_format", "json")
-        .text("temperature", "0.0");
-
-    let client = get_shared_discovery_client();
-    let res = client
-        .post("https://api.groq.com/openai/v1/audio/transcriptions")
-        .header("Authorization", format!("Bearer {}", groq_key))
-        .multipart(form)
-        .send()
-        .await
-        .map_err(|e| format!("Whisper request failed: {}", e))?;
-
-    if !res.status().is_success() {
-        let err_text = res.text().await.unwrap_or_default();
-        return Err(format!("Whisper API error: {}", err_text));
-    }
-
-    let json_val = res.json::<serde_json::Value>().await
-        .map_err(|e| format!("Parse Whisper response failed: {}", e))?;
-
-    let text = json_val["text"].as_str().unwrap_or("").trim().to_string();
-    Ok(text)
 }
 
 #[tauri::command]
@@ -8655,6 +7861,43 @@ fn dispatch_parsed_action(action: &str, target: &str, reply: String) -> (Option<
             Some(err),
         ),
     }
+}
+
+async fn call_model_router(
+    client: &reqwest::Client,
+    prompt: &str,
+    system_prompt: &str,
+    task: &str,
+    image_b64: Option<String>,
+    max_tokens: u32,
+) -> Result<serde_json::Value, String> {
+    let image_mime_type = if image_b64.is_some() { "image/bmp" } else { "image/jpeg" };
+    let response = client
+        .post("http://127.0.0.1:5008/chat")
+        .timeout(Duration::from_secs(90))
+        .json(&serde_json::json!({
+            "prompt": prompt,
+            "system_prompt": system_prompt,
+            "task": task,
+            "image_b64": image_b64,
+            "image_mime_type": image_mime_type,
+            "max_tokens": max_tokens,
+        }))
+        .send()
+        .await
+        .map_err(|error| format!("Central model router request failed: {}", error))?;
+    let status = response.status();
+    let payload = response
+        .json::<serde_json::Value>()
+        .await
+        .map_err(|error| format!("Central model router returned invalid JSON: {}", error))?;
+    if !status.is_success() || !payload["ok"].as_bool().unwrap_or(false) {
+        return Err(payload["error"]
+            .as_str()
+            .map(str::to_string)
+            .unwrap_or_else(|| format!("Central model router returned HTTP {}", status)));
+    }
+    Ok(payload)
 }
 
 #[tauri::command]
@@ -8778,7 +8021,7 @@ async fn ask_jarvis(
         return handle_developer_code(prompt_clean, &state, start_time).await;
     }
 
-    // Query Auto-Failover Multi-Model Fleet (Groq LPUs + Local Ollama Failsafe)
+    // Route all AI generation through the centralized dynamic model selector.
     let client = &state.http_client;
     let complete_context = build_jarvis_complete_context(&state).await;
     let conv_context = conversation_memory::build_context_snippet(prompt_clean, 2, 2);
@@ -8816,859 +8059,69 @@ Rules:
         temporal_and_memory
     );
 
-    let nvidia_key = get_nvidia_api_key();
-    let gemini_key = get_gemini_api_key();
-    let groq_key = get_groq_api_key();
-    let oneai_key = get_oneai_api_key();
-
-    // Dynamic candidates built from live discovered models + runtime speed/latency stats
-    let stats_map = state.model_stats.lock().map(|m| m.clone()).unwrap_or_default();
-    let discovered = discover_models_dynamic(false).await;
-    let effective_speed = |id: &str, provider: &str, status: &str| -> f32 {
-        if status == "OFFLINE" {
-            return 0.0;
-        }
-        match stats_map.get(id) {
-            Some(s) if s.latency_ms >= 9000 => 0.1, // Failed (401/404/503/timeout)
-            Some(s) if s.latency_ms >= 3000 => 1.0, // Too slow / late response
-            Some(s) if s.speed_tok_s > 0.0 => s.speed_tok_s,
-            _ => match provider {
-                "GROQ LPU" => 260.0,
-                "GOOGLE GEMINI" => 240.0,
-                "NVIDIA NIM" => 185.0,
-                "ONEAI" if id.contains("stepaudio") => 86.0,
-                "ONEAI" if id.contains("deepseek") => 56.0,
-                "ONEAI" if id.contains("minimax") => 43.0,
-                "ONEAI" if id.contains("luna") => 34.0,
-                "ONEAI" if id.contains("qwen") => 29.0,
-                "ONEAI" if id.contains("nemotron") => 17.0,
-                _ => 15.0,
-            },
-        }
-    };
-
-    let capability_bonus = |id: &str| -> f32 {
-        let l = id.to_lowercase();
-        if l.contains("llama-3.3") || l.contains("70b") || l.contains("120b") || l.contains("35b") || l.contains("qwen3.6") {
-            8.0
-        } else if l.contains("qwen3.8") || l.contains("27b") || l.contains("26b") || l.contains("gemma4") || l.contains("gemini-2.5") || l.contains("gemini-3") {
-            6.0
-        } else if l.contains("20b") || l.contains("qwen") || l.contains("gemini") {
-            4.0
-        } else {
-            2.0
-        }
-    };
-
-    let mut candidates: Vec<(String, String, String, String, u32, f32)> = discovered
-        .into_iter()
-        .filter(|m| {
-            if m.status == "OFFLINE" {
-                return false;
-            }
-            let lat = stats_map
-                .get(&m.id)
-                .map(|s| if s.latency_ms > 0 { s.latency_ms } else { m.probe_latency_ms })
-                .unwrap_or(m.probe_latency_ms);
-            lat <= 1500
-        })
-        .map(|m| {
-            let lat = stats_map
-                .get(&m.id)
-                .map(|s| if s.latency_ms > 0 { s.latency_ms } else { m.probe_latency_ms })
-                .unwrap_or(m.probe_latency_ms);
-            let speed_bonus = effective_speed(&m.id, &m.provider, &m.status) * 10.0;
-            let latency_penalty = lat as f32 / 100.0;
-            let spd = speed_bonus + capability_bonus(&m.id) - latency_penalty;
-            let prov = if m.provider.contains("OLLAMA") { "LOCAL OLLAMA".to_string() } else { m.provider };
-            (m.id, prov, m.parameter_size, m.quantization, m.context_length, spd)
-        })
-        .collect();
-
-    if candidates.is_empty() {
-        candidates.push((get_ollama_model_name(), "LOCAL OLLAMA".to_string(), "Local".to_string(), "Q4_K_M".to_string(), 131072, 15.0));
-    }
-
-    // Sort strictly by speed descending: highest speed first
-    candidates.sort_by(|a, b| b.5.partial_cmp(&a.5).unwrap_or(std::cmp::Ordering::Equal));
-
     let mode_norm = mode.as_deref().unwrap_or("system").trim().to_lowercase();
     let source_norm = source.as_deref().unwrap_or("text").trim().to_lowercase();
+    let mut provider_errors = Vec::new();
 
-    // Both modes share the same live performance ranking. P1 is assigned dynamically;
-    // fixed System/Agent/voice model assignments are intentionally removed.
-    let mode_target_model = candidates
-        .first()
-        .map(|candidate| candidate.0.clone())
-        .unwrap_or_default();
+    match call_model_router(client, prompt_clean, &system_prompt, "command", None, 220).await {
+        Ok(result) => {
+            let raw_text = result["reply"].as_str().unwrap_or("").trim();
+            if !raw_text.is_empty() {
+                let model_id = result["model"].as_str().unwrap_or("").to_string();
+                let latency_ms = start_time.elapsed().as_millis();
+                let prompt_tokens = result["prompt_tokens"].as_u64().unwrap_or(0) as u32;
+                let eval_tokens = result["completion_tokens"].as_u64().unwrap_or(0) as u32;
+                let total_tokens = prompt_tokens + eval_tokens;
+                let speed = result["speed_tok_s"].as_f64().unwrap_or(0.0) as f32;
+                let (action, target, reply) = parse_model_output(raw_text, prompt_clean);
+                let (action_label, reply_text, output_msg) = dispatch_parsed_action(&action, &target, reply);
 
-    let build_candidate_prompt = |model_id: &str, provider: &str| -> String {
-        let mode_label = if mode_norm == "agent" { "Agent Mode" } else { "System Mode" };
-        format!(
-            "{}\n\nRuntime Identity:\n- Active Mode: {} (input: {})\n- Active Model: {} ({})\n- If asked what model or mode you are using, state this exact Active Model and Active Mode.",
-            system_prompt, mode_label, source_norm, model_id, provider
-        )
-    };
-
-    // Consolidated AI Router: route through Python LLMRouter (port 5008) only if port is actually listening
-    let router_alive = tokio::time::timeout(
-        Duration::from_millis(50),
-        tokio::net::TcpStream::connect("127.0.0.1:5008")
-    ).await.map(|r| r.is_ok()).unwrap_or(false);
-
-    if router_alive {
-        let router_prompt = build_candidate_prompt(&mode_target_model, "LLMRouter");
-        if let Ok(router_res) = client
-            .post("http://127.0.0.1:5008/chat")
-            .timeout(Duration::from_millis(10000))
-            .json(&serde_json::json!({
-                "prompt": prompt_clean,
-                "system_prompt": router_prompt,
-                "model_override": mode_target_model
-            }))
-            .send()
-            .await
-        {
-        if router_res.status().is_success() {
-            if let Ok(r_json) = router_res.json::<serde_json::Value>().await {
-                if let Some(raw_text) = r_json["reply"].as_str() {
-                    if !raw_text.trim().is_empty() && !raw_text.contains("Reasoning engine unavailable") {
-                        let latency_ms = start_time.elapsed().as_millis();
-                        let (action, target, reply) = parse_model_output(raw_text, prompt_clean);
-                        let (action_label, reply_text, output_msg) = dispatch_parsed_action(&action, &target, reply);
-                        conversation_memory::log_turn(prompt_clean, &reply_text, &action, &mode_target_model, &mode_norm, &source_norm);
-                        let mut words: Vec<String> = prompt_clean.split_whitespace().map(|s| s.to_string()).collect();
-                        words.push("→".to_string());
-                        for w in reply_text.split_whitespace() {
-                            words.push(w.to_string());
-                            let _ = app.emit("jarvis://stream_token", format!("{} ", w));
-                        }
-                        let _ = app.emit("jarvis://stream_end", ());
-                        return Ok(JarvisResponse {
-                            reply: reply_text,
-                            action: action_label,
-                            command: if !target.is_empty() { Some(target) } else { None },
-                            output: output_msg,
-                            latency_ms,
-                            prompt_tokens: 0,
-                            eval_tokens: 0,
-                            total_tokens: 0,
-                            tokens_per_sec: 0.0,
-                            model_name: format!("{} (LLMRouter)", mode_target_model.to_uppercase()),
-                            token_words: words,
-                        });
+                if !model_id.is_empty() {
+                    if let Ok(mut active) = state.active_model_id.lock() {
+                        *active = model_id.clone();
                     }
-                }
-            }
-        }
-        }
-    }
-
-    let mut provider_errors: Vec<String> = Vec::new();
-
-    for (model_id, provider, param_size, quant, ctx_len, _) in candidates {
-        // -------------------------------------------------------------
-        // TIER 0: ONEAI API GATEWAY (Primary Cloud when ONEAI_API_KEY is set)
-        // -------------------------------------------------------------
-        if provider == "ONEAI" {
-            if oneai_key.is_empty() {
-                continue;
-            }
-
-            let oneai_url = format!("{}/chat/completions", get_oneai_base_url().trim_end_matches('/'));
-            let candidate_prompt = build_candidate_prompt(&model_id, &provider);
-            let payload = serde_json::json!({
-                "model": model_id,
-                "messages": [
-                    { "role": "system", "content": candidate_prompt },
-                    { "role": "user", "content": prompt_clean }
-                ],
-                "temperature": 0.35,
-                "max_tokens": 220
-            });
-
-            let res = client
-                .post(&oneai_url)
-                .header("Authorization", format!("Bearer {}", oneai_key))
-                .header("Content-Type", "application/json")
-                .timeout(Duration::from_millis(6000))
-                .json(&payload)
-                .send()
-                .await;
-
-            match res {
-                Ok(response) if response.status().is_success() => {
-                    if let Ok(json_val) = response.json::<serde_json::Value>().await {
-                        let latency_ms = start_time.elapsed().as_millis();
-                        let prompt_tokens = json_val["usage"]["prompt_tokens"].as_u64().unwrap_or(0) as u32;
-                        let eval_tokens = json_val["usage"]["completion_tokens"].as_u64().unwrap_or(0) as u32;
-                        let total_tokens = prompt_tokens + eval_tokens;
-                        let tokens_per_sec = if latency_ms > 0 { (eval_tokens as f32) / (latency_ms as f32 / 1000.0) } else { 86.0 };
-
-                        if let Ok(mut mm) = state.model_metrics.lock() {
-                            mm.name = format!("{} (ONEAI)", model_id);
-                            mm.parameter_size = param_size.to_string();
-                            mm.quantization = quant.to_string();
-                            mm.context_length = ctx_len;
-                            mm.eval_tokens_per_sec = tokens_per_sec;
-                            mm.last_eval_count = eval_tokens;
-                            mm.last_prompt_eval_count = prompt_tokens;
-                            mm.last_latency_ms = latency_ms;
-                            mm.is_loaded = true;
-                        }
-
-                        if let Ok(mut stats) = state.model_stats.lock() {
-                            let entry = stats.entry(model_id.to_string()).or_default();
-                            entry.tokens_used += total_tokens as u64;
-                            entry.speed_tok_s = tokens_per_sec;
-                            entry.latency_ms = latency_ms;
-                        }
-
-                        if let Ok(mut act) = state.active_model_id.lock() {
-                            *act = model_id.to_string();
-                        }
-
-                        let raw_content = json_val["choices"][0]["message"]["content"]
-                            .as_str()
-                            .unwrap_or("")
-                            .trim()
-                            .to_string();
-
-                        if !raw_content.is_empty() {
-                            let (action, target, reply) = parse_model_output(&raw_content, prompt_clean);
-                            let (action_label, reply_text, output_msg) = dispatch_parsed_action(&action, &target, reply);
-                            conversation_memory::log_turn(prompt_clean, &reply_text, &action, &model_id, &mode_norm, &source_norm);
-
-                            let mut words: Vec<String> = prompt_clean.split_whitespace().map(|s| s.to_string()).collect();
-                            words.push("→".to_string());
-                            for w in reply_text.split_whitespace() {
-                                words.push(w.to_string());
-                                let _ = app.emit("jarvis://stream_token", format!("{} ", w));
-                            }
-                            let _ = app.emit("jarvis://stream_end", ());
-
-                            return Ok(JarvisResponse {
-                                reply: reply_text,
-                                action: action_label,
-                                command: if !target.is_empty() { Some(target) } else { None },
-                                output: output_msg,
-                                latency_ms,
-                                prompt_tokens,
-                                eval_tokens,
-                                total_tokens,
-                                tokens_per_sec,
-                                model_name: format!("{} (ONEAI Primary)", model_id),
-                                token_words: words,
-                            });
-                        }
+                    if let Ok(mut metrics) = state.model_metrics.lock() {
+                        metrics.name = model_id.clone();
+                        metrics.eval_tokens_per_sec = speed;
+                        metrics.last_eval_count = eval_tokens;
+                        metrics.last_prompt_eval_count = prompt_tokens;
+                        metrics.last_latency_ms = latency_ms;
+                        metrics.is_loaded = true;
                     }
-                    provider_errors.push(format!("ONEAI ({}): empty/invalid JSON", model_id));
-                }
-                Ok(response) => {
-                    let status = response.status();
                     if let Ok(mut stats) = state.model_stats.lock() {
-                        let entry = stats.entry(model_id.to_string()).or_default();
-                        entry.latency_ms = 9999;
-                    }
-                    provider_errors.push(format!("ONEAI ({}): HTTP {}", model_id, status));
-                }
-                Err(e) => {
-                    if let Ok(mut stats) = state.model_stats.lock() {
-                        let entry = stats.entry(model_id.to_string()).or_default();
-                        entry.latency_ms = 9999;
-                    }
-                    provider_errors.push(format!("ONEAI ({}): {}", model_id, e));
-                }
-            }
-            continue;
-        }
-        // -------------------------------------------------------------
-        // TIER 1: NVIDIA NIM (Llama 3.3 70B Primary)
-        // -------------------------------------------------------------
-        if provider == "NVIDIA NIM" {
-            if nvidia_key.is_empty() {
-                continue;
-            }
-
-            let nvidia_url = format!("{}/chat/completions", get_nvidia_base_url().trim_end_matches('/'));
-            let candidate_prompt = build_candidate_prompt(&model_id, &provider);
-            let payload = serde_json::json!({
-                "model": model_id,
-                "messages": [
-                    { "role": "system", "content": candidate_prompt },
-                    { "role": "user", "content": prompt_clean }
-                ],
-                "temperature": 0.35,
-                "max_tokens": 200,
-                "response_format": { "type": "json_object" }
-            });
-
-            let res = client
-                .post(&nvidia_url)
-                .header("Authorization", format!("Bearer {}", nvidia_key))
-                .header("Content-Type", "application/json")
-                .timeout(Duration::from_millis(12000))
-                .json(&payload)
-                .send()
-                .await;
-
-            if let Ok(response) = res {
-                if response.status().is_success() {
-                    if let Ok(json_val) = response.json::<serde_json::Value>().await {
-                        let latency_ms = start_time.elapsed().as_millis();
-                        let prompt_tokens = json_val["usage"]["prompt_tokens"].as_u64().unwrap_or(0) as u32;
-                        let eval_tokens = json_val["usage"]["completion_tokens"].as_u64().unwrap_or(0) as u32;
-                        let total_tokens = prompt_tokens + eval_tokens;
-                        let tokens_per_sec = if latency_ms > 0 { (eval_tokens as f32) / (latency_ms as f32 / 1000.0) } else { 185.0 };
-
-                        if let Ok(mut mm) = state.model_metrics.lock() {
-                            mm.name = format!("{} (NVIDIA NIM)", model_id);
-                            mm.parameter_size = param_size.to_string();
-                            mm.quantization = quant.to_string();
-                            mm.context_length = ctx_len;
-                            mm.eval_tokens_per_sec = tokens_per_sec;
-                            mm.last_eval_count = eval_tokens;
-                            mm.last_prompt_eval_count = prompt_tokens;
-                            mm.last_latency_ms = latency_ms;
-                            mm.is_loaded = true;
-                        }
-
-                        if let Ok(mut stats) = state.model_stats.lock() {
-                            let entry = stats.entry(model_id.to_string()).or_default();
-                            entry.tokens_used += total_tokens as u64;
-                            entry.speed_tok_s = tokens_per_sec;
-                            entry.latency_ms = latency_ms;
-                        }
-
-                        if let Ok(mut act) = state.active_model_id.lock() {
-                            *act = model_id.to_string();
-                        }
-
-                        let raw_content = json_val["choices"][0]["message"]["content"]
-                            .as_str()
-                            .unwrap_or("")
-                            .trim()
-                            .to_string();
-
-                        let (action, target, reply) = parse_model_output(&raw_content, prompt_clean);
-                        let (action_label, reply_text, output_msg) = dispatch_parsed_action(&action, &target, reply);
-                        conversation_memory::log_turn(prompt_clean, &reply_text, &action, &model_id, &mode_norm, &source_norm);
-
-                        let mut words: Vec<String> = prompt_clean.split_whitespace().map(|s| s.to_string()).collect();
-                        words.push("→".to_string());
-                        for w in reply_text.split_whitespace() {
-                            words.push(w.to_string());
-                            let _ = app.emit("jarvis://stream_token", format!("{} ", w));
-                        }
-                        let _ = app.emit("jarvis://stream_end", ());
-
-                        return Ok(JarvisResponse {
-                            reply: reply_text,
-                            action: action_label,
-                            command: if !target.is_empty() { Some(target) } else { None },
-                            output: output_msg,
-                            latency_ms,
-                            prompt_tokens,
-                            eval_tokens,
-                            total_tokens,
-                            tokens_per_sec,
-                            model_name: format!("{} (NVIDIA NIM Primary)", model_id),
-                            token_words: words,
-                        });
+                        let entry = stats.entry(model_id.clone()).or_default();
+                        entry.tokens_used += total_tokens as u64;
+                        entry.speed_tok_s = speed;
+                        entry.latency_ms = latency_ms;
                     }
                 }
-            }
-        }
-        // -------------------------------------------------------------
-        // TIER 2: GOOGLE GEMINI FLASH (Cloud Backup)
-        // -------------------------------------------------------------
-        else if provider == "GOOGLE GEMINI" {
-            if gemini_key.is_empty() {
-                continue;
-            }
 
-            let mut gemini_candidates = vec![model_id.clone()];
-            for fb in ["gemini-3.5-flash-lite", "gemini-flash-lite-latest"] {
-                if !gemini_candidates.iter().any(|c| c == fb) {
-                    gemini_candidates.push(fb.to_string());
+                conversation_memory::log_turn(prompt_clean, &reply_text, &action, &model_id, &mode_norm, &source_norm);
+                let mut words: Vec<String> = prompt_clean.split_whitespace().map(str::to_string).collect();
+                words.push("?".to_string());
+                for word in reply_text.split_whitespace() {
+                    words.push(word.to_string());
+                    let _ = app.emit("jarvis://stream_token", format!("{} ", word));
                 }
-            }
+                let _ = app.emit("jarvis://stream_end", ());
 
-            for chosen_gemini_model in gemini_candidates {
-                let candidate_prompt = build_candidate_prompt(&chosen_gemini_model, &provider);
-                let gemini_payload = serde_json::json!({
-                    "contents": [
-                        { "parts": [{ "text": format!("{}\n\nUser instruction: {}", candidate_prompt, prompt_clean) }] }
-                    ],
-                    "generationConfig": {
-                        "temperature": 0.35,
-                        "maxOutputTokens": 200,
-                        "responseMimeType": "application/json"
-                    }
+                return Ok(JarvisResponse {
+                    reply: reply_text,
+                    action: action_label,
+                    command: if target.is_empty() { None } else { Some(target) },
+                    output: output_msg,
+                    latency_ms,
+                    prompt_tokens,
+                    eval_tokens,
+                    total_tokens,
+                    tokens_per_sec: speed,
+                    model_name: model_id,
+                    token_words: words,
                 });
-                let gemini_url = format!(
-                    "https://generativelanguage.googleapis.com/v1beta/models/{}:generateContent?key={}",
-                    chosen_gemini_model, gemini_key
-                );
-
-                let res = client
-                    .post(&gemini_url)
-                    .header("Content-Type", "application/json")
-                    .timeout(Duration::from_millis(12000))
-                    .json(&gemini_payload)
-                    .send()
-                    .await;
-
-                if let Ok(response) = res {
-                    if response.status().is_success() {
-                        if let Ok(json_val) = response.json::<serde_json::Value>().await {
-                            if let Some(raw_text) = json_val["candidates"][0]["content"]["parts"][0]["text"].as_str() {
-                                let latency_ms = start_time.elapsed().as_millis();
-                                let prompt_tokens = json_val["usageMetadata"]["promptTokenCount"].as_u64().unwrap_or(0) as u32;
-                                let eval_tokens = json_val["usageMetadata"]["candidatesTokenCount"].as_u64().unwrap_or(0) as u32;
-                                let total_tokens = prompt_tokens + eval_tokens;
-                                let tokens_per_sec = if latency_ms > 0 && eval_tokens > 0 { (eval_tokens as f32) / (latency_ms as f32 / 1000.0) } else { 0.0 };
-
-                                if let Ok(mut mm) = state.model_metrics.lock() {
-                                    mm.name = format!("{} (Gemini Flash)", chosen_gemini_model);
-                                    mm.parameter_size = param_size.to_string();
-                                    mm.quantization = quant.to_string();
-                                    mm.context_length = ctx_len;
-                                    mm.eval_tokens_per_sec = tokens_per_sec;
-                                    mm.last_eval_count = eval_tokens;
-                                    mm.last_prompt_eval_count = prompt_tokens;
-                                    mm.last_latency_ms = latency_ms;
-                                    mm.is_loaded = true;
-                                }
-
-                                if let Ok(mut stats) = state.model_stats.lock() {
-                                    let entry = stats.entry(chosen_gemini_model.to_string()).or_default();
-                                    entry.tokens_used += total_tokens as u64;
-                                    entry.speed_tok_s = tokens_per_sec;
-                                    entry.latency_ms = latency_ms;
-                                }
-
-                                if let Ok(mut act) = state.active_model_id.lock() {
-                                    *act = chosen_gemini_model.to_string();
-                                }
-
-                                let (action, target, reply) = parse_model_output(raw_text.trim(), prompt_clean);
-                                let (action_label, reply_text, output_msg) = dispatch_parsed_action(&action, &target, reply);
-                                conversation_memory::log_turn(prompt_clean, &reply_text, &action, &chosen_gemini_model, &mode_norm, &source_norm);
-
-                                let mut words: Vec<String> = prompt_clean.split_whitespace().map(|s| s.to_string()).collect();
-                                words.push("→".to_string());
-                                for w in reply_text.split_whitespace() {
-                                    words.push(w.to_string());
-                                    let _ = app.emit("jarvis://stream_token", format!("{} ", w));
-                                }
-                                let _ = app.emit("jarvis://stream_end", ());
-
-                                return Ok(JarvisResponse {
-                                    reply: reply_text,
-                                    action: action_label,
-                                    command: if !target.is_empty() { Some(target) } else { None },
-                                    output: output_msg,
-                                    latency_ms,
-                                    prompt_tokens,
-                                    eval_tokens,
-                                    total_tokens,
-                                    tokens_per_sec,
-                                    model_name: format!("{} (Gemini Flash Cloud Backup)", chosen_gemini_model),
-                                    token_words: words,
-                                });
-                            }
-                        }
-                    }
-                }
-                if let Ok(mut stats) = state.model_stats.lock() {
-                    let entry = stats.entry(chosen_gemini_model.to_string()).or_default();
-                    entry.speed_tok_s = 0.0;
-                    entry.latency_ms = 9999;
-                }
             }
+            provider_errors.push("Central model router returned an empty reply".to_string());
         }
-        // -------------------------------------------------------------
-        // CLOUD LPU: GROQ (Optional Backup)
-        // -------------------------------------------------------------
-        else if provider == "GROQ LPU" {
-            if groq_key.is_empty() {
-                continue;
-            }
-
-            let candidate_prompt = build_candidate_prompt(&model_id, &provider);
-            let groq_payload = serde_json::json!({
-                "model": model_id,
-                "messages": [
-                    { "role": "system", "content": candidate_prompt },
-                    { "role": "user", "content": prompt_clean }
-                ],
-                "temperature": 0.35,
-                "max_tokens": 200,
-                "response_format": { "type": "json_object" }
-            });
-
-            let res = client
-                .post(GROQ_CHAT_URL)
-                .header("Authorization", format!("Bearer {}", groq_key))
-                .header("Content-Type", "application/json")
-                .timeout(Duration::from_millis(10000))
-                .json(&groq_payload)
-                .send()
-                .await;
-
-            if let Ok(response) = res {
-                if response.status().is_success() {
-                    if let Ok(json_val) = response.json::<serde_json::Value>().await {
-                        let latency_ms = start_time.elapsed().as_millis();
-                        let prompt_tokens = json_val["usage"]["prompt_tokens"].as_u64().unwrap_or(0) as u32;
-                        let eval_tokens = json_val["usage"]["completion_tokens"].as_u64().unwrap_or(0) as u32;
-                        let completion_time = json_val["usage"]["completion_time"].as_f64().unwrap_or(0.0);
-                        let total_tokens = prompt_tokens + eval_tokens;
-
-                        let tokens_per_sec = if completion_time > 0.0 {
-                            eval_tokens as f32 / completion_time as f32
-                        } else if latency_ms > 0 && eval_tokens > 0 {
-                            (eval_tokens as f32) / (latency_ms as f32 / 1000.0)
-                        } else {
-                            0.0
-                        };
-
-                        if let Ok(mut mm) = state.model_metrics.lock() {
-                            mm.name = model_id.to_string();
-                            mm.parameter_size = param_size.to_string();
-                            mm.quantization = quant.to_string();
-                            mm.context_length = ctx_len;
-                            mm.eval_tokens_per_sec = tokens_per_sec;
-                            mm.last_eval_count = eval_tokens;
-                            mm.last_prompt_eval_count = prompt_tokens;
-                            mm.last_latency_ms = latency_ms;
-                            mm.is_loaded = true;
-                        }
-
-                        if let Ok(mut stats) = state.model_stats.lock() {
-                            let entry = stats.entry(model_id.to_string()).or_default();
-                            entry.tokens_used += total_tokens as u64;
-                            entry.speed_tok_s = tokens_per_sec;
-                            entry.latency_ms = latency_ms;
-                        }
-
-                        if let Ok(mut act) = state.active_model_id.lock() {
-                            *act = model_id.to_string();
-                        }
-
-                        let raw_content = json_val["choices"][0]["message"]["content"]
-                            .as_str()
-                            .unwrap_or("")
-                            .trim()
-                            .to_string();
-
-                        let (action, target, reply) = parse_model_output(&raw_content, prompt_clean);
-                        let (action_label, reply_text, output_msg) = dispatch_parsed_action(&action, &target, reply);
-                        conversation_memory::log_turn(prompt_clean, &reply_text, &action, &model_id, &mode_norm, &source_norm);
-
-                        let mut words: Vec<String> = prompt_clean.split_whitespace().map(|s| s.to_string()).collect();
-                        words.push("→".to_string());
-                        for w in reply_text.split_whitespace() {
-                            words.push(w.to_string());
-                            let _ = app.emit("jarvis://stream_token", format!("{} ", w));
-                        }
-                        let _ = app.emit("jarvis://stream_end", ());
-
-                        return Ok(JarvisResponse {
-                            reply: reply_text,
-                            action: action_label,
-                            command: if !target.is_empty() { Some(target) } else { None },
-                            output: output_msg,
-                            latency_ms,
-                            prompt_tokens,
-                            eval_tokens,
-                            total_tokens,
-                            tokens_per_sec,
-                            model_name: model_id.to_string(),
-                            token_words: words,
-                        });
-                    }
-                }
-            }
-            if let Ok(mut stats) = state.model_stats.lock() {
-                let entry = stats.entry(model_id.to_string()).or_default();
-                entry.speed_tok_s = 0.0;
-                entry.latency_ms = 9999;
-            }
-        }
-        // -------------------------------------------------------------
-        // CLOUD LPU: GROQ (Optional Backup)
-        // -------------------------------------------------------------
-        else if provider == "GROQ LPU" {
-            if groq_key.is_empty() {
-                continue;
-            }
-
-            let candidate_prompt = build_candidate_prompt(&model_id, &provider);
-            let groq_payload = serde_json::json!({
-                "model": model_id,
-                "messages": [
-                    { "role": "system", "content": candidate_prompt },
-                    { "role": "user", "content": prompt_clean }
-                ],
-                "temperature": 0.35,
-                "max_tokens": 200,
-                "response_format": { "type": "json_object" }
-            });
-
-            let res = client
-                .post(GROQ_CHAT_URL)
-                .header("Authorization", format!("Bearer {}", groq_key))
-                .header("Content-Type", "application/json")
-                .timeout(Duration::from_millis(10000))
-                .json(&groq_payload)
-                .send()
-                .await;
-
-            if let Ok(response) = res {
-                if response.status().is_success() {
-                    if let Ok(json_val) = response.json::<serde_json::Value>().await {
-                        let latency_ms = start_time.elapsed().as_millis();
-                        let prompt_tokens = json_val["usage"]["prompt_tokens"].as_u64().unwrap_or(0) as u32;
-                        let eval_tokens = json_val["usage"]["completion_tokens"].as_u64().unwrap_or(0) as u32;
-                        let completion_time = json_val["usage"]["completion_time"].as_f64().unwrap_or(0.0);
-                        let total_tokens = prompt_tokens + eval_tokens;
-
-                        let tokens_per_sec = if completion_time > 0.0 {
-                            eval_tokens as f32 / completion_time as f32
-                        } else if latency_ms > 0 && eval_tokens > 0 {
-                            (eval_tokens as f32) / (latency_ms as f32 / 1000.0)
-                        } else {
-                            0.0
-                        };
-
-                        if let Ok(mut mm) = state.model_metrics.lock() {
-                            mm.name = model_id.to_string();
-                            mm.parameter_size = param_size.to_string();
-                            mm.quantization = quant.to_string();
-                            mm.context_length = ctx_len;
-                            mm.eval_tokens_per_sec = tokens_per_sec;
-                            mm.last_eval_count = eval_tokens;
-                            mm.last_prompt_eval_count = prompt_tokens;
-                            mm.last_latency_ms = latency_ms;
-                            mm.is_loaded = true;
-                        }
-
-                        if let Ok(mut stats) = state.model_stats.lock() {
-                            let entry = stats.entry(model_id.to_string()).or_default();
-                            entry.tokens_used += total_tokens as u64;
-                            entry.speed_tok_s = tokens_per_sec;
-                            entry.latency_ms = latency_ms;
-                        }
-
-                        if let Ok(mut act) = state.active_model_id.lock() {
-                            *act = model_id.to_string();
-                        }
-
-                        let raw_content = json_val["choices"][0]["message"]["content"]
-                            .as_str()
-                            .unwrap_or("")
-                            .trim()
-                            .to_string();
-
-                        let (action, target, reply) = parse_model_output(&raw_content, prompt_clean);
-                        let (action_label, reply_text, output_msg) = dispatch_parsed_action(&action, &target, reply);
-                        conversation_memory::log_turn(prompt_clean, &reply_text, &action, &model_id, &mode_norm, &source_norm);
-
-                        let mut words: Vec<String> = prompt_clean.split_whitespace().map(|s| s.to_string()).collect();
-                        words.push("→".to_string());
-                        for w in reply_text.split_whitespace() {
-                            words.push(w.to_string());
-                            let _ = app.emit("jarvis://stream_token", format!("{} ", w));
-                        }
-                        let _ = app.emit("jarvis://stream_end", ());
-
-                        return Ok(JarvisResponse {
-                            reply: reply_text,
-                            action: action_label,
-                            command: if !target.is_empty() { Some(target) } else { None },
-                            output: output_msg,
-                            latency_ms,
-                            prompt_tokens,
-                            eval_tokens,
-                            total_tokens,
-                            tokens_per_sec,
-                            model_name: model_id.to_string(),
-                            token_words: words,
-                        });
-                    }
-                }
-            }
-            if let Ok(mut stats) = state.model_stats.lock() {
-                let entry = stats.entry(model_id.to_string()).or_default();
-                entry.speed_tok_s = 0.0;
-                entry.latency_ms = 9999;
-            }
-        } else {
-            // Ollama candidate (Streaming + First-Token Timeout + 1x Retry on primary)
-            let mod_to_use = model_id.as_str();
-            let max_attempts = if mod_to_use == mode_target_model.as_str() { 2 } else { 1 };
-            let first_token_ms: u64 = if mod_to_use.contains("3b") { 6000 } else { 12000 };
-            let candidate_prompt = build_candidate_prompt(mod_to_use, &provider);
-            let ollama_payload = serde_json::json!({
-                "model": mod_to_use,
-                "messages": [
-                    { "role": "system", "content": candidate_prompt },
-                    { "role": "user", "content": prompt_clean }
-                ],
-                "think": false,
-                "options": {
-                    "temperature": 0.35,
-                    "num_predict": 220,
-                    "num_thread": 10
-                },
-                "keep_alive": "-1",
-                "stream": true
-            });
-
-            for _attempt in 0..max_attempts {
-                let req = client
-                    .post(get_ollama_chat_url())
-                    .timeout(Duration::from_secs(35));
-                let req = add_navi_headers(req);
-
-                let res = tokio::time::timeout(
-                    Duration::from_millis(first_token_ms),
-                    req.json(&ollama_payload).send(),
-                )
-                .await;
-
-                if let Ok(Ok(mut response)) = res {
-                    if response.status().is_success() {
-                        let mut raw_content = String::new();
-                        let mut line_buf = String::new();
-                        let mut eval_count: u32 = 0;
-                        let mut eval_duration: u64 = 0;
-                        let mut prompt_eval_count: u32 = 0;
-                        let mut got_first_token = false;
-                        let mut stream_failed = false;
-
-                        loop {
-                            let chunk_timeout = if got_first_token {
-                                Duration::from_secs(12)
-                            } else {
-                                Duration::from_millis(first_token_ms)
-                            };
-                            match tokio::time::timeout(chunk_timeout, response.chunk()).await {
-                                Ok(Ok(Some(bytes))) => {
-                                    got_first_token = true;
-                                    line_buf.push_str(&String::from_utf8_lossy(&bytes));
-                                    while let Some(nl) = line_buf.find('\n') {
-                                        let line = line_buf[..nl].trim().to_string();
-                                        line_buf = line_buf[nl + 1..].to_string();
-                                        if line.is_empty() {
-                                            continue;
-                                        }
-                                        if let Ok(j) = serde_json::from_str::<serde_json::Value>(&line) {
-                                            if let Some(tok) = j["message"]["content"].as_str() {
-                                                raw_content.push_str(tok);
-                                            }
-                                            if j["done"].as_bool().unwrap_or(false) {
-                                                eval_count = j["eval_count"].as_u64().unwrap_or(eval_count as u64) as u32;
-                                                eval_duration = j["eval_duration"].as_u64().unwrap_or(eval_duration);
-                                                prompt_eval_count = j["prompt_eval_count"].as_u64().unwrap_or(prompt_eval_count as u64) as u32;
-                                            }
-                                        }
-                                    }
-                                }
-                                Ok(Ok(None)) => break,
-                                _ => {
-                                    stream_failed = !got_first_token;
-                                    break;
-                                }
-                            }
-                        }
-
-                        if !line_buf.trim().is_empty() {
-                            if let Ok(j) = serde_json::from_str::<serde_json::Value>(line_buf.trim()) {
-                                if let Some(tok) = j["message"]["content"].as_str() {
-                                    raw_content.push_str(tok);
-                                }
-                                if j["done"].as_bool().unwrap_or(false) {
-                                    eval_count = j["eval_count"].as_u64().unwrap_or(eval_count as u64) as u32;
-                                    eval_duration = j["eval_duration"].as_u64().unwrap_or(eval_duration);
-                                    prompt_eval_count = j["prompt_eval_count"].as_u64().unwrap_or(prompt_eval_count as u64) as u32;
-                                }
-                            }
-                        }
-
-                        let raw_trimmed = raw_content.trim().to_string();
-                        if !stream_failed && !raw_trimmed.is_empty() {
-                            let latency_ms = start_time.elapsed().as_millis();
-                            let tokens_per_sec = if eval_duration > 0 {
-                                eval_count as f32 / (eval_duration as f32 / 1_000_000_000.0)
-                            } else if latency_ms > 0 && eval_count > 0 {
-                                eval_count as f32 / (latency_ms as f32 / 1000.0)
-                            } else {
-                                0.0
-                            };
-                            let total_tokens = prompt_eval_count + eval_count;
-
-                            if let Ok(mut mm) = state.model_metrics.lock() {
-                                mm.name = format!("{} (LOCAL)", model_id);
-                                mm.parameter_size = param_size.to_string();
-                                mm.quantization = quant.to_string();
-                                mm.context_length = ctx_len;
-                                mm.eval_tokens_per_sec = tokens_per_sec;
-                                mm.last_eval_count = eval_count;
-                                mm.last_prompt_eval_count = prompt_eval_count;
-                                mm.last_latency_ms = latency_ms;
-                                mm.is_loaded = true;
-                            }
-
-                            if let Ok(mut stats) = state.model_stats.lock() {
-                                let entry = stats.entry(model_id.to_string()).or_default();
-                                entry.tokens_used += total_tokens as u64;
-                                entry.speed_tok_s = tokens_per_sec;
-                                entry.latency_ms = latency_ms;
-                            }
-
-                            if let Ok(mut act) = state.active_model_id.lock() {
-                                *act = model_id.to_string();
-                            }
-
-                            let (action, target, reply) = parse_model_output(&raw_trimmed, prompt_clean);
-                            let (action_label, reply_text, output_msg) = dispatch_parsed_action(&action, &target, reply);
-                            conversation_memory::log_turn(prompt_clean, &reply_text, &action, &model_id, &mode_norm, &source_norm);
-
-                            let mut words: Vec<String> = prompt_clean.split_whitespace().map(|s| s.to_string()).collect();
-                            words.push("→".to_string());
-                            for w in reply_text.split_whitespace() {
-                                words.push(w.to_string());
-                                let _ = app.emit("jarvis://stream_token", format!("{} ", w));
-                            }
-                            let _ = app.emit("jarvis://stream_end", ());
-
-                            return Ok(JarvisResponse {
-                                reply: reply_text,
-                                action: action_label,
-                                command: if !target.is_empty() { Some(target) } else { None },
-                                output: output_msg,
-                                latency_ms,
-                                prompt_tokens: prompt_eval_count,
-                                eval_tokens: eval_count,
-                                total_tokens,
-                                tokens_per_sec,
-                                model_name: format!("{} (LOCAL)", model_id),
-                                token_words: words,
-                            });
-                        }
-                    } else {
-                        provider_errors.push(format!("Ollama {} HTTP {}", mod_to_use, response.status()));
-                    }
-                } else if res.is_err() {
-                    provider_errors.push(format!("Ollama {} timed out after {}ms", mod_to_use, first_token_ms));
-                } else {
-                    provider_errors.push(format!("Ollama {} unreachable", mod_to_use));
-                }
-            }
-        }
+        Err(error) => provider_errors.push(error),
     }
 
     // Single fallback if all models timed out or were offline
@@ -9702,7 +8155,7 @@ Rules:
             eval_tokens: 6,
             total_tokens: 12,
             tokens_per_sec: 14.0,
-            model_name: format!("{} (LOCAL FAILOVER)", get_ollama_model_name().to_uppercase()),
+            model_name: "Local action fast path".to_string(),
             token_words: vec![fallback_act.into(), fallback_tgt],
         });
     }
@@ -9879,12 +8332,6 @@ fn recover_failed_component(name: &str) -> bool {
             );
             true
         }
-        "ollama" => {
-            let cmd = silent_command("ollama");
-            let mut c = cmd;
-            c.arg("serve");
-            spawn_managed_child(c).is_ok()
-        }
         _ => false,
     }
 }
@@ -9896,17 +8343,24 @@ fn run_system_diagnostics(auto_recover: Option<bool>) -> serde_json::Value {
         .timeout(Duration::from_millis(900))
         .build()
         .ok();
-    let probes = [
-        ("neural_tts", "http://127.0.0.1:5000/health", "Check scripts/neural_tts_service.py on port 5000."),
-        ("pipecat_voice", "http://127.0.0.1:5007/health", "Check voice/pipecat_voice_agent.py and microphone."),
-        ("ai_router", "http://127.0.0.1:5008/health", "Check core/llm_client.py --serve 5008."),
-        ("memory_manager", "http://127.0.0.1:5008/memory/health", "Check central MemoryManager in core/llm_client.py."),
-        ("ollama", "http://127.0.0.1:11434/api/tags", "Start Ollama service for offline LLM fallback."),
+    let mut probes = vec![
+        ("neural_tts", "http://127.0.0.1:5000/health".to_string(), "Check scripts/neural_tts_service.py on port 5000."),
+        ("pipecat_voice", "http://127.0.0.1:5007/health".to_string(), "Check voice/pipecat_voice_agent.py and microphone."),
+        ("ai_router", "http://127.0.0.1:5008/health".to_string(), "Check core/llm_client.py --serve 5008."),
+        ("memory_manager", "http://127.0.0.1:5008/memory/health".to_string(), "Check central MemoryManager in core/llm_client.py."),
     ];
+    let ollama_base_url = get_ollama_base_url();
+    if !ollama_base_url.is_empty() {
+        probes.push((
+            "ollama",
+            format!("{}/api/tags", ollama_base_url),
+            "Check the configured local model service.",
+        ));
+    }
     let mut probe_results = serde_json::Map::new();
     let mut recovered_components = Vec::new();
     for (name, url, hint) in probes {
-        let mut entry = match client.as_ref().and_then(|c| c.get(url).send().ok()) {
+        let mut entry = match client.as_ref().and_then(|c| c.get(&url).send().ok()) {
             Some(resp) if resp.status().is_success() => {
                 let body = resp.json::<serde_json::Value>().ok();
                 serde_json::json!({ "status": "healthy", "details": body })
@@ -10320,9 +8774,10 @@ async fn get_system_telemetry(state: tauri::State<'_, AppState>) -> Result<Syste
     let mut remote_gpu_active = false;
 
     let ollama_base = get_ollama_base_url();
-    let is_remote_ollama = !ollama_base.contains("127.0.0.1") && !ollama_base.contains("localhost");
-    let configured_model = get_ollama_model_name();
-
+    let is_remote_ollama = !ollama_base.is_empty()
+        && !ollama_base.contains("127.0.0.1")
+        && !ollama_base.contains("localhost");
+    if !ollama_base.is_empty() {
     // Query Ollama /api/ps with NAVI headers
     let client = get_shared_discovery_client();
     let req = client.get(get_ollama_ps_url()).timeout(Duration::from_millis(500));
@@ -10332,7 +8787,7 @@ async fn get_system_telemetry(state: tauri::State<'_, AppState>) -> Result<Syste
         if let Ok(ps_json) = res.json::<serde_json::Value>().await {
             if let Some(models) = ps_json["models"].as_array() {
                 if let Some(first_model) = models.first() {
-                    let m_name = first_model["name"].as_str().unwrap_or(&configured_model);
+                    let m_name = first_model["name"].as_str().unwrap_or("");
                     let size_vram = first_model["size_vram"].as_f64().unwrap_or(0.0);
                     let total_size = first_model["size"].as_f64().unwrap_or(0.0);
                     let vram_bytes = if size_vram > 0.0 { size_vram } else { total_size };
@@ -10355,11 +8810,12 @@ async fn get_system_telemetry(state: tauri::State<'_, AppState>) -> Result<Syste
                         mm.memory_mb = (total_size / (1024.0 * 1024.0)).max(vram_gb as f64 * 1024.0);
                         mm.is_loaded = true;
                         mm.parameter_size = infer_param_size(m_name);
-                        mm.quantization = "Q4_K_M".to_string();
+                        mm.quantization = "Provider managed".to_string();
                     }
                 }
             }
         }
+    }
     }
 
     if !remote_gpu_active {
@@ -10403,7 +8859,7 @@ async fn get_system_telemetry(state: tauri::State<'_, AppState>) -> Result<Syste
                 .iter()
                 .find(|d| d.id == top_active.id)
                 .map(|d| d.context_length)
-                .unwrap_or(131_072);
+                .unwrap_or(0);
             mm.parameter_size = top_active.parameter_size.clone();
             mm.quantization = top_active.quantization.clone();
             mm.is_loaded = true;
@@ -10446,94 +8902,39 @@ fn build_filtered_models(
     stats_map: &HashMap<String, ModelRuntimeStats>,
     current_active_id: &str,
 ) -> (Vec<AvailableModelInfo>, String) {
-    let mut available_models: Vec<AvailableModelInfo> = discovered
+    let available_models = discovered
         .iter()
-        .filter_map(|d| {
-            if d.status == "OFFLINE" {
-                return None;
-            }
-            let st = stats_map.get(&d.id).cloned().unwrap_or_default();
-            let effective_latency = if st.latency_ms > 0 {
-                st.latency_ms
+        .filter(|model| model.status != "OFFLINE")
+        .enumerate()
+        .map(|(index, model)| {
+            let stats = stats_map.get(&model.id).cloned().unwrap_or_default();
+            let latency = if stats.latency_ms > 0 {
+                stats.latency_ms
             } else {
-                d.probe_latency_ms
+                model.probe_latency_ms
             };
-            Some(AvailableModelInfo {
-                id: d.id.clone(),
-                display_name: d.display_name.clone(),
-                provider: d.provider.clone(),
-                status: d.status.clone(),
-                priority: 0,
-                context_window: d.context_window.clone(),
-                tokens_used: st.tokens_used,
-                speed_tok_s: st.speed_tok_s,
-                latency_ms: effective_latency,
-                is_active: false,
-                parameter_size: d.parameter_size.clone(),
-                quantization: d.quantization.clone(),
-            })
-        })
-        .collect();
-
-    // Rank by measured throughput and latency; a small accuracy-quality bonus prevents
-    // tiny, fast models from displacing substantially stronger peers.
-    let model_score = |m: &AvailableModelInfo| -> f64 {
-        let speed = if m.speed_tok_s > 0.0 {
-            m.speed_tok_s as f64
-        } else {
-            match m.provider.as_str() {
-                "ONEAI" if m.id.contains("stepaudio") => 86.0,
-                "ONEAI" if m.id.contains("deepseek") => 56.0,
-                "ONEAI" if m.id.contains("minimax") => 43.0,
-                "ONEAI" if m.id.contains("luna") => 34.0,
-                "ONEAI" if m.id.contains("qwen") => 29.0,
-                "ONEAI" if m.id.contains("nemotron") => 17.0,
-                "LOCAL OLLAMA" if m.id.contains("llama3.2") => 25.0,
-                "LOCAL OLLAMA" if m.id.contains("gemma4") => 8.0,
-                "LOCAL OLLAMA" if m.id.contains("qwen3.6") => 6.0,
-                _ => 10.0,
+            AvailableModelInfo {
+                id: model.id.clone(),
+                display_name: model.display_name.clone(),
+                provider: model.provider.clone(),
+                status: if model.id == current_active_id { "ACTIVE" } else { model.status.as_str() }.to_string(),
+                priority: (index + 1) as u32,
+                context_window: model.context_window.clone(),
+                tokens_used: stats.tokens_used,
+                speed_tok_s: stats.speed_tok_s,
+                latency_ms: latency,
+                is_active: model.id == current_active_id,
+                parameter_size: model.parameter_size.clone(),
+                quantization: model.quantization.clone(),
             }
-        };
-        let latency_penalty = (m.latency_ms as f64).max(1.0) / 100.0;
-        let l = m.id.to_lowercase();
-        let accuracy_bonus = if l.contains("llama-3.3") || l.contains("70b") || l.contains("120b") || l.contains("qwen3.6") || l.contains("35b") {
-            8.0
-        } else if l.contains("qwen3.8") || l.contains("27b") || l.contains("gemma4") || l.contains("26b") || l.contains("gemini-3") || l.contains("gemini-2.5") {
-            6.0
-        } else if l.contains("stepaudio") || l.contains("deepseek") || l.contains("minimax") || l.contains("luna") {
-            4.0
-        } else {
-            2.0
-        };
-        speed * 10.0 - latency_penalty + accuracy_bonus
-    };
-    available_models.sort_by(|a, b| {
-        model_score(b).partial_cmp(&model_score(a)).unwrap_or(std::cmp::Ordering::Equal)
-    });
-
-    // Top 5 active fast models only
-    available_models.truncate(5);
-
-    for (idx, m) in available_models.iter_mut().enumerate() {
-        m.priority = (idx + 1) as u32;
-    }
-
-    let mut resolved_active_id = String::new();
-    let mut matched_idx = None;
-    if !current_active_id.is_empty() {
-        matched_idx = available_models.iter().position(|m| m.id == current_active_id);
-    }
-    if matched_idx.is_none() && !available_models.is_empty() {
-        matched_idx = Some(0);
-    }
-
-    if let Some(idx) = matched_idx {
-        available_models[idx].status = "ACTIVE".to_string();
-        available_models[idx].is_active = true;
-        resolved_active_id = available_models[idx].id.clone();
-    }
-
-    (available_models, resolved_active_id)
+        })
+        .collect::<Vec<_>>();
+    let active_id = available_models
+        .iter()
+        .find(|model| model.is_active)
+        .map(|model| model.id.clone())
+        .unwrap_or_default();
+    (available_models, active_id)
 }
 
 #[tauri::command]
@@ -10549,165 +8950,12 @@ async fn refresh_ai_models(state: tauri::State<'_, AppState>) -> Result<Vec<Avai
     let current_active_id = state.active_model_id.lock().map(|id| id.clone()).unwrap_or_default();
     let (available_models, resolved_active_id) = build_filtered_models(&discovered, &stats_map, &current_active_id);
 
-    if !resolved_active_id.is_empty() && resolved_active_id != current_active_id {
+    if !resolved_active_id.is_empty() {
         if let Ok(mut act) = state.active_model_id.lock() {
             *act = resolved_active_id.clone();
         }
-        if resolved_active_id.contains('/') == false {
-            let client = state.http_client.clone();
-            let model_id = resolved_active_id.clone();
-            tokio::spawn(async move {
-                let _ = client
-                    .post("http://127.0.0.1:5008/models/switch")
-                    .json(&serde_json::json!({ "modelId": model_id }))
-                    .timeout(Duration::from_millis(1500))
-                    .send()
-                    .await;
-            });
-        }
     }
     Ok(available_models)
-}
-
-#[tauri::command]
-async fn switch_ai_model(model_id: String, state: tauri::State<'_, AppState>) -> Result<AvailableModelInfo, String> {
-    let clean_id = model_id.trim().to_string();
-    if clean_id.is_empty() {
-        return Err("Empty model ID".to_string());
-    }
-    if let Ok(mut active) = state.active_model_id.lock() {
-        *active = clean_id.clone();
-    }
-
-    let client = state.http_client.clone();
-    let gen_url = format!("{}/api/generate", get_ollama_base_url());
-    let ps_url = get_ollama_ps_url();
-
-    // 1. Enforce one model at a time: unload any other loaded Ollama models first
-    if let Ok(ps_resp) = client.get(&ps_url).timeout(Duration::from_secs(3)).send().await {
-        if let Ok(ps_json) = ps_resp.json::<serde_json::Value>().await {
-            if let Some(models) = ps_json.get("models").and_then(|v| v.as_array()) {
-                for m in models {
-                    let loaded_name = m
-                        .get("model")
-                        .or_else(|| m.get("name"))
-                        .and_then(|v| v.as_str())
-                        .unwrap_or("")
-                        .trim();
-                    if !loaded_name.is_empty() && loaded_name != clean_id {
-                        let unload_payload = serde_json::json!({
-                            "model": loaded_name,
-                            "prompt": "",
-                            "keep_alive": 0,
-                            "stream": false
-                        });
-                        let _ = client
-                            .post(&gen_url)
-                            .json(&unload_payload)
-                            .timeout(Duration::from_secs(10))
-                            .send()
-                            .await;
-                    }
-                }
-            }
-        }
-    }
-
-    // 2. Load & warm up the selected local Ollama model (keep_alive: -1, num_ctx: 2048, num_thread: 6)
-    let l = clean_id.to_lowercase();
-    let is_local_ollama_model = !clean_id.contains('/')
-        && !l.ends_with(":free")
-        && !l.contains("nemotron")
-        && !l.contains("minimax")
-        && !l.contains("stepaudio")
-        && !l.contains("luna")
-        && !l.contains("deepseek");
-    if is_local_ollama_model {
-        let warm_payload = serde_json::json!({
-            "model": clean_id,
-            "prompt": "",
-            "keep_alive": -1,
-            "options": { "num_ctx": 2048, "num_thread": 4 },
-            "stream": false
-        });
-        let warm_resp = client
-            .post(&gen_url)
-            .json(&warm_payload)
-            .timeout(Duration::from_secs(90))
-            .send()
-            .await
-            .map_err(|e| format!("Failed to load model {}: {}", clean_id, e))?;
-        if !warm_resp.status().is_success() {
-            return Err(format!("Ollama failed to load {} (HTTP {})", clean_id, warm_resp.status()));
-        }
-    }
-
-    // 3. Sync active model to Python Unified AI Router (:5008)
-    let _ = client
-        .post("http://127.0.0.1:5008/models/switch")
-        .json(&serde_json::json!({ "modelId": clean_id }))
-        .timeout(Duration::from_millis(1500))
-        .send()
-        .await;
-
-    let discovered = discover_models_dynamic(false).await;
-    let found = discovered.into_iter().find(|m| m.id == clean_id);
-
-    let stats_map = state.model_stats.lock().map(|m| m.clone()).unwrap_or_default();
-    let stats = stats_map.get(&clean_id).cloned().unwrap_or_default();
-
-    let (display_name, provider, context_window, context_length, parameter_size, quantization, is_loaded) = match found {
-        Some(d) => (
-            d.display_name,
-            d.provider,
-            d.context_window,
-            d.context_length,
-            d.parameter_size,
-            d.quantization,
-            d.status != "OFFLINE",
-        ),
-        None => {
-            let prov = if clean_id.contains("nvidia") || clean_id.contains("meta/") {
-                "NVIDIA NIM".to_string()
-            } else {
-                "LOCAL OLLAMA".to_string()
-            };
-            (
-                clean_id.to_uppercase(),
-                prov,
-                if clean_id.contains("gemini") { "1M".to_string() } else { "128K".to_string() },
-                if clean_id.contains("gemini") { 1_048_576 } else { 131_072 },
-                infer_param_size(&clean_id),
-                "Dynamic".to_string(),
-                true,
-            )
-        }
-    };
-
-    if let Ok(mut mm) = state.model_metrics.lock() {
-        mm.name = display_name.clone();
-        mm.eval_tokens_per_sec = stats.speed_tok_s;
-        mm.last_latency_ms = stats.latency_ms;
-        mm.parameter_size = parameter_size.clone();
-        mm.quantization = quantization.clone();
-        mm.context_length = context_length;
-        mm.is_loaded = is_loaded;
-    }
-
-    Ok(AvailableModelInfo {
-        id: clean_id,
-        display_name,
-        provider,
-        status: "ACTIVE".to_string(),
-        priority: 1,
-        context_window,
-        tokens_used: stats.tokens_used,
-        speed_tok_s: stats.speed_tok_s,
-        latency_ms: stats.latency_ms,
-        is_active: true,
-        parameter_size,
-        quantization,
-    })
 }
 
 #[tauri::command]
@@ -10785,41 +9033,6 @@ async fn execute_task_pipeline(steps: Vec<TaskStepPayload>, app: tauri::AppHandl
     Ok(results)
 }
 
-#[derive(Serialize)]
-pub struct MemorySyncStatus {
-    pub cloud_connected: bool,
-    pub local_records_count: usize,
-    pub pending_queue_count: usize,
-    pub message: String,
-}
-
-#[tauri::command]
-async fn sync_memory_cloud() -> Result<MemorySyncStatus, String> {
-    let memories = jarvis_memory::load_memories();
-    let count = memories.len();
-
-    let queue_path = std::path::Path::new("data/cache/offline_sync_queue.jsonl");
-    let queue_lines = if queue_path.exists() {
-        std::fs::read_to_string(queue_path).map(|c| c.lines().count()).unwrap_or(0)
-    } else {
-        0
-    };
-
-    let pg_host = get_env_or_file_key("PG_HOST").unwrap_or_else(|| "localhost".to_string());
-    let cloud_connected = !pg_host.is_empty() && pg_host != "localhost";
-
-    Ok(MemorySyncStatus {
-        cloud_connected,
-        local_records_count: count,
-        pending_queue_count: queue_lines,
-        message: if cloud_connected {
-            "Synchronized with PostgreSQL pgvector cloud store, sir.".to_string()
-        } else {
-            "Operating in high-speed local vector buffer mode, sir.".to_string()
-        },
-    })
-}
-
 #[tauri::command]
 fn scan_skills_registry() -> Result<Vec<serde_json::Value>, String> {
     let skills_dir = std::path::Path::new("skills");
@@ -10881,12 +9094,8 @@ async fn swarm_dispatch_task(
     let req_apr = requires_approval.unwrap_or(false);
     let root = swarm::resolve_project_root();
     let db_path = get_swarm_db_path(&root);
-    let ollama_base = get_ollama_base_url();
-    let default_model = get_ollama_model_name();
     swarm::dispatch_task_with_db(
         &db_path,
-        &ollama_base,
-        &default_model,
         &title,
         &dept,
         agent_id.as_deref(),
@@ -10917,23 +9126,6 @@ pub fn run() {
     sys.refresh_all();
     let networks = Networks::new_with_refreshed_list();
 
-    let initial_model = {
-        let provider = get_ai_provider();
-        if provider == "ollama" {
-            get_ollama_model_name()
-        } else if provider == "gemini" && !get_gemini_api_key().is_empty() {
-            get_gemini_model()
-        } else if provider == "groq" && !get_groq_api_key().is_empty() {
-            "qwen/qwen3.8-27b".to_string()
-        } else if !get_gemini_api_key().is_empty() {
-            get_gemini_model()
-        } else if !get_groq_api_key().is_empty() {
-            "qwen/qwen3.8-27b".to_string()
-        } else {
-            get_ollama_model_name()
-        }
-    };
-
     let http_client = reqwest::Client::builder()
         .pool_max_idle_per_host(8)
         .connect_timeout(Duration::from_millis(1500))
@@ -10946,14 +9138,9 @@ pub fn run() {
         networks: Mutex::new(networks),
         model_metrics: Mutex::new(ModelMetrics::default()),
         model_stats: Mutex::new(HashMap::new()),
-        active_model_id: Mutex::new(initial_model.clone()),
+        active_model_id: Mutex::new(String::new()),
         http_client: http_client.clone(),
     };
-
-    // Pre-warm the dynamically assigned primary model in the background on startup.
-    if !initial_model.is_empty() && !initial_model.contains('/') {
-        spawn_prewarm_ollama(http_client, initial_model.clone());
-    }
 
     tauri::Builder::default()
         .on_window_event(|_window, event| {
@@ -10974,20 +9161,6 @@ pub fn run() {
                 let _ = window.show();
                 let _ = window.set_focus();
             }
-
-            // Auto-preload model into memory as soon as app opens
-            tauri::async_runtime::spawn(async {
-                let client = get_shared_discovery_client();
-                let req = client.post(get_ollama_chat_url());
-                let req = add_navi_headers(req);
-                let _ = req
-                    .json(&serde_json::json!({
-                        "model": get_ollama_model_name(),
-                        "keep_alive": -1
-                    }))
-                    .send()
-                    .await;
-            });
 
             // Start dynamic background GPU hardware sampler (3.5s interval)
             tauri::async_runtime::spawn(async {
@@ -11056,8 +9229,7 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             ask_jarvis,
             get_jarvis_complete_context,
-            ollama_discussion_fallback,
-            switch_ai_model,
+            route_discussion_model,
             refresh_ai_models,
             run_direct_action,
             get_system_telemetry,
@@ -11079,7 +9251,6 @@ pub fn run() {
             vault_store_secret,
             vault_get_secret,
             vault_list_keys,
-            transcribe_audio_groq,
             web_search_jarvis,
             inspect_screen_jarvis,
             write_code_jarvis,
@@ -11096,7 +9267,6 @@ pub fn run() {
             speculative_draft_generate,
             speculative_draft_discard,
             execute_task_pipeline,
-            sync_memory_cloud,
             scan_skills_registry,
             swarm_get_state,
             swarm_heartbeat,
@@ -11442,7 +9612,11 @@ mod tests {
         assert!(probes.contains_key("neural_tts"));
         assert!(probes.contains_key("pipecat_voice"));
         assert!(probes.contains_key("ai_router"));
-        assert!(probes.contains_key("ollama"));
+        assert_eq!(
+            probes.contains_key("ollama"),
+            !get_ollama_base_url().is_empty(),
+            "The local model provider should only be probed when configured in .env.local"
+        );
         assert!(!recover_failed_component("nonexistent_component"));
     }
 
@@ -11573,44 +9747,40 @@ mod tests {
     }
 
     #[test]
-    fn test_speed_filter_0_200_500() {
+    fn test_central_model_order_is_preserved_without_local_selection() {
         let mk = |id: &str, prov: &str, status: &str, lat: u128| DiscoveredModelEntry {
             id: id.to_string(),
             display_name: id.to_uppercase(),
             provider: prov.to_string(),
             status: status.to_string(),
-            context_window: "128K".to_string(),
-            context_length: 131_072,
-            parameter_size: "7B".to_string(),
-            quantization: "LPU".to_string(),
+            context_window: "Unknown".to_string(),
+            context_length: 0,
+            parameter_size: "Provider reported".to_string(),
+            quantization: "Provider managed".to_string(),
             probe_latency_ms: lat,
         };
         let discovered = vec![
-            mk("slow-model", "GROQ LPU", "ONLINE", 1250),
-            mk("offline-model", "LOCAL OLLAMA", "OFFLINE", 50),
-            mk("sec-model-1", "GOOGLE GEMINI", "ONLINE", 720),
-            mk("prim-model-1", "GROQ LPU", "ONLINE", 120),
-            mk("prim-model-2", "GROQ LPU", "ONLINE", 180),
-            mk("sec-model-2", "GOOGLE GEMINI", "ONLINE", 950),
-            mk("prim-model-3", "NVIDIA NIM", "ONLINE", 95),
-            mk("sec-model-3", "LOCAL OLLAMA", "ONLINE", 450),
+            mk("catalog-first", "Provider A", "ONLINE", 1250),
+            mk("catalog-offline", "Provider B", "OFFLINE", 50),
+            mk("catalog-second", "Provider C", "ONLINE", 720),
         ];
         let stats = HashMap::new();
         let (models, active_id) = build_filtered_models(&discovered, &stats, "");
-        assert_eq!(models.len(), 5, "Should cap at top 5 fast models");
+        assert_eq!(models.len(), 2);
         assert!(models.iter().all(|m| m.status != "OFFLINE"));
-        assert!(!models.iter().any(|m| m.id == "slow-model" || m.id == "offline-model"));
-        assert_eq!(models[0].id, "prim-model-3");
-        assert_eq!(active_id, "prim-model-3");
-        assert!(models[0].is_active);
-        assert_eq!(models[1].id, "prim-model-1");
-        assert_eq!(models[2].id, "prim-model-2");
-        assert_eq!(models[3].id, "sec-model-3");
-        assert_eq!(models[4].id, "sec-model-1");
+        assert_eq!(models[0].id, "catalog-first");
+        assert!(active_id.is_empty());
+        assert!(models.iter().all(|m| !m.is_active));
+        assert_eq!(models[1].id, "catalog-second");
+
+        let (models, active_id) = build_filtered_models(&discovered, &stats, "catalog-second");
+        assert_eq!(active_id, "catalog-second");
+        assert!(!models[0].is_active);
+        assert!(models[1].is_active);
     }
 
     #[test]
-    fn test_open_powershell_and_model_ranking() {
+    fn test_open_powershell_intent_guard() {
         // 1. Even if a weak LLM returns {"action":"none","reply":"Acknowledged, sir."}, intent guard recovers open_app
         let (act, tgt, rep) = parse_model_output(
             r#"{"action":"none","target":"","reply":"Acknowledged, sir."}"#,
@@ -11625,30 +9795,6 @@ mod tests {
             .expect("Expected fast-path to execute PowerShell command");
         assert!(fast_ps.output.unwrap_or_default().contains("FAST_PS_OK"));
 
-        // 3. Capable models (qwen3.8-27b, gpt-oss-120b) must rank above tiny 7B/8B models (allam-2-7b)
-        let mk = |id: &str, lat: u128| DiscoveredModelEntry {
-            id: id.to_string(),
-            display_name: id.to_uppercase(),
-            provider: "GROQ LPU".to_string(),
-            status: "ONLINE".to_string(),
-            context_window: "128K".to_string(),
-            context_length: 131_072,
-            parameter_size: "27B".to_string(),
-            quantization: "LPU".to_string(),
-            probe_latency_ms: lat,
-        };
-        let discovered = vec![
-            mk("allam-2-7b", 110),
-            mk("qwen/qwen3.8-27b", 110),
-            mk("openai/gpt-oss-120b", 240),
-        ];
-        let mut stats = HashMap::new();
-        stats.insert("allam-2-7b".to_string(), ModelRuntimeStats { tokens_used: 0, speed_tok_s: 1389.0, latency_ms: 110 });
-        stats.insert("qwen/qwen3.8-27b".to_string(), ModelRuntimeStats { tokens_used: 0, speed_tok_s: 524.0, latency_ms: 110 });
-
-        let (ranked, active_id) = build_filtered_models(&discovered, &stats, "");
-        assert_eq!(active_id, "allam-2-7b");
-        assert_eq!(ranked[0].id, "allam-2-7b");
     }
 
     #[test]
@@ -11700,7 +9846,7 @@ mod tests {
             "What is my favorite editor?",
             "You prefer Visual Studio Code, sir.",
             "none",
-            "gemma4:26b",
+            "",
             "system",
             "text",
         );

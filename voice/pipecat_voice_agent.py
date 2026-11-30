@@ -175,9 +175,11 @@ class EcapaAndSttProcessor(FrameProcessor):
     def _load_offline_moonshine(self):
         if self._moonshine_model is not None and self._moonshine_tokenizer is not None:
             return self._moonshine_model, self._moonshine_tokenizer
+        if not Config.MOONSHINE_MODEL:
+            return None, None
         try:
             from moonshine_onnx import MoonshineOnnxModel, load_tokenizer
-            model_name = os.getenv("MOONSHINE_MODEL", "moonshine/base").strip() or "moonshine/base"
+            model_name = Config.MOONSHINE_MODEL
             self._moonshine_model = MoonshineOnnxModel(model_name=model_name)
             self._moonshine_tokenizer = load_tokenizer()
             emit_event({"event": "offline_stt_loaded", "engine": "moonshine", "model": model_name})
@@ -199,27 +201,20 @@ class EcapaAndSttProcessor(FrameProcessor):
     def _load_offline_whisper(self):
         if self._faster_whisper is not None:
             return self._faster_whisper
+        if not Config.OFFLINE_STT_MODEL:
+            return None
         from faster_whisper import WhisperModel
-        preferred = os.getenv("OFFLINE_STT_MODEL", "distil-small.en").strip() or "distil-small.en"
-        candidates = []
-        for m in (preferred, "small.en", "tiny.en"):
-            if m not in candidates:
-                candidates.append(m)
-        for model_name in candidates:
-            try:
-                cpu_threads = int(os.getenv("JARVIS_CPU_THREADS", "6"))
-                self._faster_whisper = WhisperModel(
-                    model_name,
-                    device="cpu",
-                    compute_type="int8",
-                    cpu_threads=cpu_threads,
-                )
-                self._offline_model_name = model_name
-                emit_event({"event": "offline_stt_loaded", "model": model_name})
-                return self._faster_whisper
-            except Exception as e:
-                emit_event({"event": "offline_stt_load_failed", "model": model_name, "error": str(e)})
-        return None
+        model_name = Config.OFFLINE_STT_MODEL
+        cpu_threads = int(os.getenv("JARVIS_CPU_THREADS", "6"))
+        self._faster_whisper = WhisperModel(
+            model_name,
+            device="cpu",
+            compute_type="int8",
+            cpu_threads=cpu_threads,
+        )
+        self._offline_model_name = model_name
+        emit_event({"event": "offline_stt_loaded", "model": model_name})
+        return self._faster_whisper
 
     async def _transcribe(self, pcm_bytes: bytes) -> tuple[str, str]:
         """Fully local STT: Moonshine ONNX primary with Faster-Whisper int8 fallback."""

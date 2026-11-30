@@ -5,7 +5,7 @@ Tests:
 2. Preloaded 5 Acknowledgement Clips (non-repeating random, latency)
 3. TTS Fallback Chain: Kokoro int8 -> Piper ONNX -> pyttsx3 SAPI
 4. STT Fallback Chain: Moonshine ONNX -> Faster-Whisper int8
-5. Ollama llama3.2:3b Streaming (num_ctx=2048, keep_alive=-1, num_predict=250) + Abort/Interruption
+5. Streaming with an installed Ollama model + Abort/Interruption
 6. 6 vs 12 CPU Thread Benchmark on i7-8700B
 """
 
@@ -160,7 +160,13 @@ def test_tts_and_fallbacks():
 
 
 async def test_stt_and_fallbacks():
-    print("\n=== 3. Testing STT (Moonshine ONNX & Faster-Whisper int8 Fallback) ===")
+    from config import Config
+
+    if not Config.MOONSHINE_MODEL and not Config.OFFLINE_STT_MODEL:
+        print("\nSKIP: Offline STT test; no local STT model is configured in .env.local.")
+        return
+
+    print("\n=== 3. Testing configured offline STT engines ===")
     # Generate a clean 16kHz mono PCM sample using Kokoro int8
     from kokoro_onnx import Kokoro
     k = Kokoro(
@@ -177,23 +183,34 @@ async def test_stt_and_fallbacks():
 
     proc = EcapaAndSttProcessor(EcapaSpeakerVerifier())
 
-    # Primary: Moonshine ONNX
-    os.environ["JARVIS_DISABLE_MOONSHINE"] = "0"
-    os.environ["JARVIS_DISABLE_WHISPER"] = "0"
-    t0 = time.perf_counter()
-    txt_m, eng_m = await proc._transcribe(pcm16)
-    dt_m = (time.perf_counter() - t0) * 1000
-    assert eng_m == "moonshine_onnx" and len(txt_m) > 3, f"Moonshine failed: {eng_m}, {txt_m}"
-    print(f"PASS: Moonshine ONNX STT in {dt_m:.1f}ms -> '{txt_m}'")
+    original_disable_moonshine = os.environ.get("JARVIS_DISABLE_MOONSHINE")
+    original_disable_whisper = os.environ.get("JARVIS_DISABLE_WHISPER")
+    try:
+        os.environ["JARVIS_DISABLE_MOONSHINE"] = "0"
+        os.environ["JARVIS_DISABLE_WHISPER"] = "0"
+        if Config.MOONSHINE_MODEL:
+            t0 = time.perf_counter()
+            text, engine = await proc._transcribe(pcm16)
+            elapsed_ms = (time.perf_counter() - t0) * 1000
+            assert engine == "moonshine_onnx" and len(text) > 3, f"Moonshine failed: {engine}, {text}"
+            print(f"PASS: Configured Moonshine STT in {elapsed_ms:.1f}ms")
 
-    # Fallback: Disable Moonshine -> Faster-Whisper int8
-    os.environ["JARVIS_DISABLE_MOONSHINE"] = "1"
-    t0 = time.perf_counter()
-    txt_w, eng_w = await proc._transcribe(pcm16)
-    dt_w = (time.perf_counter() - t0) * 1000
-    os.environ["JARVIS_DISABLE_MOONSHINE"] = "0"
-    assert eng_w == "faster_whisper_int8" and len(txt_w) > 3, f"Whisper fallback failed: {eng_w}, {txt_w}"
-    print(f"PASS: Faster-Whisper int8 fallback STT in {dt_w:.1f}ms -> '{txt_w}'")
+        if Config.OFFLINE_STT_MODEL:
+            os.environ["JARVIS_DISABLE_MOONSHINE"] = "1"
+            t0 = time.perf_counter()
+            text, engine = await proc._transcribe(pcm16)
+            elapsed_ms = (time.perf_counter() - t0) * 1000
+            assert engine == "faster_whisper_int8" and len(text) > 3, f"Configured Whisper failed: {engine}, {text}"
+            print(f"PASS: Configured Faster-Whisper STT in {elapsed_ms:.1f}ms")
+    finally:
+        for key, original in (
+            ("JARVIS_DISABLE_MOONSHINE", original_disable_moonshine),
+            ("JARVIS_DISABLE_WHISPER", original_disable_whisper),
+        ):
+            if original is None:
+                os.environ.pop(key, None)
+            else:
+                os.environ[key] = original
 
 
 def benchmark_6_vs_12_threads():
@@ -201,14 +218,28 @@ def benchmark_6_vs_12_threads():
     import ollama
     from kokoro_onnx import Kokoro
 
-    client = ollama.Client(host="http://127.0.0.1:11434")
+    from config import Config
+
+    ollama_url = Config.OLLAMA_BASE_URL
+    if not ollama_url:
+        print("SKIP: Ollama integration benchmark; OLLAMA_BASE_URL is not configured.")
+        return
+    client = ollama.Client(host=ollama_url)
+    with urllib.request.urlopen(f"{ollama_url}/api/tags", timeout=5) as response:
+        installed_models = json.loads(response.read().decode("utf-8")).get("models", [])
+    model_name = next(
+        (entry.get("model") or entry.get("name") for entry in installed_models if entry.get("model") or entry.get("name")),
+        None,
+    )
+    if not model_name:
+        raise RuntimeError("No installed Ollama model is available for this integration benchmark")
     k = Kokoro(
         str(PROJECT_ROOT / "models" / "kokoro" / "kokoro-v0_19.onnx"),
         str(PROJECT_ROOT / "models" / "kokoro" / "voices.bin"),
     )
     # Warmup
     client.chat(
-        model="llama3.2:3b",
+        model=model_name,
         messages=[{"role": "user", "content": "hi"}],
         options={"num_ctx": 2048, "num_predict": 1, "num_thread": 6},
         keep_alive=-1,
@@ -224,7 +255,7 @@ def benchmark_6_vs_12_threads():
         tts_first_audio_ms = None
 
         stream = client.chat(
-            model="llama3.2:3b",
+            model=model_name,
             messages=[{"role": "user", "content": "Explain in two short sentences why the sky is blue."}],
             stream=True,
             options={"num_ctx": 2048, "num_predict": 250, "num_thread": threads},

@@ -13,10 +13,10 @@ This document details the complete functional skills, system actions, execution 
 | **Speaker Verification** | **ECAPA-TDNN** (`voice/ecapa_verifier.py`) | Open Access (Unenrolled) | 192-d SpeechBrain speaker embeddings with anti-spoofing liveness checks. |
 | **Speech-to-Text (STT)** | **Deepgram Flux** | **Faster-Whisper / Web Speech** (Local) | Real-time streaming transcription with conversational boundary awareness. |
 | **Text-to-Speech (TTS)** | **Cartesia Sonic** | **Kokoro-82M ONNX + Piper TTS** | Primary: ~90ms conversational audio. Fallback: studio-quality local neural synthesis. |
-| **Core LLM** | **Groq LPU** (`qwen/qwen3.8-27b`) / **NVIDIA NIM** (`llama-3.3-70b-instruct`) | **Gemini Flash** → **Ollama** (`llama3.2:3b`) | Multi-tier reasoning, Socratic debate, and local offline execution. |
-| **Database & Vectors** | **PostgreSQL + pgvector** *(OCI Hyderabad)* | Local Buffer + Dead-Letter Sync Queue | Enterprise hybrid search (Full-Text + Vector), relational memory, and citations. |
-| **Long-Term Memory** | **Mem0** *(PostgreSQL Backend)* | Local JSONL Write-Ahead Log | Extracts facts, preferences, and user profile data across sessions with sync. |
-| **RAG & Citations** | **LlamaIndex** *(Hybrid Engine)* | Local Document Cache | Vector similarity + SQL full-text search with strict page/document citations. |
+| **Core LLM** | Configured provider catalogs | Other available configured providers | Models are discovered and evaluated at runtime without pinned model IDs. |
+| **Database & Vectors** | Local SQLite / FTS | Local JSONL buffer | Local memory and retrieval; optional external database sync requires explicit configuration. |
+| **Long-Term Memory** | Central Memory Manager *(SQLite)* | Local JSONL Write-Ahead Log | Stores facts, preferences, conversations, and confirmed actions locally. |
+| **RAG & Citations** | Local document retrieval | Local Document Cache | Optional vector retrieval requires configured local embeddings and database credentials. |
 | **Live Web Research** | **Tavily Search API** (`tools/web_search.py`) | DuckDuckGo | Real-time news and factual validation with cited URLs and TTL caching. |
 | **Browser Automation** | **Playwright Controller** (`tools/playwright_browser.py`) | Default System Browser | Persistent Chromium automation via local HTTP control on port `5006`. |
 | **Telemetry & Metrics** | **Custom Pipeline Profiler** (`core/telemetry.py`) | Built-in | Tracks live Time-To-First-Audio (TTFA) and probes local service health. |
@@ -35,8 +35,8 @@ This document details the complete functional skills, system actions, execution 
 | `system_ctrl` | Modifies Windows workstation state or audio levels. | Specific system control verbs. | *"lock pc"*, *"mute audio"*, *"volume up"*, *"screenshot"* |
 | `click_element` | Coordinate-free control click via UI Automation. | Control text, button label, or accessibility name. | *"click submit"*, *"click save button"*, *"press ok"* |
 | `web_search` | Real-time web research with verified URL citations. | Search query. | *"search latest tech news"*, *"what is the stock price of NVDA"* |
-| `memory_store` | Embeds and stores a fact in persistent OCI PostgreSQL + pgvector via Mem0. | Text note or fact statement. | *"remember that my phone is pixel 9"*, *"store note"* |
-| `memory_recall` | Hybrid semantic vector search over PostgreSQL memory. | Search topic or query. | *"recall phone model"*, *"what did I say about..."* |
+| `memory_store` | Stores a fact in the local SQLite memory manager. | Text note or fact statement. | *"remember that my phone is pixel 9"*, *"store note"* |
+| `memory_recall` | Searches local memory for relevant facts and context. | Search topic or query. | *"recall phone model"*, *"what did I say about..."* |
 | `rag_query` | Queries local documents via LlamaIndex with page citations. | Question or research topic. | *"search knowledge base for quarterly report"* |
 | `debate_mode` | Engages Socratic critical thinking, counter-arguments, and logic critique. | Topic or assertion. | *"let's debate AI consciousness"*, *"critique this startup idea"* |
 | `airdrop_file` | Beams local file to Android device `/sdcard/Download/`. | Local file path. | *"airdrop invoice.pdf"*, drag-and-drop overlay |
@@ -46,7 +46,6 @@ This document details the complete functional skills, system actions, execution 
 | `audio_test` | Initiates full-duplex mic and speaker loopback diagnostic. | Empty (`""`). | *"test microphone"*, *"audio diagnostic"* |
 | `inspect_screen` | Multimodal visual inspection of active display and UI elements. | Query or instruction. | *"inspect screen"*, *"what is on my screen"*, *"debug this code"* |
 | `task_pipeline` | Decomposes compound requests into ordered atomic execution steps. | Multi-action statement. | *"open notepad and then search for AI news"*, *"code mode"* |
-| `sync_memory_cloud` | Synchronizes local vector buffer with OCI PostgreSQL + pgvector. | Empty (`""`). | *"sync memory"*, *"sync to cloud"* |
 | `scan_skills` | Discovers and reloads user-defined custom skills from `skills/`. | Empty (`""`). | *"scan skills"*, *"reload plugins"* |
 | `phone_pair_qr` | Generates standard 37x37 QR code on HUD canvas for Android Wi-Fi pairing. | Empty (`""`). | *"pair phone"*, *"show pairing qr"*, *"scan device"* |
 | `phone_auto_detect` | Scans USB, mDNS (`_adb._tcp`), and TCP 5555 for connected Android phones. | Empty (`""`). | *"find devices"*, *"auto detect phone"*, *"scan wireless devices"* |
@@ -92,9 +91,9 @@ Hot-loaded by `core/skills_registry.py` without binary recompilation:
 * **Modules:** [`src-tauri/src/lib.rs`](src-tauri/src/lib.rs), [`src-tauri/src/permissions.rs`](src-tauri/src/permissions.rs), [`config.py`](config.py)
 * **Capability:** Encrypts API keys using `CryptProtectData` (`crypt32.dll`) into `data/vault.enc` and enforces `Allow` / `Ask` / `Deny` permissions on sensitive actions.
 
-### 6. Resilient Cloud PostgreSQL + `pgvector`, Mem0 & Hybrid RAG
-* **Modules:** [`memory/db_postgres.py`](memory/db_postgres.py), [`memory/mem0_store.py`](memory/mem0_store.py), [`memory/rag_engine.py`](memory/rag_engine.py), [`memory/sync_queue.py`](memory/sync_queue.py)
-* **Capability:** OCI PostgreSQL + `pgvector` storage with offline write-ahead buffering (`data/cache/offline_sync_queue.jsonl`) and dead-letter recovery.
+### 6. Local Memory & Optional Document Retrieval
+* **Modules:** [`memory/memory_manager.py`](memory/memory_manager.py), [`memory/rag_engine.py`](memory/rag_engine.py), [`memory/db_postgres.py`](memory/db_postgres.py), [`memory/sync_queue.py`](memory/sync_queue.py)
+* **Capability:** SQLite-backed memory by default. Optional PostgreSQL retrieval/sync is disabled unless complete credentials and explicit enablement are provided in `.env.local`.
 
 ### 7. Desktop Intelligence, WGC Capture & Native OCR
 * **Module:** [`src-tauri/src/desktop_intel.rs`](src-tauri/src/desktop_intel.rs)

@@ -4005,26 +4005,7 @@ function renderAvailableModelsRoster(models) {
   const activeMod = models.find(m => m.is_active);
   if (modelRosterPill && activeMod) {
     modelRosterPill.textContent = `${activeMod.provider} ACTIVE`;
-    if (activeMod.provider.includes("NVIDIA")) {
-      modelRosterPill.className = "gadget-sub-pill pulse-emerald";
-    } else {
-      modelRosterPill.className = "gadget-sub-pill pulse-purple";
-    }
-  }
-
-  // Sync top-left Agent Mode model selector dropdown
-  const agentModelSelect = document.getElementById("agent-model-select");
-  if (agentModelSelect && !isModelSwitching) {
-    const prevVal = activeAgentModelId || (models[0]?.id || "");
-    agentModelSelect.innerHTML = "";
-    models.forEach(m => {
-      const opt = document.createElement("option");
-      opt.value = m.id;
-      opt.textContent = m.priority === 1 ? `${m.id} (P1 / Primary)` : `${m.id} (P${m.priority})`;
-      agentModelSelect.appendChild(opt);
-    });
-    const hasActive = models.some(m => m.id === prevVal);
-    agentModelSelect.value = hasActive ? prevVal : (activeMod ? activeMod.id : models[0].id);
+    modelRosterPill.className = "gadget-sub-pill pulse-purple";
   }
 
   models.forEach(m => {
@@ -4057,12 +4038,6 @@ function renderAvailableModelsRoster(models) {
         <span>LAT: <b>${latDisplay}</b></span>
       </div>
     `;
-
-    card.style.cursor = "pointer";
-    card.title = `Click to switch active model to ${m.display_name}`;
-    card.addEventListener("click", async () => {
-      await performSingleModelSwitch(m.id, m.display_name, m);
-    });
 
     modelsList.appendChild(card);
   });
@@ -4163,8 +4138,8 @@ async function refreshSystemTelemetry() {
     if (telem.model_metrics) {
       const mm = telem.model_metrics;
       if (telem.active_model_id) {
-        const cleanName = telem.active_model_id.replace("qwen/", "").replace("openai/", "").toUpperCase();
-        const activeEntry = telem.available_models ? telem.available_models.find(m => m.is_active) : null; currentActiveModelName = activeEntry ? activeEntry.display_name : telem.active_model_id.split("/").pop().toUpperCase();
+        const activeEntry = telem.available_models ? telem.available_models.find(m => m.is_active) : null;
+        currentActiveModelName = activeEntry ? activeEntry.display_name : telem.active_model_id;
       }
       if (visorStatusLabel && currentState === "idle") {
         visorStatusLabel.textContent = `${currentActiveModelName} // ONLINE`;
@@ -4425,14 +4400,14 @@ fetchLocalWeather();
 setInterval(fetchLocalWeather, 300000); // 5 min refresh
 
 // -------------------------------------------------------------
-// REAL-TIME TRANSFORMER NEURAL NETWORK ENGINE (QWEN 3.5 2B ARCHITECTURE)
+// Generic transformer activity visualization
 // -------------------------------------------------------------
 const transformerLayers = [
-  { name: "EMBED", count: 6, tag: "d=2048", color: "#38bdf8", aura: "rgba(56, 189, 248, 0.35)" },
-  { name: "ATTN-1", count: 8, tag: "8 Heads", color: "#60a5fa", aura: "rgba(96, 165, 250, 0.35)" },
-  { name: "FFN/MLP", count: 10, tag: "d=6144", color: "#a78bfa", aura: "rgba(167, 139, 250, 0.40)" },
-  { name: "ATTN-2", count: 8, tag: "24 Blocks", color: "#c084fc", aura: "rgba(192, 132, 252, 0.35)" },
-  { name: "LOGITS", count: 6, tag: "248K Vocab", color: "#34d399", aura: "rgba(52, 211, 153, 0.35)" }
+  { name: "EMBED", count: 6, tag: "Input", color: "#38bdf8", aura: "rgba(56, 189, 248, 0.35)" },
+  { name: "ATTN-1", count: 8, tag: "Attention", color: "#60a5fa", aura: "rgba(96, 165, 250, 0.35)" },
+  { name: "FFN/MLP", count: 10, tag: "Feed-forward", color: "#a78bfa", aura: "rgba(167, 139, 250, 0.40)" },
+  { name: "ATTN-2", count: 8, tag: "Attention", color: "#c084fc", aura: "rgba(192, 132, 252, 0.35)" },
+  { name: "OUTPUT", count: 6, tag: "Output", color: "#34d399", aura: "rgba(52, 211, 153, 0.35)" }
 ];
 
 let neuralPulses = [];
@@ -5540,11 +5515,9 @@ async function streamDiscussionAndSpeak(promptText, source = "voice") {
           body: JSON.stringify({
             prompt: effectivePrompt,
             history: discussionHistory.slice(-10),
-            model_override: activeAgentModelId || null,
             num_ctx: 4096,
             num_predict: isContinue ? 280 : 200,
-            num_thread: 4,
-            offline_only: true,
+            task: "voice",
             system_prompt: discussionSysPrompt,
           }),
           signal: llmCtrl.signal,
@@ -5557,14 +5530,14 @@ async function streamDiscussionAndSpeak(promptText, source = "voice") {
       if (e?.name === "AbortError" && llmCtrl.signal.aborted) throw e;
     }
 
-    // 2. Discussion-Mode-only Fallback: Rust Tauri -> Ollama (no WebView2 CORS)
-    console.warn("[Discussion Mode] Port 5008 unavailable; using ranked Rust provider fallback.");
+    // Rust IPC fallback uses the same central model router without WebView2 CORS.
+    console.warn("[Discussion Mode] Using Rust IPC fallback to reach the central model router.");
     const messages = [
       { role: "system", content: discussionSysPrompt },
       ...discussionHistory.slice(-10),
       { role: "user", content: effectivePrompt },
     ];
-    const replyText = await invoke("ollama_discussion_fallback", { messages });
+    const replyText = await invoke("route_discussion_model", { messages });
     return { replyText, format: "rust_fallback" };
   }
 
@@ -6847,15 +6820,6 @@ async function processDirective(prompt, shouldOpenInput = false, source = "text"
     JarvisSoundscape.play("confirm");
   }
 
-  // Block LLM task execution while a single-model unload/load switch is in progress
-  if (isModelSwitching) {
-    const waitMsg = "Switching model… Please wait until loading completes.";
-    showJarvisFeedback(waitMsg, "mode");
-    await speakResponse(waitMsg, { fastCommand: true });
-    setSystemState("idle");
-    return;
-  }
-
   // Mode Router: Fast local rules (Command vs Discussion, default Discussion if uncertain)
   const routeDecision = await classifyVoiceMode(clean);
   const activeMode = routeDecision.mode || "discussion";
@@ -7709,15 +7673,17 @@ async function runStartupReadinessAndGreeting() {
     ]);
     let res = probeRes.status === "fulfilled" ? probeRes.value : null;
     if (!res?.ok) {
-      // Fallback: verify Ollama directly via Rust Tauri command if port 5008 is still starting
+      // Retry through the central router over Rust IPC if the local service is still starting.
       try {
-        const directReply = await invoke("ollama_discussion_fallback", {
+        const directReply = await invoke("route_discussion_model", {
           messages: [{ role: "user", content: "Reply with OK." }],
         });
         if (directReply && String(directReply).trim().length > 0) {
-          res = { ok: true, model: activeAgentModelId || "dynamic-primary", fallback: true };
+          res = { ok: true, model: "dynamic selection", fallback: true };
         }
-      } catch (e) {}
+      } catch (e) {
+        console.warn("[Boot] Central model router fallback failed:", e?.message || e);
+      }
     }
     readiness.llm = Boolean(res?.ok);
     bootStages.llm = readiness.llm ? "READY" : "STANDBY";
@@ -8535,90 +8501,6 @@ window.NaviPanelCenterDock = NaviPanelCenterDock;
 // SYSTEM MODE (BLUE) vs AGENT MODE (RED) CONTROLLER
 // =============================================================
 let currentJarvisMode = "system";
-let isModelSwitching = false;
-let activeAgentModelId = "";
-
-async function performSingleModelSwitch(modelId, displayName = null, meta = null) {
-  const targetId = (modelId || "").trim();
-  if (isModelSwitching) return false;
-  isModelSwitching = true;
-
-  // Cancel any active LLM generation and audio before unloading the current model
-  stopAllSpokenAudio();
-
-  const statusBadge = document.getElementById("agent-model-status");
-  const selectEl = document.getElementById("agent-model-select");
-  if (statusBadge) {
-    statusBadge.textContent = "Switching model…";
-    statusBadge.classList.add("switching");
-  }
-  if (selectEl) selectEl.disabled = true;
-  showJarvisFeedback("Switching model…", "mode", true);
-
-  try {
-    const info = await invoke("switch_ai_model", { modelId: targetId });
-    activeAgentModelId = targetId;
-    const label = displayName || info?.display_name || targetId;
-    currentActiveModelName = label;
-    if (modelNameLabel) modelNameLabel.textContent = label;
-    if (selectEl) selectEl.value = targetId;
-    if (meta || info) {
-      const m = meta || info;
-      if (nnParams) nnParams.textContent = m.parameter_size || "Dynamic";
-      if (nnQuant) nnQuant.textContent = m.quantization || "--";
-      if (nnCtx && m.context_window) nnCtx.textContent = m.context_window;
-      if (nnSpeed) nnSpeed.textContent = m.speed_tok_s > 0 ? `${Math.round(m.speed_tok_s)} tok/s` : "--";
-      if (nnLatency) nnLatency.textContent = m.latency_ms > 0 ? `${m.latency_ms}ms` : "--";
-    }
-    if (statusBadge) {
-      statusBadge.textContent = "READY";
-      statusBadge.classList.remove("switching");
-    }
-    showJarvisFeedback(`Model ready: ${targetId}`, "confirm");
-    refreshSystemTelemetry();
-    return true;
-  } catch (err) {
-    console.warn("Model switch error:", err);
-    if (targetId) {
-      try {
-        const models = await invoke("refresh_ai_models");
-        const primary = Array.isArray(models) ? models.find(m => m.priority === 1) || models[0] : null;
-        if (!primary) throw new Error("No ranked model available");
-        await invoke("switch_ai_model", { modelId: primary.id });
-        activeAgentModelId = primary.id;
-        currentActiveModelName = primary.display_name || primary.id;
-        if (modelNameLabel) modelNameLabel.textContent = currentActiveModelName;
-        if (selectEl) selectEl.value = primary.id;
-        if (statusBadge) {
-          statusBadge.textContent = "READY";
-          statusBadge.classList.remove("switching");
-        }
-        const fbMsg = `Failed to load ${targetId}. Fell back to ranked primary ${primary.id}, sir.`;
-        showJarvisFeedback(fbMsg, "error");
-        speakResponse(fbMsg, { fastCommand: true });
-        return false;
-      } catch (fbErr) {
-        console.warn("Ranked model fallback failed:", fbErr);
-      }
-    }
-    if (statusBadge) {
-      statusBadge.textContent = "ERROR";
-      statusBadge.classList.remove("switching");
-    }
-    showJarvisFeedback(`Failed to switch model to ${targetId}`, "error");
-    return false;
-  } finally {
-    isModelSwitching = false;
-    if (selectEl) selectEl.disabled = false;
-  }
-}
-
-document.getElementById("agent-model-select")?.addEventListener("change", async (e) => {
-  const chosen = e.target?.value;
-  if (chosen) {
-    await performSingleModelSwitch(chosen);
-  }
-});
 
 function setJarvisMode(mode, silentSound = false) {
   const nextMode = String(mode).toLowerCase() === "agent" ? "agent" : "system";
@@ -8637,17 +8519,6 @@ function setJarvisMode(mode, silentSound = false) {
   }
 
   window.dispatchEvent(new CustomEvent("jarvis:mode-changed", { detail: { mode: nextMode } }));
-
-  // System and Agent modes both use the dynamically ranked P1 model.
-  // Switching models while preserving P1/P2/P3/P4/P5 ranking happens via refresh_ai_models.
-  if (!activeAgentModelId) {
-    invoke("refresh_ai_models")
-      .then(models => {
-        const primary = Array.isArray(models) ? models.find(m => m.priority === 1) || models[0] : null;
-        if (primary) performSingleModelSwitch(primary.id, primary.display_name, primary).catch(() => {});
-      })
-      .catch(() => {});
-  }
 
   return nextMode;
 }

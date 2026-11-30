@@ -2,15 +2,10 @@
 
 [![Tauri v2](https://img.shields.io/badge/Tauri-v2.0-blue.svg)](https://tauri.app/)
 [![Rust](https://img.shields.io/badge/Rust-1.80+-orange.svg)](https://www.rust-lang.org/)
-[![Groq](https://img.shields.io/badge/Groq-LPU%20Primary-F55036.svg)](https://groq.com/)
-[![NVIDIA NIM](https://img.shields.io/badge/NVIDIA-Llama%203.3%2070B%20Optional-76B900.svg)](https://build.nvidia.com/)
-[![Gemini](https://img.shields.io/badge/Gemini-Flash%20Cloud%20Backup-4285F4.svg)](https://ai.google.dev/)
-[![Ollama](https://img.shields.io/badge/Ollama-Offline%20Fallback-black.svg)](https://ollama.ai/)
-[![PostgreSQL](https://img.shields.io/badge/PostgreSQL-pgvector%20(OCI%20Hyderabad)-336791.svg)](https://cloud.oracle.com/)
 [![Kokoro-82M](https://img.shields.io/badge/TTS-Kokoro--82M%20ONNX-FF6F00.svg)](https://github.com/hexgrad/kokoro)
 [![Windows](https://img.shields.io/badge/OS-Windows%2011%20%2F%2010-0078D6.svg)](https://microsoft.com/windows)
 
-**JARVIS** (Just A Rather Very Intelligent System) is an autonomous, real-time AI desktop assistant for Windows. Engineered with a **Tauri v2 + Rust backend**, powered by a **Zero-Compromise Multi-Tier Brain (Groq LPU / NVIDIA NIM Primary + Google Gemini Flash Cloud Backup + Local Ollama Fallback)**, persistent **OCI PostgreSQL + `pgvector`** memory, **Pipecat + Deepgram + Cartesia Sonic / Kokoro-82M Neural ONNX** voice streaming, **ECAPA-TDNN** speaker verification, **WebRTC AEC + RNNoise** audio enhancement, **Playwright** browser automation, and **100% dynamic runtime telemetry** with zero static or hardcoded data.
+**JARVIS** (Just A Rather Very Intelligent System) is an autonomous, real-time AI desktop assistant for Windows. Its Tauri v2 and Rust application routes AI requests through one centralized Python selector, which discovers models from providers configured in `.env.local` and ranks them using live availability, measured performance, capability, context, and task requirements. It also includes local SQLite memory, Pipecat voice streaming, Deepgram STT, Cartesia TTS, speaker verification, audio enhancement, and Playwright browser automation.
 
 ---
 
@@ -23,9 +18,9 @@
 | **Speaker Verification** | **ECAPA-TDNN** (`voice/ecapa_verifier.py`) | Open Access (Unenrolled) | 192-d SpeechBrain speaker embeddings with anti-spoofing liveness checks. |
 | **Speech-to-Text (STT)** | **Deepgram Flux** | **Faster-Whisper / Web Speech** (Local) | Real-time streaming transcription with conversational boundary awareness. |
 | **Text-to-Speech (TTS)** | **Cartesia Sonic** | **Kokoro-82M ONNX + Piper TTS** | Primary: ~90ms conversational audio. Fallback: studio-quality local neural synthesis. |
-| **Core LLM** | **Groq LPU** (`qwen/qwen3.8-27b`) / **NVIDIA NIM** (`llama-3.3-70b-instruct`) | **Gemini Flash** → **Ollama** (`llama3.2:3b`) | Multi-tier reasoning, Socratic debate, and local offline execution. |
-| **Database & Vectors** | **PostgreSQL + pgvector** *(OCI Hyderabad)* | Local Buffer + Dead-Letter Sync Queue | Enterprise hybrid search (Full-Text + Vector), relational memory, and citations. |
-| **Long-Term Memory** | **Mem0** *(PostgreSQL Backend)* | Local JSONL Write-Ahead Log | Extracts facts, preferences, and user profile data across sessions with sync. |
+| **Core LLM** | Configured provider catalogs | Other available configured providers | Models are discovered and evaluated at runtime; no model ID is pinned in code. |
+| **Database & Vectors** | Local SQLite / FTS | Local JSONL buffer | Local memory and document retrieval; external database sync is optional. |
+| **Long-Term Memory** | Central Memory Manager *(SQLite)* | Local JSONL Write-Ahead Log | Stores facts, preferences, conversations, and confirmed actions with optional synchronization. |
 | **RAG & Citations** | **LlamaIndex** *(Hybrid Engine)* | Local Document Cache | Vector similarity + SQL full-text search with strict page/document citations. |
 | **Live Web Research** | **Tavily Search API** (`tools/web_search.py`) | DuckDuckGo | Real-time news and factual validation with cited URLs and TTL caching. |
 | **Browser Automation** | **Playwright Controller** (`tools/playwright_browser.py`) | Default System Browser | Persistent Chromium automation via local HTTP control on port `5006`. |
@@ -36,10 +31,8 @@
 
 ## 🧠 2. Core Architectural Pillars
 
-### 1. Multi-Tier Cognitive Hierarchy & Socratic Debate Engine
-* **Tier 1 (Primary Online): Groq LPU (`qwen/qwen3.8-27b`) & Optional NVIDIA NIM (`meta/llama-3.3-70b-instruct`)**: Ultra-low-latency reasoning, Socratic debate, counter-arguments, and structured action dispatch with circuit breakers and cooldown jitter.
-* **Tier 2 (Cloud Backup): Google Gemini Flash (`gemini-3.5-flash-lite`)**: High-speed secondary cloud backup that takes over automatically on rate limits or latency spikes.
-* **Tier 3 (Local Fallback): Ollama (`llama3.2:3b`)**: 100% private, offline fallback ensuring JARVIS never fails during internet outages.
+### 1. Dynamic Model Selection
+Configured provider catalogs are discovered at runtime. Candidates are probed and evaluated using availability, measured latency and throughput, provider capability metadata, context requirements, and task requirements. Failed candidates are skipped in favor of the next suitable discovered candidate. No model ID is used as a selection preference.
 * **Dynamic Temporal & Weather Context**: `TemporalContext` (`core/context.py`) dynamically reads the host's live system timezone and CPU/RAM metrics, while the HUD weather engine (`src/main.js`) resolves coordinates dynamically via IP geolocation (`ipapi.co` / `ipwho.is`) and fetches live Open-Meteo telemetry without hardcoded locations or fabricated offline estimates.
 
 ### 2. Real-Time Voice Engine, Audio Enhancement & ECAPA-TDNN
@@ -53,10 +46,9 @@
 * **Kernel Job Object Binding**: Binds all child worker processes (`pipecat_voice_agent.py`, `neural_tts_service.py`, `playwright_browser.py`, `llm_client.py`) to Windows kernel Job Objects with `JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE`, ensuring zero orphan processes on exit.
 * **Dynamic Permission Policies**: `src-tauri/src/permissions.rs` enforces configurable `Allow` / `Ask` / `Deny` rules across system actions.
 
-### 4. Long-Term Memory & Hybrid RAG (Oracle Cloud OCI)
-* **OCI PostgreSQL + `pgvector` Cluster**: Unified relational storage for user profiles, ongoing tasks, conversation logs, and vector embeddings.
-* **Mem0 Personal Memory Store & LlamaIndex Hybrid RAG**: Tracks facts and ingests local documents with strict citations.
-* **Resilient Write-Ahead Buffer & Dead-Letter Queue**: Writes are locally buffered to `data/cache/offline_sync_queue.jsonl` during network outages with exponential backoff and `sync_memory_cloud`.
+### 4. Local Long-Term Memory & Optional RAG
+* **SQLite Memory Manager**: Stores user preferences, conversations, project context, and confirmed actions locally.
+* **Local Document Retrieval**: Uses local document indexing and citation data; optional integrations remain inactive unless configured.
 
 ### 5. Desktop Intelligence, WGC Capture & Holographic HUD
 * **Desktop Intelligence (`src-tauri/src/desktop_intel.rs`)**: Multi-monitor enumeration, Windows Graphics Capture (WGC) with GDI fallback, Win32 UI Automation (`EnumChildWindows`), and Windows Native OCR.
@@ -77,12 +69,12 @@ Jarvis/
 ├── AGENTS.md                       # Agent architecture & multi-agent orchestration
 ├── requirements.txt                # Python dependencies for neural voice & memory engines
 ├── config.py                       # Central configuration, DPAPI vault & env loader
-├── .env.example                    # Template for cloud API keys and OCI PostgreSQL
+├── .env.example                    # Template for provider credentials and optional integrations
 │
 ├── core/                           # Python Intelligence & Context Engines
 │   ├── context.py                  # Dynamic live timezone & hardware context injector
 │   ├── persona.py                  # Socratic debate & conversational persona
-│   ├── llm_client.py               # Multi-Tier Router (Groq/NVIDIA -> Gemini -> Ollama)
+│   ├── llm_client.py               # Central model router and provider discovery
 │   ├── speculative.py              # Speculative draft & discard turn agent
 │   ├── task_planner.py             # Autonomous multi-step compound action planner
 │   ├── skills_registry.py          # Dynamic skill loader & macro registry
@@ -103,11 +95,10 @@ Jarvis/
 │   ├── pipecat_voice_agent.py      # Pipecat full-duplex voice agent
 │   └── tts_piper.py                # Local offline Piper / Kokoro TTS failover
 │
-├── memory/                         # OCI Database & Memory Layer
-│   ├── db_postgres.py              # PostgreSQL + pgvector connection pool
-│   ├── mem0_store.py               # Mem0 long-term memory store (PostgreSQL)
-│   ├── rag_engine.py               # LlamaIndex hybrid retrieval with citations
-│   └── sync_queue.py               # Offline write-ahead queue & auto-sync engine
+├── memory/                         # Local SQLite memory and optional integrations
+│   ├── memory_manager.py           # SQLite memory stores and retrieval
+│   ├── rag_engine.py               # Optional document retrieval with citations
+│   └── sync_queue.py               # Local write-ahead queue
 │
 ├── tools/                          # External Integrations & Tooling
 │   ├── web_search.py               # Tavily real-time research with DuckDuckGo fallback
@@ -166,14 +157,13 @@ pip install -r requirements.txt
 ```
 
 ### 2. Configure Environment
-Copy `.env.example` to `.env.local` and add your keys:
-* `GROQ_API_KEY`: Groq LPU API key (Primary low-latency LLM)
-* `NVIDIA_API_KEY`: NVIDIA NIM API key (`meta/llama-3.3-70b-instruct`, optional)
-* `GEMINI_API_KEY`: Google Gemini API key (Cloud backup & multimodal vision)
+Copy `.env.example` to `.env.local` and add credentials for the providers you intend to use:
+* `ONEAI_API_KEY` and `ONEAI_BASE_URL`: configured OpenAI-compatible provider; its model catalog is discovered at runtime.
+* `OLLAMA_BASE_URL`: optional local provider endpoint; Ollama is not probed or used unless this is configured.
 * `DEEPGRAM_API_KEY`: Deepgram conversational speech API key
 * `CARTESIA_API_KEY`: Cartesia Sonic voice API key
 * `TAVILY_API_KEY`: Tavily web search API key
-* `PG_HOST`, `PG_DATABASE`, `PG_USER`, `PG_PASSWORD`: OCI PostgreSQL credentials
+* `PG_HOST`, `PG_DATABASE`, `PG_USER`, `PG_PASSWORD`: optional PostgreSQL sync credentials; local memory does not require them
 
 ### 3. Run Automated Tests
 ```powershell

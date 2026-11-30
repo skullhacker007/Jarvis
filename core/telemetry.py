@@ -5,6 +5,8 @@ import urllib.request
 import urllib.error
 from typing import Dict, Any
 
+from config import Config
+
 logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s] %(message)s")
 logger = logging.getLogger("NAVI_Telemetry")
 
@@ -75,13 +77,18 @@ class ComponentDiagnostics:
         "neural_tts": ("http://127.0.0.1:5000/health", "Check scripts/neural_tts_service.py or port 5000."),
         "pipecat_voice": ("http://127.0.0.1:5007/health", "Check voice/pipecat_voice_agent.py and mic device."),
         "ai_router": ("http://127.0.0.1:5008/health", "Check core/llm_client.py --serve 5008."),
-        "ollama": ("http://127.0.0.1:11434/api/tags", "Start Ollama service (ollama serve) for offline LLM."),
     }
 
     @classmethod
     def run_check(cls, timeout_sec: float = 1.2) -> Dict[str, Any]:
-        report: Dict[str, Any] = {"components": {}, "healthy_count": 0, "total": len(cls.ENDPOINTS)}
-        for name, (url, hint) in cls.ENDPOINTS.items():
+        endpoints = dict(cls.ENDPOINTS)
+        if Config.OLLAMA_BASE_URL:
+            endpoints["ollama"] = (
+                f"{Config.OLLAMA_BASE_URL}/api/tags",
+                "Check the configured local model service.",
+            )
+        report: Dict[str, Any] = {"components": {}, "healthy_count": 0, "total": len(endpoints)}
+        for name, (url, hint) in endpoints.items():
             t0 = time.perf_counter()
             try:
                 with urllib.request.urlopen(url, timeout=timeout_sec) as resp:

@@ -1,44 +1,43 @@
-import requests, json, re
+import requests
 
-headers = {'User-Agent': 'Jarvis/1.0'}
+from config import Config
 
-env = {}
-with open('.env.local') as f:
-    for line in f:
-        line = line.strip()
-        if '=' in line and not line.startswith('#'):
-            k, _, v = line.partition('=')
-            env[k.strip()] = v.strip().strip("'").strip('"')
 
-apikey = env.get('ONEAI_API_KEY', '')
-print('API key found:', bool(apikey))
-if apikey:
-    masked = apikey[:8] + '...' + apikey[-4:]
-    print('Key (masked):', masked)
+def main() -> int:
+    if not Config.ONEAI_API_KEY or not Config.ONEAI_BASE_URL:
+        print("OneAI is not configured in .env.local.")
+        return 1
 
-auth_headers = {**headers, 'Authorization': f'Bearer {apikey}'}
-
-# Try the uptime kuma endpoint and other public endpoints
-endpoints = [
-    ('https://oneaiapikey.com/api/channel', auth_headers),
-    ('https://oneaiapikey.com/api/model?p=0', auth_headers),
-]
-for ep, h in endpoints:
+    endpoint = f"{Config.ONEAI_BASE_URL}/models"
     try:
-        r = requests.get(ep, headers=h, timeout=10)
-        print(f'{ep} -> {r.status_code}')
-        if r.status_code == 200:
-            print('  Preview:', r.text[:400])
-    except Exception as e:
-        print(f'{ep} -> ERROR: {e}')
+        response = requests.get(
+            endpoint,
+            headers={"Authorization": f"Bearer {Config.ONEAI_API_KEY}"},
+            timeout=10,
+        )
+    except requests.RequestException as error:
+        print(f"Configured model catalog request failed: {error}")
+        return 1
 
-# Check if uptime kuma is configured
-try:
-    r2 = requests.get('https://oneaiapikey.com/api/status', timeout=10, headers=headers)
-    d = r2.json().get('data', {})
-    uk = d.get('uptime_kuma_enabled', False)
-    print('Uptime Kuma enabled:', uk)
-    server = d.get('server_address', '')
-    print('Server address:', server)
-except Exception as e:
-    print('Status check error:', e)
+    print(f"Configured model catalog returned HTTP {response.status_code}.")
+    if not response.ok:
+        return 1
+
+    try:
+        payload = response.json()
+    except ValueError as error:
+        print(f"Configured model catalog returned invalid JSON: {error}")
+        return 1
+
+    entries = payload.get("data", payload.get("models", [])) if isinstance(payload, dict) else []
+    model_ids = [
+        item.get("id") or item.get("name")
+        for item in entries
+        if isinstance(item, dict) and (item.get("id") or item.get("name"))
+    ] if isinstance(entries, list) else []
+    print(f"Discovered {len(model_ids)} models.")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

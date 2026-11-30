@@ -4,6 +4,24 @@ from pathlib import Path
 # Load .env / .env.local file
 BASE_DIR = Path(__file__).resolve().parent
 
+
+def _read_local_env() -> dict[str, str]:
+    values = {}
+    env_file = BASE_DIR / ".env.local"
+    if not env_file.exists():
+        return values
+    with open(env_file, "r", encoding="utf-8") as file:
+        for raw_line in file:
+            line = raw_line.strip()
+            if not line or line.startswith("#") or "=" not in line:
+                continue
+            key, value = line.split("=", 1)
+            values[key.strip()] = value.strip().strip("'\"")
+    return values
+
+
+LOCAL_ENV = _read_local_env()
+
 try:
     from dotenv import load_dotenv
     load_dotenv(BASE_DIR / ".env.local")
@@ -57,60 +75,35 @@ _load_dpapi_vault()
 
 class Config:
     # LiveKit
-    LIVEKIT_URL = os.getenv("LIVEKIT_URL", "")
-    LIVEKIT_API_KEY = os.getenv("LIVEKIT_API_KEY", os.getenv("LiveKit_API_KEY", ""))
-    LIVEKIT_API_SECRET = os.getenv("LIVEKIT_API_SECRET", "")
-    LIVEKIT_TOKEN = os.getenv("LIVEKIT_TOKEN", os.getenv("LiveKit_API_KEY", ""))
+    LIVEKIT_URL = LOCAL_ENV.get("LIVEKIT_URL", "")
+    LIVEKIT_API_KEY = LOCAL_ENV.get("LIVEKIT_API_KEY", LOCAL_ENV.get("LiveKit_API_KEY", ""))
+    LIVEKIT_API_SECRET = LOCAL_ENV.get("LIVEKIT_API_SECRET", "")
+    LIVEKIT_TOKEN = LOCAL_ENV.get("LIVEKIT_TOKEN", LOCAL_ENV.get("LiveKit_API_KEY", ""))
 
-    # Core LLM - Groq LPU (Primary)
-    AI_PROVIDER = os.getenv("AI_PROVIDER", "groq")
-    GROQ_API_KEY = os.getenv("GROQ_API_KEY", "")
-    GROQ_MODEL = os.getenv("GROQ_MODEL", "qwen/qwen3.8-27b")
-
-    # Optional NVIDIA NIM API
-    NVIDIA_API_KEY = os.getenv("NVIDIA_API_KEY", "")
-    NVIDIA_BASE_URL = os.getenv("NVIDIA_BASE_URL", "https://integrate.api.nvidia.com/v1")
-    NVIDIA_MODEL = os.getenv("NVIDIA_MODEL", "meta/llama-3.3-70b-instruct")
-
-    # Optional Sarvam AI API
-    SARVAM_API_KEY = os.getenv("SARVAM_API_KEY", "")
-    SARVAM_BASE_URL = os.getenv("SARVAM_BASE_URL", "https://api.sarvam.ai/v1")
-    SARVAM_MODEL = os.getenv("SARVAM_MODEL", "sarvam-m")
-
-    # OneAI API Gateway (Primary Cloud when ONEAI_API_KEY is set)
-    ONEAI_API_KEY = os.getenv("ONEAI_API_KEY", "")
-    ONEAI_BASE_URL = os.getenv("ONEAI_BASE_URL", "https://api.oneaiapikey.com/v1")
-    ONEAI_MODEL = os.getenv("ONEAI_MODEL", "stepaudio-3-chat-preview:free")
-    ONEAI_FALLBACK_MODELS = [
-        "stepaudio-3-chat-preview:free",
-        "nvidia-deepseek-v4-1-flash:free",
-        "minimaxai-minimax-m3-1-flash:free",
-        "gpt-6-luna:free",
-        "nvidia-nemotron-3-ultra-550b-a55b:free",
-    ]
-
-    # Secondary Cloud LLM Backup (Gemini Flash)
-    GEMINI_API_KEY = os.getenv("GEMINI_API_KEY", "")
-    GEMINI_MODEL = os.getenv("GEMINI_MODEL", "gemini-3.5-flash-lite")
+    # Cloud LLM provider settings are read from .env.local; model catalogs are discovered.
+    ONEAI_API_KEY = LOCAL_ENV.get("ONEAI_API_KEY", "")
+    ONEAI_BASE_URL = LOCAL_ENV.get("ONEAI_BASE_URL", "").rstrip("/")
 
     # Deepgram & Cartesia
-    DEEPGRAM_API_KEY = os.getenv("DEEPGRAM_API_KEY", "")
-    CARTESIA_API_KEY = os.getenv("CARTESIA_API_KEY", "")
-    CARTESIA_VOICE_ID = os.getenv("CARTESIA_VOICE_ID", "a0e99841-438c-4a64-b679-ae501e7d6091")
+    DEEPGRAM_API_KEY = LOCAL_ENV.get("DEEPGRAM_API_KEY", "")
+    CARTESIA_API_KEY = LOCAL_ENV.get("CARTESIA_API_KEY", "")
+    CARTESIA_VOICE_ID = LOCAL_ENV.get("CARTESIA_VOICE_ID", "")
+    MOONSHINE_MODEL = LOCAL_ENV.get("MOONSHINE_MODEL", "").strip()
+    OFFLINE_STT_MODEL = LOCAL_ENV.get("OFFLINE_STT_MODEL", "").strip()
 
     # Tavily Search
-    TAVILY_API_KEY = os.getenv("TAVILY_API_KEY", "")
+    TAVILY_API_KEY = LOCAL_ENV.get("TAVILY_API_KEY", "")
 
-    # PostgreSQL on OCI (Hyderabad)
-    PG_HOST = os.getenv("PG_HOST", "localhost")
-    PG_PORT = int(os.getenv("PG_PORT", 5432))
-    PG_DATABASE = os.getenv("PG_DATABASE", "navi_db")
-    PG_USER = os.getenv("PG_USER", "postgres")
-    PG_PASSWORD = os.getenv("PG_PASSWORD", "")
+    # Optional PostgreSQL sync; no remote database is assumed.
+    PG_HOST = LOCAL_ENV.get("PG_HOST", "")
+    PG_PORT = int(LOCAL_ENV.get("PG_PORT", "5432"))
+    PG_DATABASE = LOCAL_ENV.get("PG_DATABASE", "")
+    PG_USER = LOCAL_ENV.get("PG_USER", "")
+    PG_PASSWORD = LOCAL_ENV.get("PG_PASSWORD", "")
 
     # Offline Fallback / Local Primary
-    OLLAMA_BASE_URL = os.getenv("OLLAMA_BASE_URL", "http://127.0.0.1:11434")
-    OLLAMA_MODEL = os.getenv("OLLAMA_MODEL", "")
+    OLLAMA_BASE_URL = LOCAL_ENV.get("OLLAMA_BASE_URL", "").rstrip("/")
+    OLLAMA_EMBEDDING_MODEL = LOCAL_ENV.get("OLLAMA_EMBEDDING_MODEL", "")
     PIPER_MODEL_PATH = os.getenv("PIPER_MODEL_PATH", str(BASE_DIR / "models" / "piper" / "en_US-lessac-medium.onnx"))
 
     # Local Cache / Buffers

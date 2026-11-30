@@ -1,6 +1,10 @@
+import asyncio
 import unittest
+from unittest.mock import patch
+from config import Config
 from core.context import ContextCompressor, TemporalContext
 from core.llm_client import LLMRouter
+from core.model_selector import DynamicModelSelector, ModelCandidate
 from core.persona import build_system_prompt, SYSTEM_PERSONA
 from core.telemetry import PipelineTelemetry
 from core.speculative import SpeculativeTurnAgent
@@ -9,6 +13,64 @@ from core.skills_registry import SkillsRegistry, CustomSkill
 
 
 class TestCoreModules(unittest.TestCase):
+    def test_model_selector_omits_unconfigured_providers(self):
+        with patch.object(Config, "ONEAI_API_KEY", ""), \
+                patch.object(Config, "ONEAI_BASE_URL", ""), \
+                patch.object(Config, "OLLAMA_BASE_URL", ""):
+            self.assertEqual(DynamicModelSelector._provider_specs(), [])
+
+        with patch.object(Config, "ONEAI_API_KEY", "configured-key"), \
+                patch.object(Config, "ONEAI_BASE_URL", "https://provider.invalid/v1"), \
+                patch.object(Config, "OLLAMA_BASE_URL", ""):
+            providers = DynamicModelSelector._provider_specs()
+            self.assertEqual([provider["provider"] for provider in providers], ["ONEAI"])
+            self.assertEqual(providers[0]["base_url"], "https://provider.invalid/v1")
+
+    def test_dynamic_model_selector_falls_back_after_failure(self):
+        candidates = [
+            ModelCandidate(
+                id="runtime-model-a",
+                provider="TEST",
+                transport="test",
+                base_url="",
+                api_key="",
+                context_tokens=8192,
+                measured_speed=100,
+            ),
+            ModelCandidate(
+                id="runtime-model-b",
+                provider="TEST",
+                transport="test",
+                base_url="",
+                api_key="",
+                context_tokens=8192,
+                measured_speed=10,
+            ),
+        ]
+
+        class StubSelector(DynamicModelSelector):
+            def __init__(self):
+                super().__init__()
+                self.calls = 0
+
+            async def discover(self, force=False):
+                return candidates
+
+            async def _probe(self, candidate):
+                return True
+
+            async def _generate(self, candidate, messages, **kwargs):
+                self.calls += 1
+                if self.calls == 1:
+                    raise RuntimeError("simulated provider failure")
+                return {"text": "fallback response", "completion_tokens": 2}
+
+        selector = StubSelector()
+        result = asyncio.run(selector.generate("test request", max_tokens=8))
+        self.assertEqual(result["model"], "runtime-model-b")
+        self.assertEqual(result["text"], "fallback response")
+        self.assertEqual(selector.calls, 2)
+
     def test_context_compressor(self):
         # Create a sample conversation history with 15 turns
         history = [

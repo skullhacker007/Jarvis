@@ -23,6 +23,10 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
+from config import LOCAL_ENV, Optional
+
+from config import Config
+
 
 def _utc_now() -> str:
     return datetime.now(timezone.utc).isoformat(timespec="seconds")
@@ -161,49 +165,49 @@ DEFAULT_DEPARTMENTS = [
 
 DEFAULT_AGENTS = [
     # Engineering (3)
-    ("ENG-01", "Desktop UIA Engineer", "engineering", "src-tauri/src/desktop_intel.rs", "ollama:auto"),
-    ("ENG-02", "Full-Stack Builder", "engineering", "src-tauri/src/lib.rs", "ollama:auto"),
-    ("ENG-03", "Dev Tools Engineer", "engineering", "tools/dev_tools.py", "ollama:auto"),
+    ("ENG-01", "Desktop UIA Engineer", "engineering", "src-tauri/src/desktop_intel.rs", ""),
+    ("ENG-02", "Full-Stack Builder", "engineering", "src-tauri/src/lib.rs", ""),
+    ("ENG-03", "Dev Tools Engineer", "engineering", "tools/dev_tools.py", ""),
     # Design (3)
-    ("DES-01", "UI/UX Architect", "design", "src/modules/agentSwarm.js", "ollama:auto"),
-    ("DES-02", "Motion & Ring FX", "design", "src/modules/agentRing.js", "ollama:auto"),
-    ("DES-03", "Audio & HUD Stylist", "design", "src/modules/soundscape.js", "ollama:auto"),
+    ("DES-01", "UI/UX Architect", "design", "src/modules/agentSwarm.js", ""),
+    ("DES-02", "Motion & Ring FX", "design", "src/modules/agentRing.js", ""),
+    ("DES-03", "Audio & HUD Stylist", "design", "src/modules/soundscape.js", ""),
     # DevOps (3)
-    ("OPS-01", "Service Supervisor", "devops", "core/telemetry.py", "local-profiler"),
-    ("OPS-02", "Phone & Device Radar", "devops", "src-tauri/src/lib.rs", "adb-mdns"),
-    ("OPS-03", "WAL Sync & Infra", "devops", "memory/sync_queue.py", "local-wal"),
+    ("OPS-01", "Service Supervisor", "devops", "core/telemetry.py", ""),
+    ("OPS-02", "Phone & Device Radar", "devops", "src-tauri/src/lib.rs", ""),
+    ("OPS-03", "WAL Sync & Infra", "devops", "memory/sync_queue.py", ""),
     # AI (3)
-    ("AIA-01", "LLM & Multi-Tier Router", "ai_auto", "core/llm_client.py", "ollama:auto"),
-    ("AIA-02", "Workflow & Skills Bot", "ai_auto", "core/skills_registry.py", "ollama:auto"),
-    ("AIA-03", "Voice & Vision Agent", "ai_auto", "voice/pipecat_voice_agent.py", "deepgram+cartesia"),
+    ("AIA-01", "LLM & Multi-Tier Router", "ai_auto", "core/llm_client.py", ""),
+    ("AIA-02", "Workflow & Skills Bot", "ai_auto", "core/skills_registry.py", ""),
+    ("AIA-03", "Voice & Vision Agent", "ai_auto", "voice/pipecat_voice_agent.py", ""),
     # Cybersecurity (3)
-    ("SEC-01", "Permissions Guard", "security", "src-tauri/src/permissions.rs", "ollama:auto"),
-    ("SEC-02", "Speaker & Liveness", "security", "voice/ecapa_verifier.py", "ecapa-tdnn"),
-    ("SEC-03", "Injection & Vault Audit", "security", "core/llm_client.py", "ollama:auto"),
+    ("SEC-01", "Permissions Guard", "security", "src-tauri/src/permissions.rs", ""),
+    ("SEC-02", "Speaker & Liveness", "security", "voice/ecapa_verifier.py", ""),
+    ("SEC-03", "Injection & Vault Audit", "security", "core/llm_client.py", ""),
     # QA (3)
-    ("QAT-01", "Regression & Suite QA", "qa", "tests", "ollama:auto"),
-    ("QAT-02", "Playwright Verifier", "qa", "tools/playwright_browser.py", "ollama:auto"),
-    ("QAT-03", "Approval Gate QA", "qa", "core/swarm_engine.py", "ollama:auto"),
+    ("QAT-01", "Regression & Suite QA", "qa", "tests", ""),
+    ("QAT-02", "Playwright Verifier", "qa", "tools/playwright_browser.py", ""),
+    ("QAT-03", "Approval Gate QA", "qa", "core/swarm_engine.py", ""),
     # Research (3)
-    ("RES-01", "Web & Market Scout", "research", "tools/web_search.py", "ollama:auto"),
-    ("RES-02", "RAG & Citation Analyst", "research", "memory/rag_engine.py", "ollama:auto"),
-    ("RES-03", "Memory & Context Lead", "research", "memory/mem0_store.py", "ollama:auto"),
+    ("RES-01", "Web & Market Scout", "research", "tools/web_search.py", ""),
+    ("RES-02", "RAG & Citation Analyst", "research", "memory/rag_engine.py", ""),
+    ("RES-03", "Memory & Context Lead", "research", "memory/memory_manager.py", ""),
     # Marketing (3)
-    ("MKT-01", "SEO & Growth Strategist", "marketing", "core/persona.py", "ollama:auto"),
-    ("MKT-02", "Content & Copy Lead", "marketing", "src/modules/ai.js", "ollama:auto"),
-    ("MKT-03", "Social & Video Producer", "marketing", "scripts/neural_tts_service.py", "kokoro-82m-onnx"),
+    ("MKT-01", "SEO & Growth Strategist", "marketing", "core/persona.py", ""),
+    ("MKT-02", "Content & Copy Lead", "marketing", "src/modules/ai.js", ""),
+    ("MKT-03", "Social & Video Producer", "marketing", "scripts/neural_tts_service.py", ""),
     # BizDev (3)
-    ("BIZ-01", "Lead & Outreach Scout", "sales", "tools/web_search.py", "ollama:auto"),
-    ("BIZ-02", "Proposal & Pitch Lead", "sales", "core/task_planner.py", "ollama:auto"),
-    ("BIZ-03", "Client & Partner CRM", "sales", "core/context.py", "ollama:auto"),
+    ("BIZ-01", "Lead & Outreach Scout", "sales", "tools/web_search.py", ""),
+    ("BIZ-02", "Proposal & Pitch Lead", "sales", "core/task_planner.py", ""),
+    ("BIZ-03", "Client & Partner CRM", "sales", "core/context.py", ""),
     # Legal (3)
-    ("LEG-01", "Contract & NDA Counsel", "legal", "core/llm_client.py", "ollama:auto"),
-    ("LEG-02", "Compliance & Policy Audit", "legal", "src-tauri/src/permissions.rs", "ollama:auto"),
-    ("LEG-03", "IP & Licensing Steward", "legal", "core/skills_registry.py", "ollama:auto"),
+    ("LEG-01", "Contract & NDA Counsel", "legal", "core/llm_client.py", ""),
+    ("LEG-02", "Compliance & Policy Audit", "legal", "src-tauri/src/permissions.rs", ""),
+    ("LEG-03", "IP & Licensing Steward", "legal", "core/skills_registry.py", ""),
     # Finance (3)
-    ("FIN-01", "Budget & Cost Controller", "finance", "core/swarm_engine.py", "ollama:auto"),
-    ("FIN-02", "Billing & Invoice Ops", "finance", "core/task_planner.py", "ollama:auto"),
-    ("FIN-03", "Token Spend Analyst", "finance", "core/telemetry.py", "local-profiler"),
+    ("FIN-01", "Budget & Cost Controller", "finance", "core/swarm_engine.py", ""),
+    ("FIN-02", "Billing & Invoice Ops", "finance", "core/task_planner.py", ""),
+    ("FIN-03", "Token Spend Analyst", "finance", "core/telemetry.py", ""),
 ]
 
 
@@ -405,49 +409,44 @@ class SwarmEngine:
             "pw": "http://127.0.0.1:5006/health",
             "voice": "http://127.0.0.1:5007/health",
             "router": "http://127.0.0.1:5008/health",
-            "ollama": "http://127.0.0.1:11434/api/tags",
         }
-        with ThreadPoolExecutor(max_workers=5) as pool:
+        ollama_base_url = Config.OLLAMA_BASE_URL
+        if ollama_base_url:
+            probe_targets["ollama"] = f"{ollama_base_url}/api/tags"
+        with ThreadPoolExecutor(max_workers=len(probe_targets)) as pool:
             probes = {k: fut.result() for k, fut in {k: pool.submit(_probe_http, u, 0.45) for k, u in probe_targets.items()}.items()}
 
         tts_probe = probes["tts"]
         pw_probe = probes["pw"]
         voice_probe = probes["voice"]
         router_probe = probes["router"]
-        ollama_probe = probes["ollama"]
+        ollama_probe = probes.get("ollama", {"online": False, "latency_ms": None})
 
-        def env_set(*keys: str) -> bool:
-            return any(bool(os.environ.get(k, "").strip()) for k in keys)
-
-        # Also check .env / .env.local without exposing values
+        # Check configured provider names without exposing credential values.
         env_keys_found = set()
-        for env_file in (self.root / ".env", self.root / ".env.local"):
-            if env_file.exists():
-                try:
-                    for line in env_file.read_text(encoding="utf-8", errors="ignore").splitlines():
-                        line = line.strip()
-                        if line and not line.startswith("#") and "=" in line:
-                            k, v = line.split("=", 1)
-                            if v.strip():
-                                env_keys_found.add(k.strip())
-                except Exception:
-                    pass
+        env_keys_found.update(key for key, value in LOCAL_ENV.items() if value.strip())
 
         def has_key(*keys: str) -> bool:
-            return env_set(*keys) or any(k in env_keys_found for k in keys)
+            return any(k in env_keys_found for k in keys)
 
         models_dir = self.root / "src" / "vendor" / "mediapipe" / "models"
         has_mediapipe = models_dir.exists() and any(models_dir.iterdir())
         has_adb_dir = (self.root / "tools" / "pair_qr.bat").exists()
 
-        items = [
-            ("Ollama Local", "Local LLM Engine", "connected" if ollama_probe["online"] else "offline", ollama_probe.get("latency_ms"), "http://127.0.0.1:11434 local inference"),
-        ]
+        items = []
 
-        # Dynamically list every installed local Ollama model (e.g. qwen3.6:35b-a3b, gemma4:26b, llama3.2:3b)
-        if ollama_probe["online"]:
+        # Dynamically list every installed local Ollama model.
+        if ollama_base_url:
+            items.append((
+                "Ollama Local",
+                "Local LLM Engine",
+                "connected" if ollama_probe["online"] else "offline",
+                ollama_probe.get("latency_ms"),
+                ollama_base_url,
+            ))
+        if ollama_base_url and ollama_probe["online"]:
             try:
-                with urllib.request.urlopen("http://127.0.0.1:11434/api/tags", timeout=0.6) as resp:
+                with urllib.request.urlopen(f"{ollama_base_url}/api/tags", timeout=0.6) as resp:
                     tags_data = json.loads(resp.read().decode("utf-8"))
                 for m in tags_data.get("models", []):
                     mname = m.get("name") or m.get("model")
@@ -471,9 +470,15 @@ class SwarmEngine:
             ("Playwright Browser", "Automation", "connected" if pw_probe["online"] else "offline", pw_probe.get("latency_ms"), "http://127.0.0.1:5006 Chromium control"),
             ("Deepgram Flux", "Streaming STT", "connected" if has_key("DEEPGRAM_API_KEY") else "unconfigured", None, "Conversational speech-to-text"),
             ("Cartesia Sonic", "Cloud TTS", "connected" if has_key("CARTESIA_API_KEY") else "unconfigured", None, "Low-latency neural voice"),
-            ("PostgreSQL + pgvector", "Vector DB", "connected" if has_key("DATABASE_URL", "PGHOST", "POSTGRES_DSN") else "unconfigured", None, "OCI relational & vector storage"),
-            ("Mem0 Memory", "Long-Term Memory", "connected" if (self.root / "memory" / "mem0_store.py").exists() else "offline", None, "Cross-session preference memory"),
-            ("LlamaIndex RAG", "Knowledge Engine", "connected" if (self.root / "memory" / "rag_engine.py").exists() else "offline", None, "Hybrid SQL + vector citations"),
+            ("SQLite Memory Manager", "Long-Term Memory", "connected" if (self.root / "memory" / "memory_manager.py").exists() else "offline", None, "Local persistent memory"),
+            ("LlamaIndex RAG", "Knowledge Engine", "connected" if (
+                ollama_base_url
+                and Config.OLLAMA_EMBEDDING_MODEL
+                and Config.PG_HOST
+                and Config.PG_DATABASE
+                and Config.PG_USER
+                and Config.PG_PASSWORD
+            ) else "unconfigured", None, "Optional configured embeddings and vector storage"),
             ("Tavily Search", "Web Research", "connected" if has_key("TAVILY_API_KEY") else "unconfigured", None, "Real-time cited web search"),
             ("DuckDuckGo Fallback", "Web Fallback", "connected" if (self.root / "tools" / "web_search.py").exists() else "offline", None, "Keyless search fallback"),
             ("Windows UIA & WGC", "Desktop Intel", "connected" if (self.root / "src-tauri" / "src" / "desktop_intel.rs").exists() else "offline", None, "Win32 UI Automation & screen capture"),
@@ -535,7 +540,7 @@ class SwarmEngine:
             ("jarvis-playwright", "http:5006", "Persistent Chromium Browser", ["browser_navigate", "browser_click", "browser_type", "browser_extract", "browser_screenshot"]),
             ("jarvis-web-research", "python-module", "Tavily & DuckDuckGo Search", ["search_web", "extract_webpage"]),
             ("jarvis-skills-registry", "python-module", "Dynamic JSON Skill Macros", ["load_all_skills", "register_skill", "find_matching_skill", "list_skills"]),
-            ("jarvis-memory-rag", "python-module", "PostgreSQL pgvector + Mem0 + LlamaIndex", ["mem_add", "mem_search", "rag_query", "sync_queue_flush"]),
+            ("jarvis-memory-rag", "python-module", "Local SQLite memory and optional document retrieval", ["memory_store", "memory_recall", "rag_query"]),
         ]
         for sid, transport, scope, tlist in py_services:
             port_match = re.search(r"http:(\d+)", transport)
@@ -768,10 +773,6 @@ class SwarmEngine:
             if not agent_id:
                 row = conn.execute("SELECT id FROM agents WHERE dept_id = ? ORDER BY id LIMIT 1", (dept_id,)).fetchone()
                 agent_id = row["id"] if row else "agent-01"
-            agent_row = conn.execute("SELECT model FROM agents WHERE id = ?", (agent_id,)).fetchone()
-            assigned_model = agent_row["model"] if agent_row else ""
-            model_override = assigned_model[len("ollama:"):] if assigned_model.startswith("ollama:") else None
-
             if requires_approval:
                 app_id = f"apr-{int(time.time() * 1000)}"
                 conn.execute(
@@ -804,7 +805,7 @@ class SwarmEngine:
                 async for tok in llm_router.stream_reply(
                     f"[Agent {agent_id} | Dept {dept_id}] Execute concise action brief: {title}",
                     history=[],
-                    model_override=model_override,
+                    task="agent",
                 ):
                     chunks.append(tok)
                 reply_text = "".join(chunks).strip()

@@ -36,54 +36,53 @@ struct AgentDef {
     name: &'static str,
     dept_id: &'static str,
     module_path: &'static str,
-    model: &'static str,
 }
 
 const DEFAULT_AGENTS: &[AgentDef] = &[
     // Engineering (3)
-    AgentDef { code: "ENG-01", name: "Desktop UIA Engineer", dept_id: "engineering", module_path: "src-tauri/src/desktop_intel.rs", model: "ollama:auto" },
-    AgentDef { code: "ENG-02", name: "Full-Stack Builder", dept_id: "engineering", module_path: "src-tauri/src/lib.rs", model: "ollama:auto" },
-    AgentDef { code: "ENG-03", name: "Dev Tools Engineer", dept_id: "engineering", module_path: "tools/dev_tools.py", model: "ollama:auto" },
+    AgentDef { code: "ENG-01", name: "Desktop UIA Engineer", dept_id: "engineering", module_path: "src-tauri/src/desktop_intel.rs" },
+    AgentDef { code: "ENG-02", name: "Full-Stack Builder", dept_id: "engineering", module_path: "src-tauri/src/lib.rs" },
+    AgentDef { code: "ENG-03", name: "Dev Tools Engineer", dept_id: "engineering", module_path: "tools/dev_tools.py" },
     // Design (3)
-    AgentDef { code: "DES-01", name: "UI/UX Architect", dept_id: "design", module_path: "src/modules/agentSwarm.js", model: "ollama:auto" },
-    AgentDef { code: "DES-02", name: "Motion & Ring FX", dept_id: "design", module_path: "src/modules/agentRing.js", model: "ollama:auto" },
-    AgentDef { code: "DES-03", name: "Audio & HUD Stylist", dept_id: "design", module_path: "src/modules/soundscape.js", model: "ollama:auto" },
+    AgentDef { code: "DES-01", name: "UI/UX Architect", dept_id: "design", module_path: "src/modules/agentSwarm.js" },
+    AgentDef { code: "DES-02", name: "Motion & Ring FX", dept_id: "design", module_path: "src/modules/agentRing.js" },
+    AgentDef { code: "DES-03", name: "Audio & HUD Stylist", dept_id: "design", module_path: "src/modules/soundscape.js" },
     // DevOps (3)
-    AgentDef { code: "OPS-01", name: "Service Supervisor", dept_id: "devops", module_path: "core/telemetry.py", model: "local-profiler" },
-    AgentDef { code: "OPS-02", name: "Phone & Device Radar", dept_id: "devops", module_path: "src-tauri/src/lib.rs", model: "adb-mdns" },
-    AgentDef { code: "OPS-03", name: "WAL Sync & Infra", dept_id: "devops", module_path: "memory/sync_queue.py", model: "local-wal" },
+    AgentDef { code: "OPS-01", name: "Service Supervisor", dept_id: "devops", module_path: "core/telemetry.py" },
+    AgentDef { code: "OPS-02", name: "Phone & Device Radar", dept_id: "devops", module_path: "src-tauri/src/lib.rs" },
+    AgentDef { code: "OPS-03", name: "WAL Sync & Infra", dept_id: "devops", module_path: "memory/sync_queue.py" },
     // AI (3)
-    AgentDef { code: "AIA-01", name: "LLM & Multi-Tier Router", dept_id: "ai_auto", module_path: "core/llm_client.py", model: "ollama:auto" },
-    AgentDef { code: "AIA-02", name: "Workflow & Skills Bot", dept_id: "ai_auto", module_path: "core/skills_registry.py", model: "ollama:auto" },
-    AgentDef { code: "AIA-03", name: "Voice & Vision Agent", dept_id: "ai_auto", module_path: "voice/pipecat_voice_agent.py", model: "ollama:auto" },
+    AgentDef { code: "AIA-01", name: "LLM & Multi-Tier Router", dept_id: "ai_auto", module_path: "core/llm_client.py" },
+    AgentDef { code: "AIA-02", name: "Workflow & Skills Bot", dept_id: "ai_auto", module_path: "core/skills_registry.py" },
+    AgentDef { code: "AIA-03", name: "Voice & Vision Agent", dept_id: "ai_auto", module_path: "voice/pipecat_voice_agent.py" },
     // Cybersecurity (3)
-    AgentDef { code: "SEC-01", name: "Permissions Guard", dept_id: "security", module_path: "src-tauri/src/permissions.rs", model: "ollama:auto" },
-    AgentDef { code: "SEC-02", name: "Speaker & Liveness", dept_id: "security", module_path: "voice/ecapa_verifier.py", model: "ecapa-tdnn" },
-    AgentDef { code: "SEC-03", name: "Injection & Vault Audit", dept_id: "security", module_path: "core/llm_client.py", model: "ollama:auto" },
+    AgentDef { code: "SEC-01", name: "Permissions Guard", dept_id: "security", module_path: "src-tauri/src/permissions.rs" },
+    AgentDef { code: "SEC-02", name: "Speaker & Liveness", dept_id: "security", module_path: "voice/ecapa_verifier.py" },
+    AgentDef { code: "SEC-03", name: "Injection & Vault Audit", dept_id: "security", module_path: "core/llm_client.py" },
     // QA (3)
-    AgentDef { code: "QAT-01", name: "Regression & Suite QA", dept_id: "qa", module_path: "tests", model: "ollama:auto" },
-    AgentDef { code: "QAT-02", name: "Playwright Verifier", dept_id: "qa", module_path: "tools/playwright_browser.py", model: "ollama:auto" },
-    AgentDef { code: "QAT-03", name: "Approval Gate QA", dept_id: "qa", module_path: "src-tauri/src/swarm.rs", model: "ollama:auto" },
+    AgentDef { code: "QAT-01", name: "Regression & Suite QA", dept_id: "qa", module_path: "tests" },
+    AgentDef { code: "QAT-02", name: "Playwright Verifier", dept_id: "qa", module_path: "tools/playwright_browser.py" },
+    AgentDef { code: "QAT-03", name: "Approval Gate QA", dept_id: "qa", module_path: "src-tauri/src/swarm.rs" },
     // Research (3)
-    AgentDef { code: "RES-01", name: "Web & Market Scout", dept_id: "research", module_path: "tools/web_search.py", model: "ollama:auto" },
-    AgentDef { code: "RES-02", name: "RAG & Citation Analyst", dept_id: "research", module_path: "memory/rag_engine.py", model: "ollama:auto" },
-    AgentDef { code: "RES-03", name: "Memory & Context Lead", dept_id: "research", module_path: "memory/mem0_store.py", model: "ollama:auto" },
+    AgentDef { code: "RES-01", name: "Web & Market Scout", dept_id: "research", module_path: "tools/web_search.py" },
+    AgentDef { code: "RES-02", name: "RAG & Citation Analyst", dept_id: "research", module_path: "memory/rag_engine.py" },
+    AgentDef { code: "RES-03", name: "Memory & Context Lead", dept_id: "research", module_path: "memory/memory_manager.py" },
     // Marketing (3)
-    AgentDef { code: "MKT-01", name: "SEO & Growth Strategist", dept_id: "marketing", module_path: "core/persona.py", model: "ollama:auto" },
-    AgentDef { code: "MKT-02", name: "Content & Copy Lead", dept_id: "marketing", module_path: "src/modules/ai.js", model: "ollama:auto" },
-    AgentDef { code: "MKT-03", name: "Social & Video Producer", dept_id: "marketing", module_path: "scripts/neural_tts_service.py", model: "kokoro-82m-onnx" },
+    AgentDef { code: "MKT-01", name: "SEO & Growth Strategist", dept_id: "marketing", module_path: "core/persona.py" },
+    AgentDef { code: "MKT-02", name: "Content & Copy Lead", dept_id: "marketing", module_path: "src/modules/ai.js" },
+    AgentDef { code: "MKT-03", name: "Social & Video Producer", dept_id: "marketing", module_path: "scripts/neural_tts_service.py" },
     // BizDev (3)
-    AgentDef { code: "BIZ-01", name: "Lead & Outreach Scout", dept_id: "sales", module_path: "tools/web_search.py", model: "ollama:auto" },
-    AgentDef { code: "BIZ-02", name: "Proposal & Pitch Lead", dept_id: "sales", module_path: "core/task_planner.py", model: "ollama:auto" },
-    AgentDef { code: "BIZ-03", name: "Client & Partner CRM", dept_id: "sales", module_path: "core/context.py", model: "ollama:auto" },
+    AgentDef { code: "BIZ-01", name: "Lead & Outreach Scout", dept_id: "sales", module_path: "tools/web_search.py" },
+    AgentDef { code: "BIZ-02", name: "Proposal & Pitch Lead", dept_id: "sales", module_path: "core/task_planner.py" },
+    AgentDef { code: "BIZ-03", name: "Client & Partner CRM", dept_id: "sales", module_path: "core/context.py" },
     // Legal (3)
-    AgentDef { code: "LEG-01", name: "Contract & NDA Counsel", dept_id: "legal", module_path: "core/llm_client.py", model: "ollama:auto" },
-    AgentDef { code: "LEG-02", name: "Compliance & Policy Audit", dept_id: "legal", module_path: "src-tauri/src/permissions.rs", model: "ollama:auto" },
-    AgentDef { code: "LEG-03", name: "IP & Licensing Steward", dept_id: "legal", module_path: "core/skills_registry.py", model: "ollama:auto" },
+    AgentDef { code: "LEG-01", name: "Contract & NDA Counsel", dept_id: "legal", module_path: "core/llm_client.py" },
+    AgentDef { code: "LEG-02", name: "Compliance & Policy Audit", dept_id: "legal", module_path: "src-tauri/src/permissions.rs" },
+    AgentDef { code: "LEG-03", name: "IP & Licensing Steward", dept_id: "legal", module_path: "core/skills_registry.py" },
     // Finance (3)
-    AgentDef { code: "FIN-01", name: "Budget & Cost Controller", dept_id: "finance", module_path: "src-tauri/src/swarm.rs", model: "ollama:auto" },
-    AgentDef { code: "FIN-02", name: "Billing & Invoice Ops", dept_id: "finance", module_path: "core/task_planner.py", model: "ollama:auto" },
-    AgentDef { code: "FIN-03", name: "Token Spend Analyst", dept_id: "finance", module_path: "core/telemetry.py", model: "local-profiler" },
+    AgentDef { code: "FIN-01", name: "Budget & Cost Controller", dept_id: "finance", module_path: "src-tauri/src/swarm.rs" },
+    AgentDef { code: "FIN-02", name: "Billing & Invoice Ops", dept_id: "finance", module_path: "core/task_planner.py" },
+    AgentDef { code: "FIN-03", name: "Token Spend Analyst", dept_id: "finance", module_path: "core/telemetry.py" },
 ];
 
 #[derive(Clone)]
@@ -287,8 +286,8 @@ fn seed_or_sync_roster(conn: &Connection) -> Result<(), String> {
         for (idx, a) in DEFAULT_AGENTS.iter().enumerate() {
             let aid = format!("agent-{:02}", idx + 1);
             conn.execute(
-                "INSERT INTO agents (id, code, name, dept_id, module_path, model, status, last_heartbeat_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6, 'ready', ?7)",
-                params![aid, a.code, a.name, a.dept_id, a.module_path, a.model, now],
+                "INSERT INTO agents (id, code, name, dept_id, module_path, model, status, last_heartbeat_at) VALUES (?1, ?2, ?3, ?4, ?5, '', 'ready', ?6)",
+                params![aid, a.code, a.name, a.dept_id, a.module_path, now],
             )
             .map_err(|e| e.to_string())?;
         }
@@ -297,8 +296,8 @@ fn seed_or_sync_roster(conn: &Connection) -> Result<(), String> {
         for (idx, a) in DEFAULT_AGENTS.iter().enumerate() {
             let aid = format!("agent-{:02}", idx + 1);
             let _ = conn.execute(
-                "UPDATE agents SET name = ?1, model = ?2, module_path = ?3 WHERE id = ?4",
-                params![a.name, a.model, a.module_path, aid],
+                "UPDATE agents SET name = ?1, module_path = ?2 WHERE id = ?3",
+                params![a.name, a.module_path, aid],
             );
         }
     }
@@ -423,22 +422,15 @@ fn discover_skills(root: &Path) -> Vec<Value> {
 
 fn load_env_keys(root: &Path) -> HashSet<String> {
     let mut keys = HashSet::new();
-    for (k, v) in std::env::vars() {
-        if !v.trim().is_empty() {
-            keys.insert(k);
-        }
-    }
-    for fname in [".env", ".env.local"] {
-        if let Ok(text) = std::fs::read_to_string(root.join(fname)) {
-            for line in text.lines() {
-                let t = line.trim();
-                if t.is_empty() || t.starts_with('#') {
-                    continue;
-                }
-                if let Some((k, v)) = t.split_once('=') {
-                    if !v.trim().is_empty() {
-                        keys.insert(k.trim().to_string());
-                    }
+    if let Ok(text) = std::fs::read_to_string(root.join(".env.local")) {
+        for line in text.lines() {
+            let t = line.trim();
+            if t.is_empty() || t.starts_with('#') {
+                continue;
+            }
+            if let Some((k, v)) = t.split_once('=') {
+                if !v.trim().is_empty() {
+                    keys.insert(k.trim().to_string());
                 }
             }
         }
@@ -447,24 +439,22 @@ fn load_env_keys(root: &Path) -> HashSet<String> {
 }
 
 fn discover_integrations(root: &Path, ollama_base: &str) -> Vec<Value> {
-    let ollama_url = format!("{}/api/tags", ollama_base.trim_end_matches('/'));
-    let (
-        (tts_ok, tts_ms, _),
-        (pw_ok, pw_ms, _),
-        (voice_ok, voice_ms, _),
-        (oll_ok, oll_ms, oll_json),
-    ) = std::thread::scope(|s| {
+    let ((tts_ok, tts_ms, _), (pw_ok, pw_ms, _), (voice_ok, voice_ms, _)) = std::thread::scope(|s| {
         let h1 = s.spawn(|| probe_http("http://127.0.0.1:5000/health", 350));
         let h2 = s.spawn(|| probe_http("http://127.0.0.1:5006/health", 350));
         let h3 = s.spawn(|| probe_http("http://127.0.0.1:5007/health", 350));
-        let h4 = s.spawn(|| probe_http(&ollama_url, 600));
         (
             h1.join().unwrap_or((false, None, None)),
             h2.join().unwrap_or((false, None, None)),
             h3.join().unwrap_or((false, None, None)),
-            h4.join().unwrap_or((false, None, None)),
         )
     });
+    let (oll_ok, oll_ms, oll_json) = if ollama_base.trim().is_empty() {
+        (false, None, None)
+    } else {
+        let ollama_url = format!("{}/api/tags", ollama_base.trim_end_matches('/'));
+        probe_http(&ollama_url, 600)
+    };
 
     let env_keys = load_env_keys(root);
     let has_key = |candidates: &[&str]| candidates.iter().any(|k| env_keys.contains(*k));
@@ -477,14 +467,16 @@ fn discover_integrations(root: &Path, ollama_base: &str) -> Vec<Value> {
     let has_adb_qr = root.join("tools").join("pair_qr.bat").exists();
 
     let mut items = Vec::new();
-    items.push(json!({
-        "id": "int-01",
-        "name": "Ollama Local",
-        "kind": "Local LLM Engine",
-        "status": if oll_ok { "connected" } else { "offline" },
-        "latencyMs": oll_ms,
-        "detail": format!("{} local inference", ollama_base),
-    }));
+    if !ollama_base.trim().is_empty() {
+        items.push(json!({
+            "id": "int-01",
+            "name": "Configured Local Model Provider",
+            "kind": "Local LLM Engine",
+            "status": if oll_ok { "connected" } else { "offline" },
+            "latencyMs": oll_ms,
+            "detail": ollama_base,
+        }));
+    }
 
     if oll_ok {
         if let Some(arr) = oll_json.as_ref().and_then(|j| j["models"].as_array()) {
@@ -508,16 +500,25 @@ fn discover_integrations(root: &Path, ollama_base: &str) -> Vec<Value> {
         }
     }
 
+    let rag_configured = [
+        "OLLAMA_EMBEDDING_MODEL",
+        "PG_HOST",
+        "PG_DATABASE",
+        "PG_USER",
+        "PG_PASSWORD",
+    ]
+    .iter()
+    .all(|key| env_keys.contains(*key))
+        && !ollama_base.trim().is_empty();
     let static_specs = [
-        ("Native Swarm Engine", "Rust Kernel", true, Some(0u64), "Tauri IPC + SQLite + Ollama"),
+        ("Native Swarm Engine", "Rust Kernel", true, Some(0u64), "Tauri IPC + SQLite"),
         ("Pipecat Voice Agent", "Voice Pipeline", voice_ok, voice_ms, "http://127.0.0.1:5007 full-duplex audio"),
         ("Neural TTS (Kokoro/Piper)", "TTS Engine", tts_ok, tts_ms, "http://127.0.0.1:5000 speech synthesis"),
         ("Playwright Browser", "Automation", pw_ok, pw_ms, "http://127.0.0.1:5006 Chromium control"),
         ("Deepgram Flux", "Streaming STT", has_key(&["DEEPGRAM_API_KEY"]), None, "Conversational speech-to-text"),
         ("Cartesia Sonic", "Cloud TTS", has_key(&["CARTESIA_API_KEY"]), None, "Low-latency neural voice"),
-        ("PostgreSQL + pgvector", "Vector DB", has_key(&["DATABASE_URL", "PGHOST", "POSTGRES_DSN"]), None, "OCI relational & vector storage"),
-        ("Mem0 Memory", "Long-Term Memory", root.join("memory/mem0_store.py").exists(), None, "Cross-session preference memory"),
-        ("LlamaIndex RAG", "Knowledge Engine", root.join("memory/rag_engine.py").exists(), None, "Hybrid SQL + vector citations"),
+        ("SQLite Memory Manager", "Long-Term Memory", root.join("memory/memory_manager.py").exists(), None, "Local persistent memory"),
+        ("LlamaIndex RAG", "Knowledge Engine", rag_configured, None, "Optional configured local embeddings and vector storage"),
         ("Tavily Web Search", "Live Research", has_key(&["TAVILY_API_KEY"]), None, "Real-time cited web search"),
         ("MediaPipe Vision", "On-Device ML", has_mediapipe, None, "Local object & holistic detection"),
         ("Win32 UIA & WGC", "Desktop Intel", true, Some(0u64), "Native Rust screen & UIA engine"),
@@ -552,7 +553,7 @@ fn discover_mcp(root: &Path) -> (Vec<Value>, Vec<Value>) {
     let mut tools = Vec::new();
 
     let tauri_cmds = [
-        "ask_jarvis", "switch_ai_model", "refresh_ai_models", "run_direct_action",
+        "ask_jarvis", "refresh_ai_models", "run_direct_action",
         "execute_task_pipeline", "get_system_telemetry", "capture_screen_context",
         "scan_active_window_ui", "click_ui_control", "type_ui_control",
         "list_monitors", "get_phone_sync_qr", "discover_phone_devices",
@@ -581,7 +582,7 @@ fn discover_mcp(root: &Path) -> (Vec<Value>, Vec<Value>) {
         ("jarvis-playwright", "http:5006", Some(5006), "Persistent Chromium Browser", &["browser_navigate", "browser_click", "browser_type", "browser_extract", "browser_screenshot"]),
         ("jarvis-web-research", "python-module", None, "Tavily & DuckDuckGo Search", &["search_web", "extract_webpage"]),
         ("jarvis-skills-registry", "python-module", None, "Dynamic JSON Skill Macros", &["load_all_skills", "register_skill", "find_matching_skill", "list_skills"]),
-        ("jarvis-memory-rag", "python-module", None, "PostgreSQL pgvector + Mem0 + LlamaIndex", &["mem_add", "mem_search", "rag_query", "sync_queue_flush"]),
+        ("jarvis-memory-rag", "python-module", None, "Local SQLite memory and optional document retrieval", &["memory_store", "memory_recall", "rag_query"]),
     ];
 
     for (sid, transport, port, scope, tlist) in services {
@@ -1004,8 +1005,6 @@ pub fn run_heartbeat_with_db(db_path: &Path, root: &Path, ollama_base: &str) -> 
 
 pub async fn dispatch_task_with_db(
     db_path: &Path,
-    ollama_base: &str,
-    default_model: &str,
     title: &str,
     dept_id: &str,
     agent_id: Option<&str>,
@@ -1018,159 +1017,127 @@ pub async fn dispatch_task_with_db(
 
     let now = utc_now_iso();
     let task_id = format!("task-{}", epoch_millis());
-
-    let (resolved_agent_id, target_model) = {
+    let resolved_agent_id = {
         let conn = open_and_init_db(db_path)?;
-        let aid = match agent_id.filter(|s| !s.trim().is_empty()) {
-            Some(a) => a.to_string(),
+        let aid = match agent_id.filter(|value| !value.trim().is_empty()) {
+            Some(value) => value.to_string(),
             None => conn
                 .query_row(
                     "SELECT id FROM agents WHERE dept_id = ?1 ORDER BY id LIMIT 1",
                     params![dept_id],
-                    |r| r.get::<_, String>(0),
+                    |row| row.get::<_, String>(0),
                 )
                 .unwrap_or_else(|_| "agent-01".to_string()),
         };
 
         if requires_approval {
-            let app_id = format!("apr-{}", epoch_millis());
+            let approval_id = format!("apr-{}", epoch_millis());
             conn.execute(
                 "INSERT INTO tasks (id, title, dept_id, agent_id, status, requires_approval, created_at, updated_at) VALUES (?1, ?2, ?3, ?4, 'waiting_approval', 1, ?5, ?6)",
                 params![task_id, clean_title, dept_id, aid, now, now],
             )
-            .map_err(|e| e.to_string())?;
+            .map_err(|error| error.to_string())?;
             conn.execute(
                 "INSERT INTO approvals (id, task_id, agent_id, action_summary, risk_level, status, created_at) VALUES (?1, ?2, ?3, ?4, 'high', 'pending', ?5)",
-                params![app_id, task_id, aid, clean_title, now],
+                params![approval_id, task_id, aid, clean_title, now],
             )
-            .map_err(|e| e.to_string())?;
+            .map_err(|error| error.to_string())?;
             conn.execute("UPDATE agents SET status = 'waiting_approval' WHERE id = ?1", params![aid])
-                .map_err(|e| e.to_string())?;
+                .map_err(|error| error.to_string())?;
             log_activity(&conn, &aid, "approval_requested", &format!("Paused for approval: {}", clean_title))?;
             return Ok(json!({
                 "ok": true,
                 "taskId": task_id,
                 "status": "waiting_approval",
-                "approvalId": app_id,
+                "approvalId": approval_id,
             }));
         }
-
-        let assigned_model: String = conn
-            .query_row("SELECT model FROM agents WHERE id = ?1", params![aid], |r| r.get(0))
-            .unwrap_or_default();
-        let ollama_model = assigned_model
-            .strip_prefix("ollama:")
-            .filter(|s| !s.is_empty() && *s != "auto")
-            .map(str::to_string)
-            .unwrap_or_else(|| default_model.to_string());
 
         conn.execute(
             "INSERT INTO tasks (id, title, dept_id, agent_id, status, requires_approval, created_at, updated_at) VALUES (?1, ?2, ?3, ?4, 'in_progress', 0, ?5, ?6)",
             params![task_id, clean_title, dept_id, aid, now, now],
         )
-        .map_err(|e| e.to_string())?;
+        .map_err(|error| error.to_string())?;
         conn.execute("UPDATE agents SET status = 'working' WHERE id = ?1", params![aid])
-            .map_err(|e| e.to_string())?;
-        log_activity(&conn, &aid, "task_started", &format!("Executing ({}): {}", ollama_model, clean_title))?;
-
-        (aid, ollama_model)
+            .map_err(|error| error.to_string())?;
+        log_activity(&conn, &aid, "task_started", clean_title)?;
+        aid
     };
 
-    let t0 = Instant::now();
-    let chat_url = format!("{}/api/chat", ollama_base.trim_end_matches('/'));
+    let started = Instant::now();
     let prompt = format!(
         "[Agent {} | Dept {}] Execute concise action brief: {}",
         resolved_agent_id, dept_id, clean_title
     );
-
     let client = reqwest::Client::builder()
-        .timeout(Duration::from_secs(45))
+        .timeout(Duration::from_secs(90))
         .build()
-        .map_err(|e| e.to_string())?;
+        .map_err(|error| error.to_string())?;
+    let response = client
+        .post("http://127.0.0.1:5008/chat")
+        .json(&json!({
+            "prompt": prompt,
+            "system_prompt": "You are a specialized JARVIS swarm agent. Respond concisely with the concrete action result.",
+            "task": "agent",
+            "max_tokens": 220,
+        }))
+        .send()
+        .await;
 
-    let mut fallback_chain: Vec<String> = vec![target_model.clone()];
-    if target_model == "ollama:auto" {
-        fallback_chain.clear();
-        fallback_chain.push(default_model.to_string());
-    }
-
-    let mut final_status = "failed";
-    let mut reply_text = String::from("Ollama unavailable");
-    let mut tokens_est: i64 = 0;
-
-    for model_try in fallback_chain {
-        if model_try.is_empty() {
-            continue;
-        }
-        let payload = json!({
-            "model": model_try,
-            "messages": [
-                { "role": "system", "content": "You are a specialized JARVIS Swarm agent. Respond concisely with the concrete action result." },
-                { "role": "user", "content": prompt }
-            ],
-            "keep_alive": "-1",
-            "stream": false
-        });
-
-        match client.post(&chat_url).json(&payload).send().await {
-            Ok(resp) if resp.status().is_success() => match resp.json::<Value>().await {
-                Ok(j) => {
-                    let text = j["message"]["content"].as_str().unwrap_or("").trim().to_string();
-                    let eval_tok = j["eval_count"].as_i64().unwrap_or(0);
-                    let prompt_tok = j["prompt_eval_count"].as_i64().unwrap_or(0);
-                    let tok = if eval_tok + prompt_tok > 0 {
-                        eval_tok + prompt_tok
+    let (final_status, reply_text, tokens_used, selected_model) = match response {
+        Ok(response) => {
+            let status = response.status();
+            match response.json::<Value>().await {
+                Ok(payload) if status.is_success() && payload["ok"].as_bool().unwrap_or(false) => {
+                    let reply = payload["reply"].as_str().unwrap_or("").trim().to_string();
+                    let model = payload["model"].as_str().unwrap_or("").to_string();
+                    let prompt_tokens = payload["prompt_tokens"].as_i64().unwrap_or(0);
+                    let completion_tokens = payload["completion_tokens"].as_i64().unwrap_or(0);
+                    let tokens = (prompt_tokens + completion_tokens).max(reply.split_whitespace().count() as i64);
+                    if reply.is_empty() {
+                        ("failed", "Central model router returned an empty response".to_string(), 0, model)
                     } else {
-                        (text.split_whitespace().count() as i64 * 2).max(1)
-                    };
-                    if !text.is_empty() {
-                        final_status = "done";
-                        reply_text = text;
-                        tokens_est = tok;
-                        break;
+                        ("done", reply, tokens, model)
                     }
-                    reply_text = "Empty Ollama response".to_string();
                 }
-                Err(e) => {
-                    reply_text = format!("Ollama response parse error: {}", e);
-                }
-            },
-            Ok(resp) => {
-                reply_text = format!("Ollama HTTP {}", resp.status());
-            }
-            Err(e) => {
-                reply_text = format!("Ollama connection error: {}", e);
+                Ok(payload) => (
+                    "failed",
+                    payload["error"].as_str().map(str::to_string).unwrap_or_else(|| format!("Central model router HTTP {}", status)),
+                    0,
+                    String::new(),
+                ),
+                Err(error) => ("failed", format!("Central model router response parse error: {}", error), 0, String::new()),
             }
         }
-    }
+        Err(error) => ("failed", format!("Central model router request failed: {}", error), 0, String::new()),
+    };
 
-    let latency_ms = ((t0.elapsed().as_secs_f64() * 1000.0) * 10.0).round() / 10.0;
-    let cost_usd = ((tokens_est as f64 * 0.0000008) * 1_000_000.0).round() / 1_000_000.0;
-    let done_ts = utc_now_iso();
+    let latency_ms = ((started.elapsed().as_secs_f64() * 1000.0) * 10.0).round() / 10.0;
+    let cost_usd = ((tokens_used as f64 * 0.0000008) * 1_000_000.0).round() / 1_000_000.0;
+    let done_at = utc_now_iso();
     let result_clip: String = reply_text.chars().take(1200).collect();
     let output_clip: String = reply_text.chars().take(280).collect();
-
     let conn = open_and_init_db(db_path)?;
     conn.execute(
         "UPDATE tasks SET status = ?1, result = ?2, tokens_used = ?3, latency_ms = ?4, updated_at = ?5 WHERE id = ?6",
-        params![final_status, result_clip, tokens_est, latency_ms, done_ts, task_id],
+        params![final_status, result_clip, tokens_used, latency_ms, done_at, task_id],
     )
-    .map_err(|e| e.to_string())?;
+    .map_err(|error| error.to_string())?;
     conn.execute(
-        "UPDATE agents SET status = 'active', tokens_used = tokens_used + ?1, cost_usd = cost_usd + ?2, tasks_completed = tasks_completed + 1, last_heartbeat_at = ?3, last_output = ?4 WHERE id = ?5",
-        params![tokens_est, cost_usd, done_ts, output_clip, resolved_agent_id],
+        "UPDATE agents SET status = 'active', model = ?1, tokens_used = tokens_used + ?2, cost_usd = cost_usd + ?3, tasks_completed = tasks_completed + ?4, last_heartbeat_at = ?5, last_output = ?6 WHERE id = ?7",
+        params![selected_model, tokens_used, cost_usd, if final_status == "done" { 1 } else { 0 }, done_at, output_clip, resolved_agent_id],
     )
-    .map_err(|e| e.to_string())?;
+    .map_err(|error| error.to_string())?;
     conn.execute(
         "UPDATE departments SET spent_usd = spent_usd + ?1 WHERE id = ?2",
         params![cost_usd, dept_id],
     )
-    .map_err(|e| e.to_string())?;
+    .map_err(|error| error.to_string())?;
     log_activity(
         &conn,
         &resolved_agent_id,
         &format!("task_{}", final_status),
-        &format!("{} ({}ms, ~{} tok)", clean_title, latency_ms, tokens_est),
+        &format!("{} ({}ms, ~{} tokens)", clean_title, latency_ms, tokens_used),
     )?;
 
     Ok(json!({
@@ -1178,9 +1145,9 @@ pub async fn dispatch_task_with_db(
         "taskId": task_id,
         "status": final_status,
         "reply": reply_text,
-        "tokensUsed": tokens_est,
+        "tokensUsed": tokens_used,
         "latencyMs": latency_ms,
-        "model": target_model,
+        "model": selected_model,
     }))
 }
 
@@ -1244,19 +1211,24 @@ mod tests {
     fn test_native_swarm_snapshot_and_seeding() {
         let db = temp_db("snapshot");
         let root = resolve_project_root();
-        let snap = get_snapshot_with_db(&db, &root, "http://127.0.0.1:11434", true).expect("snapshot ok");
+        let snap = get_snapshot_with_db(&db, &root, "", true).expect("snapshot ok");
         assert_eq!(snap["ok"], true);
         assert_eq!(snap["totals"]["departments"], 11);
         assert_eq!(snap["totals"]["agents"], 33);
         assert!(snap["skills"].as_array().map(|a| !a.is_empty()).unwrap_or(false));
         assert!(snap["resources"].as_array().map(|a| !a.is_empty()).unwrap_or(false));
+        assert!(!snap["integrations"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|item| item["name"] == "Configured Local Model Provider"));
         let eng01 = snap["agents"]
             .as_array()
             .unwrap()
             .iter()
             .find(|a| a["code"] == "ENG-01")
             .unwrap();
-        assert_eq!(eng01["model"], "ollama:auto");
+        assert_eq!(eng01["model"], "");
         let _ = std::fs::remove_file(db);
     }
 
@@ -1264,7 +1236,7 @@ mod tests {
     fn test_native_swarm_heartbeat_and_approval_gate() {
         let db = temp_db("gate");
         let root = resolve_project_root();
-        let hb = run_heartbeat_with_db(&db, &root, "http://127.0.0.1:11434").expect("heartbeat ok");
+        let hb = run_heartbeat_with_db(&db, &root, "").expect("heartbeat ok");
         assert_eq!(hb["ok"], true);
         assert_eq!(hb["agentsPulsed"], 33);
 
@@ -1272,8 +1244,6 @@ mod tests {
         let gate_res = rt
             .block_on(dispatch_task_with_db(
                 &db,
-                "http://127.0.0.1:11434",
-                "qwen3.6:35b-a3b",
                 "Deploy release gate",
                 "engineering",
                 Some("agent-01"),

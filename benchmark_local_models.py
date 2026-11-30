@@ -1,14 +1,20 @@
 import json, time, requests, os, sys
+from config import Config
 
-# Ollama API endpoint
-OLLAMA_URL = os.getenv('OLLAMA_URL', 'http://127.0.0.1:11434')
+OLLAMA_URL = Config.OLLAMA_BASE_URL
+if not OLLAMA_URL:
+    raise SystemExit("Local model benchmark skipped: OLLAMA_BASE_URL is not configured in .env.local.")
 CHAT_ENDPOINT = f"{OLLAMA_URL}/api/chat"
 
+models_payload = requests.get(f"{OLLAMA_URL.rstrip('/')}/api/tags", timeout=10)
+models_payload.raise_for_status()
 MODELS = [
-    "gemma4:26b",
-    "qwen3.6:35b-a3b",
-    "llama3.2:3b",
+    entry.get("model") or entry.get("name")
+    for entry in models_payload.json().get("models", [])
+    if entry.get("model") or entry.get("name")
 ]
+if not MODELS:
+    raise RuntimeError("No installed Ollama models were discovered")
 
 PROMPT = "Hello"
 REPEATS = 5

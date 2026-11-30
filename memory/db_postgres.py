@@ -13,6 +13,14 @@ class PostgresManager:
         self.conn = None
 
     def get_connection(self):
+        if not all((
+            Config.PG_HOST,
+            Config.PG_DATABASE,
+            Config.PG_USER,
+            Config.PG_PASSWORD,
+        )):
+            logger.info("PostgreSQL is not configured in .env.local; using local memory.")
+            return None
         try:
             import psycopg2
             from psycopg2.extras import RealDictCursor

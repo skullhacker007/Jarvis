@@ -1,6 +1,6 @@
 # JARVIS Agent Architecture & Multi-Agent Roadmap
 
-This document outlines the cognitive architecture of JARVIS, the rules governing its multi-tier brain (Groq LPU / NVIDIA NIM Primary + Google Gemini Flash Cloud Backup + Ollama Local Fallback), and the multi-agent orchestration roster. All runtime state—including timezone, geolocation, weather, phone discovery, and contacts—is resolved dynamically with zero static or hardcoded data.
+This document outlines the cognitive architecture of JARVIS, its dynamically discovered AI provider catalogs, and the multi-agent orchestration roster. All runtime state—including timezone, geolocation, weather, phone discovery, and contacts—is resolved dynamically.
 
 ---
 
@@ -13,9 +13,9 @@ This document outlines the cognitive architecture of JARVIS, the rules governing
 | **Speaker Verification** | **ECAPA-TDNN** (`voice/ecapa_verifier.py`) | Open Access (Unenrolled) | 192-d SpeechBrain speaker embeddings with anti-spoofing liveness checks. |
 | **Speech-to-Text (STT)** | **Deepgram Flux** | **Faster-Whisper / Web Speech** (Local) | Real-time streaming transcription with conversational boundary awareness. |
 | **Text-to-Speech (TTS)** | **Cartesia Sonic** | **Kokoro-82M ONNX + Piper TTS** | Primary: ~90ms conversational audio. Fallback: studio-quality local neural synthesis. |
-| **Core LLM** | **Groq LPU** (`qwen/qwen3.8-27b`) / **NVIDIA NIM** (`llama-3.3-70b-instruct`) | **Gemini Flash** → **Ollama** (`qwen3.6:35b-a3b` / `gemma4:26b` / `llama3.2:3b`) | Multi-tier reasoning, Socratic debate, and local offline execution. |
-| **Database & Vectors** | **PostgreSQL + pgvector** *(OCI Hyderabad)* | Local Buffer + Dead-Letter Sync Queue | Enterprise hybrid search (Full-Text + Vector), relational memory, and citations. |
-| **Long-Term Memory** | **Mem0** *(PostgreSQL Backend)* | Local JSONL Write-Ahead Log | Extracts facts, preferences, and user profile data across sessions with sync. |
+| **Core LLM** | Configured provider catalogs | Other available configured providers | Runtime discovery, task-aware selection, monitoring, and fallback without pinned model IDs. |
+| **Database & Vectors** | Local SQLite / FTS | Local JSONL buffer | Local memory and retrieval; external database sync is optional and inactive unless configured. |
+| **Long-Term Memory** | Central Memory Manager *(SQLite)* | Local JSONL Write-Ahead Log | Stores facts, preferences, conversations, and confirmed actions with optional synchronization. |
 | **RAG & Citations** | **LlamaIndex** *(Hybrid Engine)* | Local Document Cache | Vector similarity + SQL full-text search with strict page/document citations. |
 | **Live Web Research** | **Tavily Search API** (`tools/web_search.py`) | DuckDuckGo | Real-time news and factual validation with cited URLs and TTL caching. |
 | **Browser Automation** | **Playwright Controller** (`tools/playwright_browser.py`) | Default System Browser | Persistent Chromium automation via local HTTP control on port `5006`. |
@@ -26,38 +26,28 @@ This document outlines the cognitive architecture of JARVIS, the rules governing
 
 ## 🧠 2. Cognitive Multi-Tier Brain Hierarchy
 
-JARVIS utilizes a **Multi-Tier Cognitive Architecture** (`core/llm_client.py`) with circuit breakers, prompt-injection sanitization, secret redaction, and sliding-window context compression:
+JARVIS uses a **Central Dynamic Model Architecture** (`core/llm_client.py`) with prompt-injection sanitization, secret redaction, and sliding-window context compression:
 
 ```mermaid
 flowchart TD
     User([User Voice / Text]) --> VoiceEngine[Pipecat Voice Engine / Deepgram Flux]
     VoiceEngine --> ContextInjector[Dynamic Local Timezone & Hardware Context]
-    ContextInjector --> BrainRouter{Cloud Available?}
+    ContextInjector --> BrainRouter{Discover and evaluate available providers}
     
-    BrainRouter -- Tier 1 (Primary) --> GroqNvidia[Groq LPU / NVIDIA NIM\nqwen3.8-27b / llama-3.3-70b-instruct]
-    BrainRouter -- Tier 2 (Backup) --> GeminiBackup[Google Gemini Flash\ngemini-3.5-flash-lite]
-    BrainRouter -- Tier 3 (Offline) --> OllamaFallback[Ollama Local Engine\nqwen3.6:35b-a3b / gemma4:26b / llama3.2:3b]
+    BrainRouter --> Providers[Configured cloud and local provider catalogs]
+    Providers --> Evaluator[Availability, capability, context, speed, and task fit]
+    Evaluator --> Selector[Select and monitor best suitable candidate]
+    Selector --> Fallback[Try next suitable candidate on failure]
 
-    GroqNvidia --> Dispatcher[Multi-Agent Action Dispatcher]
-    GeminiBackup --> Dispatcher
-    OllamaFallback --> Dispatcher
+    Fallback --> Dispatcher[Multi-Agent Action Dispatcher]
 
     Dispatcher --> FastPath[Win32 / Desktop Intel Execution]
     Dispatcher --> Subagents[Specialized Subagents]
     Dispatcher --> AudioStream[Cartesia Sonic / Kokoro-82M / Piper]
 ```
 
-### 1. Tier 1 (Primary Online): Groq LPU & Optional NVIDIA NIM
-* **Groq LPU:** `qwen/qwen3.8-27b` for ultra-low-latency streaming and tool dispatch.
-* **NVIDIA NIM (Optional):** `https://integrate.api.nvidia.com/v1` (`meta/llama-3.3-70b-instruct`) when `NVIDIA_API_KEY` is configured.
-
-### 2. Tier 2 (Cloud Backup): Google Gemini Flash
-* **SDK:** Official `google.genai` SDK (`gemini-3.5-flash-lite` / `gemini-2.5-flash` vision).
-* **Role:** High-speed cloud failover when primary providers hit rate limits or circuit-breaker cooldowns.
-
-### 3. Tier 3 (Offline Fallback): Ollama
-* **Endpoint:** `http://127.0.0.1:11434` (`qwen3.6:35b-a3b`, `gemma4:26b`, `llama3.2:3b`).
-* **Role:** Instant local failover for 100% offline operation.
+### Dynamic Model Discovery and Selection
+The Python model selector discovers catalog IDs only from providers configured in `.env.local`: currently the OneAI API, plus a local provider only when its endpoint is configured. It probes candidates, evaluates measured performance and task suitability, selects the highest-scoring available candidate, and retries the next candidate after failures. Model IDs are runtime data and do not determine ranking.
 
 ---
 
@@ -67,12 +57,12 @@ flowchart TD
 flowchart LR
     Dispatcher[JARVIS Dispatcher] --> Agent1[Voice Agent\nPipecat + Anti-Collision + ECAPA]
     Dispatcher --> Agent2[Speculative Turn Agent\nDraft & Discard Engine]
-    Dispatcher --> Agent3[Memory & RAG Agent\nOCI PostgreSQL + Mem0 + Sync Queue]
+    Dispatcher --> Agent3[Memory & RAG Agent\nCentral Memory Manager + Sync Queue]
     Dispatcher --> Agent4[Web Research Agent\nTavily + DuckDuckGo]
     Dispatcher --> Agent5[Desktop Intel & UIA Agent\nWGC + UIA + Native OCR]
     Dispatcher --> Agent6[Phone Sync Radar Agent\nADB QR & mDNS Auto-Detect]
     Dispatcher --> Agent7[Sentinel Agent\nHardware & Latency Profiler]
-    Dispatcher --> Agent8[Vision Agent\nGemini Vision + MediaPipe]
+    Dispatcher --> Agent8[Vision Agent\nConfigured vision model + MediaPipe]
     Dispatcher --> Agent9[Task Planner Agent\nChained Execution & Rollback]
     Dispatcher --> Agent10[Skills & Browser Agent\nDynamic Registry + Playwright]
 ```
@@ -86,8 +76,8 @@ flowchart LR
 * **Responsibility:** Observes interim speech tokens and begins speculative draft generation during conversational pauses (>350ms), discarding on intent change or promoting matching prefixes to shave 200–450ms from TTFA.
 
 ### Agent 3: Memory Persistence & RAG Agent
-* **Locations:** [`memory/db_postgres.py`](file:///C:/Users/Chowdary/Desktop/Project/Jarvis/memory/db_postgres.py), [`memory/mem0_store.py`](file:///C:/Users/Chowdary/Desktop/Project/Jarvis/memory/mem0_store.py), [`memory/rag_engine.py`](file:///C:/Users/Chowdary/Desktop/Project/Jarvis/memory/rag_engine.py), [`memory/sync_queue.py`](file:///C:/Users/Chowdary/Desktop/Project/Jarvis/memory/sync_queue.py), [`src-tauri/src/lib.rs`](file:///C:/Users/Chowdary/Desktop/Project/Jarvis/src-tauri/src/lib.rs)
-* **Responsibility:** Manages Mem0 user profile extraction, LlamaIndex hybrid RAG citations, and OCI PostgreSQL synchronization with local write-ahead buffering and dead-letter queue resilience via `sync_memory_cloud`.
+* **Locations:** [`memory/memory_manager.py`](file:///C:/Users/Chowdary/Desktop/Project/Jarvis/memory/memory_manager.py), [`memory/rag_engine.py`](file:///C:/Users/Chowdary/Desktop/Project/Jarvis/memory/rag_engine.py), [`memory/sync_queue.py`](file:///C:/Users/Chowdary/Desktop/Project/Jarvis/memory/sync_queue.py), [`src-tauri/src/lib.rs`](file:///C:/Users/Chowdary/Desktop/Project/Jarvis/src-tauri/src/lib.rs)
+* **Responsibility:** Manages central SQLite memory and local retrieval, with optional external synchronization behind explicit configuration.
 
 ### Agent 4: Web Research Agent
 * **Locations:** [`tools/web_search.py`](file:///C:/Users/Chowdary/Desktop/Project/Jarvis/tools/web_search.py), [`src-tauri/src/lib.rs`](file:///C:/Users/Chowdary/Desktop/Project/Jarvis/src-tauri/src/lib.rs)
@@ -103,11 +93,11 @@ flowchart LR
 
 ### Agent 7: Sentinel Hardware, Geolocation & Telemetry Agent
 * **Locations:** [`core/telemetry.py`](file:///C:/Users/Chowdary/Desktop/Project/Jarvis/core/telemetry.py), [`core/context.py`](file:///C:/Users/Chowdary/Desktop/Project/Jarvis/core/context.py), [`src/main.js`](file:///C:/Users/Chowdary/Desktop/Project/Jarvis/src/main.js), [`src-tauri/src/lib.rs`](file:///C:/Users/Chowdary/Desktop/Project/Jarvis/src-tauri/src/lib.rs)
-* **Responsibility:** Samples live CPU, RAM, GPU, and network RX/TX counters, probes local service health (`5000`, `5007`, `5008`, `11434`), injects dynamic host timezone, resolves live IP geolocation + Open-Meteo weather, and applies Page Visibility frame throttling.
+* **Responsibility:** Samples live CPU, RAM, GPU, and network RX/TX counters, probes active local services, injects dynamic host timezone, resolves live IP geolocation + Open-Meteo weather, and applies Page Visibility frame throttling.
 
 ### Agent 8: Multimodal Vision & Optical Object Detection Agent
 * **Locations:** [`src-tauri/src/lib.rs`](file:///C:/Users/Chowdary/Desktop/Project/Jarvis/src-tauri/src/lib.rs), [`src/main.js`](file:///C:/Users/Chowdary/Desktop/Project/Jarvis/src/main.js), [`src/vendor/mediapipe/models/`](file:///C:/Users/Chowdary/Desktop/Project/Jarvis/src/vendor/mediapipe/models/)
-* **Responsibility:** In-memory screen capture sent to Google Gemini Flash Vision (`gemini-2.5-flash`) with Groq Vision and UIA fallbacks, plus on-device MediaPipe object detection (`efficientdet_lite0.tflite`, `efficientnet_lite0.tflite`, `holistic_landmarker.task`).
+* **Responsibility:** In-memory screen capture sent to a dynamically selected vision-capable configured model with UI Automation context, plus on-device MediaPipe object detection (`efficientdet_lite0.tflite`, `efficientnet_lite0.tflite`, `holistic_landmarker.task`).
 
 ### Agent 9: Autonomous Task Planner & Chained Execution Agent
 * **Locations:** [`core/task_planner.py`](file:///C:/Users/Chowdary/Desktop/Project/Jarvis/core/task_planner.py), [`src/modules/planner.js`](file:///C:/Users/Chowdary/Desktop/Project/Jarvis/src/modules/planner.js), [`src-tauri/src/lib.rs`](file:///C:/Users/Chowdary/Desktop/Project/Jarvis/src-tauri/src/lib.rs)
@@ -119,7 +109,7 @@ flowchart LR
 
 ---
 
-## 🎯 4. Local Ollama Model Allotment Matrix
+## 🎯 4. Optional Local Provider Ranking
 
 | Model | Size / Context | Priority | Where & When Allotted | Purpose |
 | :--- | :--- | :--- | :--- | :--- |

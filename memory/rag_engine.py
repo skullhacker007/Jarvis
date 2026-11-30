@@ -27,20 +27,27 @@ class HybridRAGEngine:
 
     def initialize_index(self):
         """Builds or connects to the PostgreSQL vector store via LlamaIndex with multi-provider embeddings."""
+        embedding_model = Config.OLLAMA_EMBEDDING_MODEL.strip()
+        postgres_configured = all((
+            Config.PG_HOST,
+            Config.PG_DATABASE,
+            Config.PG_USER,
+            Config.PG_PASSWORD,
+        ))
+        if not embedding_model or not Config.OLLAMA_BASE_URL or not postgres_configured:
+            logger.info("Vector RAG is disabled because its provider and database configuration is incomplete.")
+            self.is_cloud_rag = False
+            return False
+
         try:
             from llama_index.core import SimpleDirectoryReader, VectorStoreIndex, StorageContext, Settings
             from llama_index.vector_stores.postgres import PGVectorStore
 
-            # Configure embed_model without requiring OpenAI
-            if Config.OLLAMA_BASE_URL:
-                try:
-                    from llama_index.embeddings.ollama import OllamaEmbedding
-                    Settings.embed_model = OllamaEmbedding(
-                        model_name="nomic-embed-text",
-                        base_url=Config.OLLAMA_BASE_URL
-                    )
-                except Exception:
-                    pass
+            from llama_index.embeddings.ollama import OllamaEmbedding
+            Settings.embed_model = OllamaEmbedding(
+                model_name=embedding_model,
+                base_url=Config.OLLAMA_BASE_URL
+            )
 
             pg_vector_store = PGVectorStore.from_params(
                 database=Config.PG_DATABASE,
