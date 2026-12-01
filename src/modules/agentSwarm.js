@@ -289,20 +289,9 @@ export const AgentSwarmUI = (() => {
   }
 
   function buildTopPillsMarkup() {
-    const pendingApprovals = state.approvals.filter((a) => a.status === "pending").length;
-    const opsBadge = pendingApprovals > 0 ? ` · ${pendingApprovals} Pending` : "";
     const showLoader = !state.connected || isLoading || dispatchBusy;
-    const statusText = state.connected ? "Live Orchestrator" : "Loading";
     return `
-      <div class="agent-swarm-cmd-wrap">
-        <button type="button" class="agent-swarm-cmd-pill" id="swarm-cmd-pill" title="Open Swarm Operations & Brief Dispatcher">
-          <span class="swarm-cmd-slash">/jarvis-swarm</span>
-          <span class="swarm-cmd-sep">·</span>
-          <span class="swarm-cmd-brief">${statusText}${opsBadge}</span>
-        </button>
-        ${showLoader ? `<div class="swarm-cmd-loader" aria-label="Loading swarm"><span class="swarm-cmd-loader-bar"></span></div>` : ""}
-      </div>
-
+      ${showLoader ? `<div class="swarm-cmd-loader" aria-label="Loading swarm"><span class="swarm-cmd-loader-bar"></span></div>` : ""}
       <button type="button" class="agent-swarm-total-pill" id="swarm-total-pill" title="Live System Totals (Click to Inspect)">
         <span class="swarm-live-dot" style="background: ${state.connected ? "#10b981" : "#eab308"}; box-shadow: 0 0 10px ${state.connected ? "#10b981" : "#eab308"};"></span>
         <span class="swarm-total-text">${state.totals.agents} AI Agents · ${state.totals.skills} Skills · ${state.totals.resources} Resources</span>
@@ -395,6 +384,8 @@ export const AgentSwarmUI = (() => {
       `;
     }
     if (activeCategory === "skills") {
+      const cleanSource = String(item.source || "").replace(/^[A-Za-z]:[\\/].*$/g, "").trim();
+      const metaText = cleanSource ? `${escapeHtml(item.kind)} · ${escapeHtml(cleanSource)}` : escapeHtml(item.kind);
       return `
         <div class="swarm-item-card" style="--item-accent: ${escapeHtml(item.color)};">
           <div class="swarm-item-head">
@@ -403,7 +394,7 @@ export const AgentSwarmUI = (() => {
             <span class="swarm-item-badge">${escapeHtml(item.trigger)}</span>
           </div>
           ${item.description ? `<div class="swarm-item-sub">${escapeHtml(item.description)}</div>` : ""}
-          <div class="swarm-item-meta">${escapeHtml(item.kind)} · ${escapeHtml(item.source)}</div>
+          <div class="swarm-item-meta">${metaText}</div>
         </div>
       `;
     }

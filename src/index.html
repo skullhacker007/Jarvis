@@ -370,7 +370,7 @@
             <span class="gadget-title">AVAILABLE AI MODELS</span>
             <div style="display:flex;align-items:center;gap:6px;">
               <button type="button" id="btn-refresh-models" title="Refresh Models (Live Probe)" style="background:rgba(0,229,255,0.1);border:1px solid rgba(0,229,255,0.35);color:#00e5ff;border-radius:6px;padding:2px 7px;font-size:11px;cursor:pointer;line-height:1.2;">↻</button>
-              <span class="gadget-sub-pill pulse-emerald" id="model-roster-pill">TOP 5 • VOICE PRIMARY</span>
+              <span class="gadget-sub-pill pulse-emerald" id="model-roster-pill">TOP 5 • PRIMARY</span>
             </div>
           </div>
           <div class="models-list" id="models-list">
@@ -381,26 +381,23 @@
 
 
       <!-- ========================================================= -->
-      <!-- COMPACT FLOATING INPUT PILL (MIC - TEXTFIELD - EXEC)      -->
+      <!-- COMPACT FLOATING INPUT PILL (SPEAKER - TEXTFIELD - EXEC)  -->
       <!-- ========================================================= -->
       <div class="holographic-input-bar visor-collapsed" id="holographic-visor-container">
         <form class="visor-command-form" id="visor-command-form" autocomplete="off">
-          <!-- Voice Mic Button (With Active Mic & Mute Slash SVGs) -->
-          <button type="button" class="visor-mic-btn" id="visor-mic-btn" title="Voice Input (Click to Mute / Unmute)">
-            <!-- Unmuted Active Mic Icon -->
+          <!-- Voice Output Mute/Unmute Button -->
+          <button type="button" class="visor-mic-btn" id="visor-mic-btn" title="Voice Output Active (Click to Mute)">
+            <!-- Unmuted Speaker Icon -->
             <svg class="visor-mic-svg icon-mic-on" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-              <path d="M12 2a3 3 0 0 0-3 3v7a3 3 0 0 0 6 0V5a3 3 0 0 0-3-3Z"/>
-              <path d="M19 10v2a7 7 0 0 1-14 0v-2"/>
-              <line x1="12" y1="19" x2="12" y2="22"/>
+              <polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"/>
+              <path d="M15.54 8.46a5 5 0 0 1 0 7.07"/>
+              <path d="M19.07 4.93a10 10 0 0 1 0 14.14"/>
             </svg>
-            <!-- Muted Slash Mic Icon -->
+            <!-- Muted Speaker Icon -->
             <svg class="visor-mic-svg icon-mic-off" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-              <line x1="2" y1="2" x2="22" y2="22"/>
-              <path d="M18.89 13.23A7.12 7.12 0 0 0 19 12v-2"/>
-              <path d="M5 10v2a7 7 0 0 0 12 5"/>
-              <path d="M15 9.34V5a3 3 0 0 0-5.68-1.33"/>
-              <path d="M9 9v3a3 3 0 0 0 5.12 2.12"/>
-              <line x1="12" y1="19" x2="12" y2="22"/>
+              <polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"/>
+              <line x1="23" y1="9" x2="17" y2="15"/>
+              <line x1="17" y1="9" x2="23" y2="15"/>
             </svg>
           </button>
 

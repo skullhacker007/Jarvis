@@ -8,7 +8,6 @@ export class JarvisNeuralClient {
     this.isStreaming = false;
     this.streamBuffer = "";
     this.tokenCallbacks = new Set();
-    this.wakeWordCallbacks = new Set();
     this.streamEndCallbacks = new Set();
     this.initEventListeners();
   }
@@ -36,12 +35,6 @@ export class JarvisNeuralClient {
         }
         this.streamBuffer = "";
       });
-
-      await listener("jarvis://wake_word", (event) => {
-        for (const cb of this.wakeWordCallbacks) {
-          try { cb(event.payload); } catch (e) {}
-        }
-      });
     } catch (err) {
       console.warn("[Neural AI] Event listener initialization notice:", err);
     }
@@ -57,23 +50,11 @@ export class JarvisNeuralClient {
     return () => this.streamEndCallbacks.delete(cb);
   }
 
-  onWakeWord(cb) {
-    this.wakeWordCallbacks.add(cb);
-    return () => this.wakeWordCallbacks.delete(cb);
-  }
-
   async queryQueen(prompt) {
     this.streamBuffer = "";
     if (typeof this.invoke !== "function") {
       throw new Error("Invoke function unavailable");
     }
     return await this.invoke("ask_jarvis", { prompt });
-  }
-
-  async pullModel(modelName) {
-    if (typeof this.invoke !== "function") {
-      throw new Error("Invoke function unavailable");
-    }
-    return await this.invoke("pull_ollama_model", { modelName });
   }
 }

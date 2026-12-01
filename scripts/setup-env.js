@@ -24,7 +24,7 @@ function hasCommand(cmd, args = ["--version"]) {
 
 if (existsSync(venvPython)) {
   // Quick sanity check that core packages are importable
-  const ok = run(venvPython, ["-c", "import pipecat, kokoro_onnx, aiohttp"]);
+  const ok = run(venvPython, ["-c", "import aiohttp, tavily, dotenv, psutil"]);
   if (ok) {
     console.log("[NAVI Env] Project .venv is ready.");
     process.exit(0);

@@ -438,23 +438,8 @@ fn load_env_keys(root: &Path) -> HashSet<String> {
     keys
 }
 
-fn discover_integrations(root: &Path, ollama_base: &str) -> Vec<Value> {
-    let ((tts_ok, tts_ms, _), (pw_ok, pw_ms, _), (voice_ok, voice_ms, _)) = std::thread::scope(|s| {
-        let h1 = s.spawn(|| probe_http("http://127.0.0.1:5000/health", 350));
-        let h2 = s.spawn(|| probe_http("http://127.0.0.1:5006/health", 350));
-        let h3 = s.spawn(|| probe_http("http://127.0.0.1:5007/health", 350));
-        (
-            h1.join().unwrap_or((false, None, None)),
-            h2.join().unwrap_or((false, None, None)),
-            h3.join().unwrap_or((false, None, None)),
-        )
-    });
-    let (oll_ok, oll_ms, oll_json) = if ollama_base.trim().is_empty() {
-        (false, None, None)
-    } else {
-        let ollama_url = format!("{}/api/tags", ollama_base.trim_end_matches('/'));
-        probe_http(&ollama_url, 600)
-    };
+fn discover_integrations(root: &Path, _ollama_base: &str) -> Vec<Value> {
+    let (pw_ok, pw_ms, _) = probe_http("http://127.0.0.1:5006/health", 350);
 
     let env_keys = load_env_keys(root);
     let has_key = |candidates: &[&str]| candidates.iter().any(|k| env_keys.contains(*k));
@@ -467,58 +452,13 @@ fn discover_integrations(root: &Path, ollama_base: &str) -> Vec<Value> {
     let has_adb_qr = root.join("tools").join("pair_qr.bat").exists();
 
     let mut items = Vec::new();
-    if !ollama_base.trim().is_empty() {
-        items.push(json!({
-            "id": "int-01",
-            "name": "Configured Local Model Provider",
-            "kind": "Local LLM Engine",
-            "status": if oll_ok { "connected" } else { "offline" },
-            "latencyMs": oll_ms,
-            "detail": ollama_base,
-        }));
-    }
 
-    if oll_ok {
-        if let Some(arr) = oll_json.as_ref().and_then(|j| j["models"].as_array()) {
-            for m in arr {
-                let mname = m["name"].as_str().or_else(|| m["model"].as_str()).unwrap_or("");
-                if mname.is_empty() {
-                    continue;
-                }
-                let psize = m["details"]["parameter_size"].as_str().unwrap_or("");
-                let quant = m["details"]["quantization_level"].as_str().unwrap_or("");
-                let idx = items.len() + 1;
-                items.push(json!({
-                    "id": format!("int-{:02}", idx),
-                    "name": format!("Model: {}", mname),
-                    "kind": "Local Ollama Model",
-                    "status": "connected",
-                    "latencyMs": oll_ms,
-                    "detail": format!("Local model {} {}", psize, quant).trim(),
-                }));
-            }
-        }
-    }
-
-    let rag_configured = [
-        "OLLAMA_EMBEDDING_MODEL",
-        "PG_HOST",
-        "PG_DATABASE",
-        "PG_USER",
-        "PG_PASSWORD",
-    ]
-    .iter()
-    .all(|key| env_keys.contains(*key))
-        && !ollama_base.trim().is_empty();
     let static_specs = [
         ("Native Swarm Engine", "Rust Kernel", true, Some(0u64), "Tauri IPC + SQLite"),
-        ("Pipecat Voice Agent", "Voice Pipeline", voice_ok, voice_ms, "http://127.0.0.1:5007 full-duplex audio"),
-        ("Neural TTS (Kokoro/Piper)", "TTS Engine", tts_ok, tts_ms, "http://127.0.0.1:5000 speech synthesis"),
+        ("Groq AI", "Primary LLM", has_key(&["GROQ_API_KEY"]), None, "Dynamic Groq model catalog"),
+        ("Browser SpeechSynthesis", "TTS Engine", true, Some(0u64), "Free local Web Speech API TTS"),
         ("Playwright Browser", "Automation", pw_ok, pw_ms, "http://127.0.0.1:5006 Chromium control"),
-        ("Deepgram Flux", "Streaming STT", has_key(&["DEEPGRAM_API_KEY"]), None, "Conversational speech-to-text"),
-        ("Cartesia Sonic", "Cloud TTS", has_key(&["CARTESIA_API_KEY"]), None, "Low-latency neural voice"),
         ("SQLite Memory Manager", "Long-Term Memory", root.join("memory/memory_manager.py").exists(), None, "Local persistent memory"),
-        ("LlamaIndex RAG", "Knowledge Engine", rag_configured, None, "Optional configured local embeddings and vector storage"),
         ("Tavily Web Search", "Live Research", has_key(&["TAVILY_API_KEY"]), None, "Real-time cited web search"),
         ("MediaPipe Vision", "On-Device ML", has_mediapipe, None, "Local object & holistic detection"),
         ("Win32 UIA & WGC", "Desktop Intel", true, Some(0u64), "Native Rust screen & UIA engine"),

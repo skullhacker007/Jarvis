@@ -386,6 +386,7 @@ class SwarmEngine:
                         desc = m_desc.group(1).strip().strip('"').strip("'")
                 except Exception:
                     pass
+                scope_label = "builtin" if "builtin" in sroot.parts else ("project" if sroot == self.root / ".agents" / "skills" else "global")
                 skills.append({
                     "id": sid,
                     "name": name,
@@ -394,7 +395,7 @@ class SwarmEngine:
                     "deptName": "AI & Automation",
                     "color": "#38bdf8",
                     "trigger": f"@{sid}",
-                    "source": str(skill_md),
+                    "source": scope_label,
                     "kind": "skill-md",
                 })
         return skills
@@ -403,22 +404,14 @@ class SwarmEngine:
         from concurrent.futures import ThreadPoolExecutor
 
         probe_targets = {
-            "tts": "http://127.0.0.1:5000/health",
             "pw": "http://127.0.0.1:5006/health",
-            "voice": "http://127.0.0.1:5007/health",
             "router": "http://127.0.0.1:5008/health",
         }
-        ollama_base_url = Config.OLLAMA_BASE_URL
-        if ollama_base_url:
-            probe_targets["ollama"] = f"{ollama_base_url}/api/tags"
         with ThreadPoolExecutor(max_workers=len(probe_targets)) as pool:
             probes = {k: fut.result() for k, fut in {k: pool.submit(_probe_http, u, 0.45) for k, u in probe_targets.items()}.items()}
 
-        tts_probe = probes["tts"]
         pw_probe = probes["pw"]
-        voice_probe = probes["voice"]
         router_probe = probes["router"]
-        ollama_probe = probes.get("ollama", {"online": False, "latency_ms": None})
 
         # Check configured provider names without exposing credential values.
         env_keys_found = set()
@@ -431,59 +424,19 @@ class SwarmEngine:
         has_mediapipe = models_dir.exists() and any(models_dir.iterdir())
         has_adb_dir = (self.root / "tools" / "pair_qr.bat").exists()
 
-        items = []
-
-        # Dynamically list every installed local Ollama model.
-        if ollama_base_url:
-            items.append((
-                "Ollama Local",
-                "Local LLM Engine",
-                "connected" if ollama_probe["online"] else "offline",
-                ollama_probe.get("latency_ms"),
-                ollama_base_url,
-            ))
-        if ollama_base_url and ollama_probe["online"]:
-            try:
-                with urllib.request.urlopen(f"{ollama_base_url}/api/tags", timeout=0.6) as resp:
-                    tags_data = json.loads(resp.read().decode("utf-8"))
-                for m in tags_data.get("models", []):
-                    mname = m.get("name") or m.get("model")
-                    if mname:
-                        psize = m.get("details", {}).get("parameter_size", "")
-                        quant = m.get("details", {}).get("quantization_level", "")
-                        items.append((
-                            f"Model: {mname}",
-                            "Local Ollama Model",
-                            "connected",
-                            ollama_probe.get("latency_ms"),
-                            f"Local model {psize} {quant}".strip(),
-                        ))
-            except Exception:
-                pass
-
-        items.extend([
+        items = [
             ("Unified AI Router", "Core Service", "connected" if router_probe["online"] else "offline", router_probe.get("latency_ms"), "http://127.0.0.1:5008 local router"),
-            ("Pipecat Voice Agent", "Voice Pipeline", "connected" if voice_probe["online"] else "offline", voice_probe.get("latency_ms"), "http://127.0.0.1:5007 full-duplex audio"),
-            ("Neural TTS (Kokoro/Piper)", "TTS Engine", "connected" if tts_probe["online"] else "offline", tts_probe.get("latency_ms"), "http://127.0.0.1:5000 speech synthesis"),
+            ("Groq AI", "Primary LLM", "connected" if has_key("GROQ_API_KEY") else "unconfigured", None, "Dynamic Groq model catalog"),
+            ("Browser SpeechSynthesis", "TTS Engine", "connected", None, "Free local Web Speech API TTS"),
             ("Playwright Browser", "Automation", "connected" if pw_probe["online"] else "offline", pw_probe.get("latency_ms"), "http://127.0.0.1:5006 Chromium control"),
-            ("Deepgram Flux", "Streaming STT", "connected" if has_key("DEEPGRAM_API_KEY") else "unconfigured", None, "Conversational speech-to-text"),
-            ("Cartesia Sonic", "Cloud TTS", "connected" if has_key("CARTESIA_API_KEY") else "unconfigured", None, "Low-latency neural voice"),
             ("SQLite Memory Manager", "Long-Term Memory", "connected" if (self.root / "memory" / "memory_manager.py").exists() else "offline", None, "Local persistent memory"),
-            ("LlamaIndex RAG", "Knowledge Engine", "connected" if (
-                ollama_base_url
-                and Config.OLLAMA_EMBEDDING_MODEL
-                and Config.PG_HOST
-                and Config.PG_DATABASE
-                and Config.PG_USER
-                and Config.PG_PASSWORD
-            ) else "unconfigured", None, "Optional configured embeddings and vector storage"),
             ("Tavily Search", "Web Research", "connected" if has_key("TAVILY_API_KEY") else "unconfigured", None, "Real-time cited web search"),
             ("DuckDuckGo Fallback", "Web Fallback", "connected" if (self.root / "tools" / "web_search.py").exists() else "offline", None, "Keyless search fallback"),
             ("Windows UIA & WGC", "Desktop Intel", "connected" if (self.root / "src-tauri" / "src" / "desktop_intel.rs").exists() else "offline", None, "Win32 UI Automation & screen capture"),
             ("MediaPipe Vision", "Optical AI", "connected" if has_mediapipe else "offline", None, "On-device TFLite object & holistic detection"),
             ("ADB Phone Radar", "Mobile Sync", "connected" if has_adb_dir else "offline", None, "Wireless mDNS & QR phone pairing"),
             ("Swarm SQLite Store", "Orchestration DB", "connected" if self.db_path.exists() else "offline", None, str(self.db_path.relative_to(self.root)).replace("\\", "/")),
-        ])
+        ]
 
         return [
             {

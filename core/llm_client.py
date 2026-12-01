@@ -50,7 +50,7 @@ class LLMRouter:
     def redact_secrets(text: str) -> str:
         """Redacts credentials and tokens from diagnostic logs."""
         return re.sub(
-            r'(nvapi-[a-zA-Z0-9_-]{15,}|AIzaSy[a-zA-Z0-9_-]{30,}|livekit_[a-zA-Z0-9_-]+|gsk_[a-zA-Z0-9_-]{20,}|sk_[a-zA-Z0-9_-]{20,}|sk-[a-zA-Z0-9_-]{20,})',
+            r'(nvapi-[a-zA-Z0-9_-]{15,}|AIzaSy[a-zA-Z0-9_-]{30,}|gsk_[a-zA-Z0-9_-]{20,}|tvly-[a-zA-Z0-9_-]{15,}|sk_[a-zA-Z0-9_-]{20,}|sk-[a-zA-Z0-9_-]{20,})',
             '[REDACTED_API_KEY]',
             str(text)
         )
@@ -72,8 +72,7 @@ class LLMRouter:
         compressed_history = ContextCompressor.compress_history(history or [], max_turns=10)
         system_instruction = system_instruction_override or build_system_prompt()
         generation_options = options or {}
-        offline = offline_only or os.getenv("JARVIS_OFFLINE_ONLY", "0") == "1"
-        allowed_providers = {"OLLAMA"} if offline else None
+        allowed_providers = None
         self.provider_stats.setdefault("requests", 0)
         self.provider_stats["requests"] += 1
         result = await self.selector.generate(

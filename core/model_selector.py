@@ -120,7 +120,9 @@ def _is_chat_candidate(model_id: str) -> bool:
     lowered = model_id.strip().lower()
     if not lowered or lowered in NON_CHAT_UTILITY_IDS:
         return False
-    if lowered.startswith(("video-tts", "code-", "web-", "auto:")):
+    if lowered.startswith(("video-tts", "code-", "web-", "auto:", "whisper", "playai-tts", "canopylabs/orpheus", "orpheus")):
+        return False
+    if "whisper" in lowered or "llama-guard" in lowered or "prompt-guard" in lowered or "safeguard" in lowered or "allam" in lowered or "-tts" in lowered:
         return False
     return True
 
@@ -155,21 +157,13 @@ class DynamicModelSelector:
     @staticmethod
     def _provider_specs() -> list[dict[str, str]]:
         specs = []
-        if Config.ONEAI_API_KEY and Config.ONEAI_BASE_URL:
+        if Config.GROQ_API_KEY:
             specs.append({
-                "provider": "ONEAI",
+                "provider": "GROQ",
                 "transport": "openai",
-                "api_key": Config.ONEAI_API_KEY,
-                "base_url": Config.ONEAI_BASE_URL,
+                "api_key": Config.GROQ_API_KEY,
+                "base_url": Config.GROQ_BASE_URL or "https://api.groq.com/openai/v1",
                 "auth_header": "Authorization",
-            })
-        if Config.OLLAMA_BASE_URL:
-            specs.append({
-                "provider": "OLLAMA",
-                "transport": "ollama",
-                "api_key": "",
-                "base_url": Config.OLLAMA_BASE_URL,
-                "auth_header": "",
             })
         return specs
 
@@ -186,11 +180,6 @@ class DynamicModelSelector:
                     for spec in self._provider_specs()
                     if spec["transport"] == "openai"
                 ]
-                tasks.extend(
-                    self._discover_ollama(session, spec)
-                    for spec in self._provider_specs()
-                    if spec["transport"] == "ollama"
-                )
                 results = await asyncio.gather(*tasks, return_exceptions=True)
 
             catalog = []
@@ -268,41 +257,6 @@ class DynamicModelSelector:
                 capabilities=caps,
                 parameter_size=_extract_param_size(clean_id),
                 quantization=_extract_quantization(clean_id),
-            ))
-        return candidates
-
-    async def _discover_ollama(
-        self,
-        session: aiohttp.ClientSession,
-        spec: dict[str, str],
-    ) -> list[ModelCandidate]:
-        async with session.get(f"{spec['base_url']}/api/tags") as response:
-            if response.status >= 400:
-                return []
-            payload = await response.json()
-        candidates = []
-        for entry in payload.get("models", []):
-            if not isinstance(entry, dict):
-                continue
-            model_id = entry.get("model") or entry.get("name")
-            if not isinstance(model_id, str) or not model_id.strip():
-                continue
-            clean_id = model_id.strip()
-            details = entry.get("details") or {}
-            candidates.append(ModelCandidate(
-                id=clean_id,
-                provider=spec["provider"],
-                transport="ollama",
-                base_url=spec["base_url"],
-                api_key="",
-                context_tokens=_positive_int(
-                    entry.get("context_length"),
-                    (entry.get("model_info") or {}).get("context_length"),
-                ),
-                capabilities={str(cap).lower() for cap in entry.get("capabilities", [])}
-                if isinstance(entry.get("capabilities"), list) else None,
-                parameter_size=_extract_param_size(clean_id, details),
-                quantization=_extract_quantization(clean_id, details),
             ))
         return candidates
 

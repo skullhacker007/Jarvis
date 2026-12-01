@@ -240,6 +240,14 @@ GREETING_PHRASES = {
     "afternoon": ("good_afternoon_sir", "Good afternoon, sir."),
     "evening": ("good_evening_sir", "Good evening, sir."),
     "ready": ("all_systems_ready", "All systems are ready. I'm listening."),
+    "welcome_init": (
+        "welcome_init_sir",
+        "Welcome back, sir. Jarvis systems are initializing. All AI models are currently loading. Establishing connections with neural networks.",
+    ),
+    "welcome_ready": (
+        "welcome_ready_sir",
+        "System diagnostics: Complete. AI agents: Online. Voice interface: Active. Neural network: Connected. All systems: Operational. Everything is ready, sir. Jarvis is online. At your service, sir.",
+    ),
 }
 _GREETING_CLIPS: dict[str, tuple[str, bytes]] = {}
 

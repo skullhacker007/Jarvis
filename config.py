@@ -74,25 +74,15 @@ def _load_dpapi_vault():
 _load_dpapi_vault()
 
 class Config:
-    # LiveKit
-    LIVEKIT_URL = LOCAL_ENV.get("LIVEKIT_URL", "")
-    LIVEKIT_API_KEY = LOCAL_ENV.get("LIVEKIT_API_KEY", LOCAL_ENV.get("LiveKit_API_KEY", ""))
-    LIVEKIT_API_SECRET = LOCAL_ENV.get("LIVEKIT_API_SECRET", "")
-    LIVEKIT_TOKEN = LOCAL_ENV.get("LIVEKIT_TOKEN", LOCAL_ENV.get("LiveKit_API_KEY", ""))
-
-    # Cloud LLM provider settings are read from .env.local; model catalogs are discovered.
-    ONEAI_API_KEY = LOCAL_ENV.get("ONEAI_API_KEY", "")
-    ONEAI_BASE_URL = LOCAL_ENV.get("ONEAI_BASE_URL", "").rstrip("/")
-
-    # Deepgram & Cartesia
-    DEEPGRAM_API_KEY = LOCAL_ENV.get("DEEPGRAM_API_KEY", "")
-    CARTESIA_API_KEY = LOCAL_ENV.get("CARTESIA_API_KEY", "")
-    CARTESIA_VOICE_ID = LOCAL_ENV.get("CARTESIA_VOICE_ID", "")
-    MOONSHINE_MODEL = LOCAL_ENV.get("MOONSHINE_MODEL", "").strip()
-    OFFLINE_STT_MODEL = LOCAL_ENV.get("OFFLINE_STT_MODEL", "").strip()
+    # Primary Cloud AI Model Provider (Groq)
+    GROQ_API_KEY = LOCAL_ENV.get("GROQ_API_KEY", os.getenv("GROQ_API_KEY", ""))
+    GROQ_BASE_URL = LOCAL_ENV.get(
+        "GROQ_BASE_URL",
+        os.getenv("GROQ_BASE_URL", "https://api.groq.com/openai/v1"),
+    ).rstrip("/")
 
     # Tavily Search
-    TAVILY_API_KEY = LOCAL_ENV.get("TAVILY_API_KEY", "")
+    TAVILY_API_KEY = LOCAL_ENV.get("TAVILY_API_KEY", os.getenv("TAVILY_API_KEY", ""))
 
     # Optional PostgreSQL sync; no remote database is assumed.
     PG_HOST = LOCAL_ENV.get("PG_HOST", "")
@@ -100,11 +90,6 @@ class Config:
     PG_DATABASE = LOCAL_ENV.get("PG_DATABASE", "")
     PG_USER = LOCAL_ENV.get("PG_USER", "")
     PG_PASSWORD = LOCAL_ENV.get("PG_PASSWORD", "")
-
-    # Offline Fallback / Local Primary
-    OLLAMA_BASE_URL = LOCAL_ENV.get("OLLAMA_BASE_URL", "").rstrip("/")
-    OLLAMA_EMBEDDING_MODEL = LOCAL_ENV.get("OLLAMA_EMBEDDING_MODEL", "")
-    PIPER_MODEL_PATH = os.getenv("PIPER_MODEL_PATH", str(BASE_DIR / "models" / "piper" / "en_US-lessac-medium.onnx"))
 
     # Local Cache / Buffers
     CACHE_DIR = BASE_DIR / "data" / "cache"

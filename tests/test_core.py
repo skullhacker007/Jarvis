@@ -14,17 +14,15 @@ from core.skills_registry import SkillsRegistry, CustomSkill
 
 class TestCoreModules(unittest.TestCase):
     def test_model_selector_omits_unconfigured_providers(self):
-        with patch.object(Config, "ONEAI_API_KEY", ""), \
-                patch.object(Config, "ONEAI_BASE_URL", ""), \
-                patch.object(Config, "OLLAMA_BASE_URL", ""):
+        with patch.object(Config, "GROQ_API_KEY", ""), \
+                patch.object(Config, "GROQ_BASE_URL", "https://api.groq.com/openai/v1"):
             self.assertEqual(DynamicModelSelector._provider_specs(), [])
 
-        with patch.object(Config, "ONEAI_API_KEY", "configured-key"), \
-                patch.object(Config, "ONEAI_BASE_URL", "https://provider.invalid/v1"), \
-                patch.object(Config, "OLLAMA_BASE_URL", ""):
+        with patch.object(Config, "GROQ_API_KEY", "configured-key"), \
+                patch.object(Config, "GROQ_BASE_URL", "https://api.groq.com/openai/v1"):
             providers = DynamicModelSelector._provider_specs()
-            self.assertEqual([provider["provider"] for provider in providers], ["ONEAI"])
-            self.assertEqual(providers[0]["base_url"], "https://provider.invalid/v1")
+            self.assertEqual([provider["provider"] for provider in providers], ["GROQ"])
+            self.assertEqual(providers[0]["base_url"], "https://api.groq.com/openai/v1")
 
     def test_dynamic_model_selector_falls_back_after_failure(self):
         candidates = [

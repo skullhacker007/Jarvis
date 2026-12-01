@@ -6258,7 +6258,7 @@ body.jarvis-booting .jarvis-boot-status-line {
 }
 
 /* =====================================================================
-   GLOBAL JARVIS HUD SCROLLBARS (SYSTEM MODE BLUE + AGENT MODE RED)
+   GLOBAL JARVIS HUD SCROLLBARS (SYSTEM MODE BLUE + AGENT MODE CYAN)
    ===================================================================== */
 * {
   scrollbar-width: thin;
@@ -6292,17 +6292,17 @@ body.jarvis-booting .jarvis-boot-status-line {
 }
 
 body.agent-mode-active * {
-  scrollbar-color: rgba(244, 63, 94, 0.42) rgba(10, 4, 8, 0.35);
+  scrollbar-color: rgba(0, 229, 255, 0.45) rgba(3, 12, 18, 0.35);
 }
 
 body.agent-mode-active ::-webkit-scrollbar-thumb {
-  background: linear-gradient(180deg, rgba(244, 63, 94, 0.5), rgba(225, 29, 72, 0.35));
-  border-color: rgba(244, 63, 94, 0.3);
+  background: linear-gradient(180deg, rgba(0, 229, 255, 0.55), rgba(6, 182, 212, 0.35));
+  border-color: rgba(0, 229, 255, 0.35);
 }
 
 body.agent-mode-active ::-webkit-scrollbar-thumb:hover {
-  background: linear-gradient(180deg, rgba(244, 63, 94, 0.82), rgba(225, 29, 72, 0.65));
-  box-shadow: 0 0 8px rgba(244, 63, 94, 0.5);
+  background: linear-gradient(180deg, rgba(0, 229, 255, 0.88), rgba(6, 182, 212, 0.7));
+  box-shadow: 0 0 8px rgba(0, 229, 255, 0.55);
 }
 
 .left-master-deck,

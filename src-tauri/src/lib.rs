@@ -15,12 +15,7 @@ use sysinfo::{Networks, System};
 static ACTIVE_QR_PID: AtomicU32 = AtomicU32::new(0);
 static QR_CODE_CACHE: Mutex<Option<Vec<String>>> = Mutex::new(None);
 static QR_PAIR_STATUS: Mutex<Option<PhoneSyncStatus>> = Mutex::new(None);
-static LATEST_VOICE_TRANSCRIPTION: Mutex<Option<String>> = Mutex::new(None);
-static VOICE_NOTIFY: tokio::sync::Notify = tokio::sync::Notify::const_new();
-static SPEECH_LISTENER_ACTIVE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);
-static ACTIVE_PIPECAT_WORKER_PID: AtomicU32 = AtomicU32::new(0);
 static ACTIVE_PLAYWRIGHT_PID: AtomicU32 = AtomicU32::new(0);
-static ACTIVE_TTS_WORKER_PID: AtomicU32 = AtomicU32::new(0);
 static ACTIVE_AI_ROUTER_PID: AtomicU32 = AtomicU32::new(0);
 static SPECULATIVE_DRAFT: Mutex<Option<(String, String, String, String)>> = Mutex::new(None);
 
@@ -28,7 +23,6 @@ const MODEL_NAME: &str = "Dynamic selection";
 
 // Compile-time embedded configurations for 100% standalone single-binary portability
 const EMBEDDED_ENV: &str = include_str!("../../.env.local");
-const EMBEDDED_TTS_WORKER: &str = include_str!("../../scripts/neural_tts_service.py");
 
 // =============================================================
 // PHASE 2: PERSISTENT VECTOR MEMORY MODULE (HYBRID RAG & COSINE STORE)
@@ -582,54 +576,11 @@ pub mod conversation_memory {
 static TUNNEL_CACHE_STATUS: Mutex<Option<(String, Instant)>> = Mutex::new(None);
 
 pub fn get_cached_tunnel_status() -> String {
-    let now = Instant::now();
-    if let Ok(guard) = TUNNEL_CACHE_STATUS.lock() {
-        if let Some((ref status, ref last_check)) = *guard {
-            if now.duration_since(*last_check) < Duration::from_secs(15) {
-                return status.clone();
-            }
-        }
+    if get_local_env_key("GROQ_API_KEY").is_some() {
+        "GROQ CLOUD API".to_string()
+    } else {
+        "UNCONFIGURED".to_string()
     }
-
-    let base_url = get_ollama_base_url();
-    if base_url.contains("127.0.0.1") || base_url.contains("localhost") {
-        let res = "LOCAL OLLAMA (127.0.0.1)".to_string();
-        if let Ok(mut guard) = TUNNEL_CACHE_STATUS.lock() {
-            *guard = Some((res.clone(), now));
-        }
-        return res;
-    }
-
-    let url_clone = base_url.clone();
-    std::thread::spawn(move || {
-        let client = reqwest::blocking::Client::builder()
-            .timeout(Duration::from_millis(2500))
-            .build()
-            .unwrap_or_default();
-        let check_url = format!("{}/api/version", url_clone.trim_end_matches('/'));
-        let new_status = match client.get(&check_url).send() {
-            Ok(resp) => {
-                if resp.status().is_success() {
-                    "ONLINE (Cloudflare)".to_string()
-                } else if resp.status().as_u16() == 502 || resp.status().as_u16() == 503 {
-                    "502 BAD GATEWAY (Kaggle Offline)".to_string()
-                } else {
-                    format!("HTTP {}", resp.status().as_u16())
-                }
-            }
-            Err(_) => "OFFLINE / ROTATED".to_string(),
-        };
-        if let Ok(mut guard) = TUNNEL_CACHE_STATUS.lock() {
-            *guard = Some((new_status, Instant::now()));
-        }
-    });
-
-    if let Ok(guard) = TUNNEL_CACHE_STATUS.lock() {
-        if let Some((ref status, _)) = *guard {
-            return status.clone();
-        }
-    }
-    "CHECKING TUNNEL...".to_string()
 }
 
 // =============================================================
@@ -1035,16 +986,6 @@ fn get_local_env_key(key_name: &str) -> Option<String> {
         }
     }
     parse_key_from_env_str(EMBEDDED_ENV, key_name)
-}
-
-fn get_ollama_base_url() -> String {
-    get_local_env_key("OLLAMA_BASE_URL")
-        .map(|u| u.trim_end_matches('/').to_string())
-        .unwrap_or_default()
-}
-
-fn get_ollama_ps_url() -> String {
-    format!("{}/api/ps", get_ollama_base_url())
 }
 
 #[tauri::command]
@@ -2896,33 +2837,6 @@ fn get_phone_notifications() -> Result<Vec<PhoneNotificationItem>, String> {
 }
 
 #[tauri::command]
-async fn pull_ollama_model(model_name: String) -> Result<String, String> {
-    let clean = model_name.trim();
-    if clean.is_empty() {
-        return Err("Model name cannot be empty".into());
-    }
-    let base_url = get_ollama_base_url();
-    if base_url.is_empty() {
-        return Err("OLLAMA_BASE_URL is not configured in .env.local".into());
-    }
-    let pull_url = format!("{}/api/pull", base_url);
-    let client = get_shared_discovery_client();
-    let payload = serde_json::json!({
-        "name": clean,
-        "stream": false
-    });
-    let req = client.post(&pull_url).json(&payload).timeout(Duration::from_secs(600));
-    let req = add_navi_headers(req);
-    let res = req.send().await.map_err(|e| e.to_string())?;
-    if res.status().is_success() {
-        invalidate_model_catalog_cache().await;
-        Ok(format!("Model '{}' successfully pulled into local Ollama matrix.", clean))
-    } else {
-        Err(format!("Ollama pull failed with HTTP status {}", res.status()))
-    }
-}
-
-#[tauri::command]
 fn save_memory_item(text: String, category: Option<String>) -> Result<String, String> {
     jarvis_memory::store(&text, &category.unwrap_or_else(|| "general".to_string()))
 }
@@ -3046,14 +2960,14 @@ fn get_wifi_network_info() -> Result<WifiNetworkInfo, String> {
         ssid: "Not Connected".to_string(),
         bssid: "--:--:--:--:--:--".to_string(),
         signal_percent: 0,
-        radio_type: "802.11ac".to_string(),
+        radio_type: "--".to_string(),
         channel: 0,
         receive_rate_mbps: 0,
         transmit_rate_mbps: 0,
         router_model: "Wi-Fi Gateway Router".to_string(),
-        router_ip_v4: "192.168.1.1".to_string(),
-        router_ip_v6: "fe80::1".to_string(),
-        router_mac: "8E:A3:99:14:3A:2A".to_string(),
+        router_ip_v4: "--".to_string(),
+        router_ip_v6: "--".to_string(),
+        router_mac: "--".to_string(),
         total_devices: 0,
         online_devices: 0,
         offline_devices: 0,
@@ -3201,37 +3115,39 @@ fn get_wifi_network_info() -> Result<WifiNetworkInfo, String> {
         if let Ok(out) = silent_command("arp").arg("-a").output() {
             let text = String::from_utf8_lossy(&out.stdout);
             let mut target_interface = false;
-            let subnet_prefix = if !info.router_ip_v4.is_empty() {
+            let subnet_prefix = if !info.router_ip_v4.is_empty() && info.router_ip_v4 != "--" {
                 let parts: Vec<&str> = info.router_ip_v4.split('.').collect();
                 if parts.len() >= 3 {
                     format!("{}.{}.{}.", parts[0], parts[1], parts[2])
                 } else {
-                    "192.168.1.".to_string()
+                    String::new()
                 }
             } else {
-                "192.168.1.".to_string()
+                String::new()
             };
 
-            for line in text.lines() {
-                let trimmed = line.trim();
-                if trimmed.starts_with("Interface:") {
-                    if trimmed.contains(&subnet_prefix) {
-                        target_interface = true;
-                    } else {
-                        target_interface = false;
+            if !subnet_prefix.is_empty() {
+                for line in text.lines() {
+                    let trimmed = line.trim();
+                    if trimmed.starts_with("Interface:") {
+                        if trimmed.contains(&subnet_prefix) {
+                            target_interface = true;
+                        } else {
+                            target_interface = false;
+                        }
+                        continue;
                     }
-                    continue;
-                }
 
-                if target_interface {
-                    let parts: Vec<&str> = trimmed.split_whitespace().collect();
-                    if parts.len() >= 3 {
-                        let ip = parts[0].trim();
-                        let mac = parts[1].replace('-', ":").to_uppercase();
-                        let entry_type = parts[2].to_lowercase();
+                    if target_interface {
+                        let parts: Vec<&str> = trimmed.split_whitespace().collect();
+                        if parts.len() >= 3 {
+                            let ip = parts[0].trim();
+                            let mac = parts[1].replace('-', ":").to_uppercase();
+                            let entry_type = parts[2].to_lowercase();
 
-                        if ip.starts_with(&subnet_prefix) && entry_type == "dynamic" && !mac.starts_with("FF:FF") && !mac.starts_with("01:00:5E") {
-                            discovered_macs.push((ip.to_string(), mac));
+                            if ip.starts_with(&subnet_prefix) && entry_type == "dynamic" && !mac.starts_with("FF:FF") && !mac.starts_with("01:00:5E") {
+                                discovered_macs.push((ip.to_string(), mac));
+                            }
                         }
                     }
                 }
@@ -3254,11 +3170,11 @@ fn get_wifi_network_info() -> Result<WifiNetworkInfo, String> {
     });
 
     // Device 2: This Workstation PC
-    let pc_v4 = if !pc_ipv4.is_empty() { pc_ipv4 } else { "192.168.1.7".to_string() };
-    let pc_v6 = if !pc_ipv6.is_empty() { pc_ipv6 } else { "fe80::b475:254:2c0a:199e".to_string() };
-    let pc_m = if !pc_mac.is_empty() { pc_mac } else { "14:7D:DA:6D:B0:4B".to_string() };
+    let pc_v4 = if !pc_ipv4.is_empty() { pc_ipv4 } else { "--".to_string() };
+    let pc_v6 = if !pc_ipv6.is_empty() { pc_ipv6 } else { "--".to_string() };
+    let pc_m = if !pc_mac.is_empty() { pc_mac } else { "--".to_string() };
 
-    let hostname = std::env::var("COMPUTERNAME").unwrap_or_else(|_| "NAVI-DESKTOP".to_string());
+    let hostname = std::env::var("COMPUTERNAME").unwrap_or_else(|_| "Unknown".to_string());
     dev_list.push(WifiDeviceItem {
         name: format!("{} (This PC)", hostname),
         ip_v4: pc_v4.clone(),
@@ -7218,11 +7134,7 @@ async fn build_jarvis_complete_context(state: &AppState) -> String {
     let (filtered_models, resolved_active) = build_filtered_models(&discovered, &stats_map, &current_active_id);
     let active_model = if resolved_active.is_empty() { current_active_id } else { resolved_active };
 
-    let local_models: Vec<String> = discovered
-        .iter()
-        .filter(|m| m.provider.to_lowercase().contains("ollama") || m.provider.to_lowercase().contains("local"))
-        .map(|m| m.id.clone())
-        .collect();
+    let local_models: Vec<String> = Vec::new();
     let lowest_latency_model = filtered_models
         .iter()
         .filter(|m| m.latency_ms > 0)
@@ -7244,16 +7156,7 @@ async fn build_jarvis_complete_context(state: &AppState) -> String {
     // Live service health
     let services = get_service_health_status();
     let services_str = if services.is_empty() {
-        let mut active_services = vec![
-            "Neural TTS".to_string(),
-            "Playwright".to_string(),
-            "Pipecat Voice".to_string(),
-            "AI Router".to_string(),
-        ];
-        if !get_ollama_base_url().is_empty() {
-            active_services.push("configured local model provider".to_string());
-        }
-        format!("Configured services: {}", active_services.join(", "))
+        "Configured services: Playwright, AI Router".to_string()
     } else {
         services
             .iter()
@@ -7279,10 +7182,9 @@ async fn build_jarvis_complete_context(state: &AppState) -> String {
         .unwrap_or_default();
 
     let db_path = get_swarm_db_path(&root);
-    let ollama_base = get_ollama_base_url();
     let snapshot_res = tokio::task::spawn_blocking(move || {
         let r = swarm::resolve_project_root();
-        swarm::get_snapshot_with_db(&db_path, &r, &ollama_base, false)
+        swarm::get_snapshot_with_db(&db_path, &r, "", false)
     })
     .await;
 
@@ -7420,13 +7322,7 @@ async fn build_jarvis_complete_context(state: &AppState) -> String {
     } else {
         active_agents_list.join("; ")
     };
-    let embedding_model = if get_local_env_key("OLLAMA_EMBEDDING_MODEL").is_some()
-        && !get_ollama_base_url().is_empty()
-    {
-        "Configured local embeddings"
-    } else {
-        "Local document fallback"
-    };
+    let embedding_model = "Local document fallback";
 
     format!(
         r#"{temporal}
@@ -7459,11 +7355,10 @@ async fn build_jarvis_complete_context(state: &AppState) -> String {
 [AVAILABLE MODELS & LATENCY (LIVE)]
 - Total Discovered Models: {models_count}
 - Active Primary Model: {active_model}
-- Local Ollama Models Running/Available ({local_count}): {local_models_str}
 - Lowest-Latency Model: {lowest_latency_model}
 - All Discovered LLMs: {models_str}
-- Model Selection: Central router ranks currently discovered candidates using measured availability, speed, capability metadata, context, and task requirements; failures advance to the next suitable candidate.
-- Voice & Vision Stack: STT (Deepgram / Faster-Whisper), TTS (Cartesia / local neural synthesis), Speaker Verification (ECAPA-TDNN), Vision (capable connected providers + on-device MediaPipe).
+- Model Selection: Central router ranks currently discovered Groq candidates using measured availability, speed, capability metadata, context, and task requirements; failures advance to the next suitable candidate.
+- Voice & Vision Stack: TTS (Browser speechSynthesis), Vision (capable connected providers + on-device MediaPipe).
 
 [MODES (8 TOTAL)]
 - UI Modes (2): System Mode (Blue HUD - primary desktop & voice control), Agent Mode (Red Workspace - multi-agent swarm orchestration)
@@ -7523,7 +7418,6 @@ async fn build_jarvis_complete_context(state: &AppState) -> String {
         models_count = models_count,
         active_model = active_model,
         local_count = local_models.len(),
-        local_models_str = if local_models.is_empty() { "None detected".to_string() } else { local_models.join(", ") },
         lowest_latency_model = lowest_latency_model,
         models_str = models_str,
         depts_count = depts_count,
@@ -8192,43 +8086,6 @@ Rules:
     Err(summary)
 }
 
-fn get_pipecat_worker_path() -> Option<String> {
-    find_file_in_candidates("voice/pipecat_voice_agent.py")
-        .map(|p| p.to_string_lossy().to_string())
-}
-
-fn get_tts_worker_path() -> String {
-    if let Some(p) = find_file_in_candidates("scripts/neural_tts_service.py") {
-        return p.to_string_lossy().to_string();
-    }
-    let temp_file = std::env::temp_dir().join("jarvis_neural_tts_service.py");
-    let _ = std::fs::write(&temp_file, EMBEDDED_TTS_WORKER);
-    temp_file.to_string_lossy().to_string()
-}
-
-fn start_neural_tts_worker() {
-    let client = reqwest::blocking::Client::builder()
-        .timeout(Duration::from_millis(600))
-        .build();
-    if let Ok(c) = client {
-        if let Ok(resp) = c.get("http://127.0.0.1:5000/health").send() {
-            if resp.status().is_success() {
-                println!("[Neural TTS] Service already running on port 5000");
-                return;
-            }
-        }
-    }
-
-    let script_path = get_tts_worker_path();
-    let py_exe = resolve_project_python();
-    let mut cmd = silent_command(&py_exe);
-    cmd.args([&script_path, "5000"]);
-    if let Ok(child) = spawn_managed_child(cmd) {
-        ACTIVE_TTS_WORKER_PID.store(child.id(), Ordering::SeqCst);
-        println!("[Neural TTS] Studio voice engine launched ({}) PID {}", py_exe, child.id());
-    }
-}
-
 fn start_ai_router_worker() {
     if let Ok(c) = reqwest::blocking::Client::builder().timeout(Duration::from_millis(500)).build() {
         if let Ok(resp) = c.get("http://127.0.0.1:5008/health").send() {
@@ -8325,36 +8182,12 @@ fn recover_http_service(
 
 fn recover_failed_component(name: &str) -> bool {
     match name {
-        "neural_tts" => {
-            recover_http_service(
-                "neural_tts",
-                &ACTIVE_TTS_WORKER_PID,
-                start_neural_tts_worker,
-                "Auto-diagnostics triggered neural_tts recovery".to_string(),
-            );
-            true
-        }
         "ai_router" => {
             recover_http_service(
                 "ai_router",
                 &ACTIVE_AI_ROUTER_PID,
                 start_ai_router_worker,
                 "Auto-diagnostics triggered ai_router recovery".to_string(),
-            );
-            true
-        }
-        "pipecat_voice" => {
-            let old_pid = ACTIVE_PIPECAT_WORKER_PID.swap(0, Ordering::SeqCst);
-            if old_pid > 0 {
-                let mut k = silent_command("taskkill");
-                let _ = k.args(["/F", "/T", "/PID", &old_pid.to_string()]).output();
-            }
-            update_service_health(
-                "pipecat_voice",
-                "restarting",
-                0,
-                true,
-                Some("Auto-diagnostics killed stale pipecat_voice for supervisor respawn".to_string()),
             );
             true
         }
@@ -8369,20 +8202,10 @@ fn run_system_diagnostics(auto_recover: Option<bool>) -> serde_json::Value {
         .timeout(Duration::from_millis(900))
         .build()
         .ok();
-    let mut probes = vec![
-        ("neural_tts", "http://127.0.0.1:5000/health".to_string(), "Check scripts/neural_tts_service.py on port 5000."),
-        ("pipecat_voice", "http://127.0.0.1:5007/health".to_string(), "Check voice/pipecat_voice_agent.py and microphone."),
+    let probes = vec![
         ("ai_router", "http://127.0.0.1:5008/health".to_string(), "Check core/llm_client.py --serve 5008."),
         ("memory_manager", "http://127.0.0.1:5008/memory/health".to_string(), "Check central MemoryManager in core/llm_client.py."),
     ];
-    let ollama_base_url = get_ollama_base_url();
-    if !ollama_base_url.is_empty() {
-        probes.push((
-            "ollama",
-            format!("{}/api/tags", ollama_base_url),
-            "Check the configured local model service.",
-        ));
-    }
     let mut probe_results = serde_json::Map::new();
     let mut recovered_components = Vec::new();
     for (name, url, hint) in probes {
@@ -8486,161 +8309,6 @@ fn supervise_http_worker(
             backoff_secs = (backoff_secs * 2).min(30);
         }
     }
-}
-
-fn start_pipecat_voice_worker(app_handle: tauri::AppHandle) {
-    use tauri::Emitter;
-    let mut backoff_secs: u64 = 2;
-    loop {
-        let Some(script_path) = get_pipecat_worker_path() else {
-            update_service_health("pipecat_voice", "missing_script", 0, false, Some("voice/pipecat_voice_agent.py not found".to_string()));
-            std::thread::sleep(Duration::from_secs(3));
-            continue;
-        };
-
-        let py_exe = resolve_project_python();
-        let mut cmd = silent_command(&py_exe);
-        cmd.arg(&script_path);
-
-        cmd.stdout(Stdio::piped()).stderr(Stdio::null());
-        let launch_time = std::time::Instant::now();
-
-        if let Ok(mut child) = spawn_managed_child(cmd) {
-            let child_pid = child.id();
-            ACTIVE_PIPECAT_WORKER_PID.store(child_pid, Ordering::SeqCst);
-            update_service_health("pipecat_voice", "healthy", child_pid, false, None);
-            if let Some(stdout) = child.stdout.take() {
-                let reader = BufReader::new(stdout);
-                for line in reader.lines() {
-                    if let Ok(l) = line {
-                        let trimmed = l.trim();
-                        if trimmed.is_empty() {
-                            continue;
-                        }
-                        if let Ok(val) = serde_json::from_str::<serde_json::Value>(trimmed) {
-                            let evt = val.get("event").and_then(|v| v.as_str()).unwrap_or("");
-                            match evt {
-                                "wake_word" => {
-                                    let phrase = val.get("text").and_then(|v| v.as_str()).unwrap_or("hey jarvis");
-                                    let _ = app_handle.emit("jarvis://wake_word", phrase.to_string());
-                                }
-                                "vad" => {
-                                    let speaking = val.get("speaking").and_then(|v| v.as_bool()).unwrap_or(false);
-                                    let _ = app_handle.emit("jarvis://vad_state", speaking);
-                                }
-                                "interruption" => {
-                                    let _ = app_handle.emit("jarvis://voice_interruption", val.clone());
-                                }
-                                "partial_speech" => {
-                                    if let Some(text) = val.get("text").and_then(|v| v.as_str()) {
-                                        let _ = app_handle.emit("jarvis://partial_speech", text.to_string());
-                                    }
-                                }
-                                "speaker_verified" => {
-                                    let _ = app_handle.emit("jarvis://speaker_verified", val.clone());
-                                }
-                                "speech" => {
-                                    if let Some(text) = val.get("text").and_then(|v| v.as_str()) {
-                                        let clean_text = text.trim();
-                                        let is_wake = val.get("is_wake_word").and_then(|w| w.as_bool()).unwrap_or(false);
-                                        if is_wake && !clean_text.is_empty() {
-                                            let _ = app_handle.emit("jarvis://wake_word", clean_text.to_string());
-                                        }
-                                        if !clean_text.is_empty() && SPEECH_LISTENER_ACTIVE.load(Ordering::SeqCst) {
-                                            if let Ok(mut cache) = LATEST_VOICE_TRANSCRIPTION.lock() {
-                                                *cache = Some(clean_text.to_string());
-                                            }
-                                            VOICE_NOTIFY.notify_waiters();
-                                            let _ = app_handle.emit("jarvis://voice_directive", clean_text.to_string());
-                                        }
-                                    }
-                                }
-                                _ => {}
-                            }
-                        }
-                    }
-                }
-            }
-            let _ = child.wait();
-            ACTIVE_PIPECAT_WORKER_PID.store(0, Ordering::SeqCst);
-        }
-
-        if launch_time.elapsed() > Duration::from_secs(30) {
-            backoff_secs = 2;
-        } else {
-            backoff_secs = (backoff_secs * 2).min(30);
-        }
-        update_service_health(
-            "pipecat_voice",
-            "restarting",
-            0,
-            true,
-            Some(format!("Voice worker exited; restarting in {}s", backoff_secs)),
-        );
-        let _ = app_handle.emit("jarvis://service_health", serde_json::json!({
-            "service": "pipecat_voice",
-            "status": "restarting"
-        }));
-        std::thread::sleep(Duration::from_secs(backoff_secs));
-    }
-}
-
-#[tauri::command]
-async fn enroll_speaker_voiceprint() -> Result<String, String> {
-    let client = reqwest::Client::builder()
-        .timeout(Duration::from_secs(12))
-        .build()
-        .map_err(|e| e.to_string())?;
-    let res = client
-        .post("http://127.0.0.1:5007/enroll")
-        .send()
-        .await
-        .map_err(|e| format!("Pipecat voice agent unavailable: {}", e))?;
-    let body: serde_json::Value = res.json().await.map_err(|e| e.to_string())?;
-    if body["ok"].as_bool().unwrap_or(false) {
-        Ok(body["message"].as_str().unwrap_or("ECAPA-TDNN voiceprint enrolled.").to_string())
-    } else {
-        Err(body["error"].as_str().unwrap_or("Enrollment failed.").to_string())
-    }
-}
-
-// Native Windows Speech Recognition Engine (Continuous Real-Time Voice Uplink)
-#[tauri::command]
-async fn listen_mic() -> Result<String, String> {
-    SPEECH_LISTENER_ACTIVE.store(true, Ordering::SeqCst);
-    let res = tokio::time::timeout(Duration::from_secs(5), async {
-        loop {
-            VOICE_NOTIFY.notified().await;
-            if let Ok(mut lock) = LATEST_VOICE_TRANSCRIPTION.lock() {
-                if let Some(t) = lock.take() {
-                    return t;
-                }
-            }
-        }
-    })
-    .await;
-
-    match res {
-        Ok(t) => Ok(t),
-        Err(_) => Ok("".to_string()),
-    }
-}
-
-#[tauri::command]
-fn set_voice_listening(active: bool) -> Result<bool, String> {
-    SPEECH_LISTENER_ACTIVE.store(active, Ordering::SeqCst);
-    std::thread::spawn(move || {
-        if let Ok(client) = reqwest::blocking::Client::builder()
-            .timeout(Duration::from_millis(1000))
-            .build()
-        {
-            let _ = client
-                .post("http://127.0.0.1:5007/mute")
-                .json(&serde_json::json!({ "muted": !active }))
-                .send();
-        }
-    });
-    Ok(active)
 }
 
 static SYSTEM_MEDIA_DUCKED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
@@ -8791,77 +8459,22 @@ async fn get_system_telemetry(state: tauri::State<'_, AppState>) -> Result<Syste
 
     // Model Metrics & Dynamic Failover Roster
 
-    // GPU Telemetry (Remote Kaggle Dual Tesla T4 vs Local Windows GPU)
-    let mut gpu_brand = String::new();
-    let mut gpu_mem_used_gb = 0.0f32;
-    let mut gpu_mem_total_gb = 0.0f32;
-    let mut gpu_usage = 0.0f32;
-    let mut gpu_percent = 0.0f32;
-    let mut remote_gpu_active = false;
+    // Dynamic Local Hardware GPU
+    let gpu_brand = get_local_gpu_name();
+    let gpu_mem_total_gb = (ram_total_gb / 2.0).max(1.0); // Windows D3D shared memory
 
-    let ollama_base = get_ollama_base_url();
-    let is_remote_ollama = !ollama_base.is_empty()
-        && !ollama_base.contains("127.0.0.1")
-        && !ollama_base.contains("localhost");
-    if !ollama_base.is_empty() {
-    // Query Ollama /api/ps with NAVI headers
-    let client = get_shared_discovery_client();
-    let req = client.get(get_ollama_ps_url()).timeout(Duration::from_millis(500));
-    let req = add_navi_headers(req);
-
-    if let Ok(res) = req.send().await {
-        if let Ok(ps_json) = res.json::<serde_json::Value>().await {
-            if let Some(models) = ps_json["models"].as_array() {
-                if let Some(first_model) = models.first() {
-                    let m_name = first_model["name"].as_str().unwrap_or("");
-                    let size_vram = first_model["size_vram"].as_f64().unwrap_or(0.0);
-                    let total_size = first_model["size"].as_f64().unwrap_or(0.0);
-                    let vram_bytes = if size_vram > 0.0 { size_vram } else { total_size };
-
-                    let vram_gb = (vram_bytes / (1024.0 * 1024.0 * 1024.0)) as f32;
-                    if is_remote_ollama {
-                        let total_vram_gb = 30.72f32; // Dual Tesla T4 (2x 15.36 GB)
-                        let vram_pct = ((vram_gb / total_vram_gb) * 100.0).min(100.0);
-
-                        remote_gpu_active = true;
-                        gpu_brand = format!("2X NVIDIA TESLA T4 // {}", m_name.to_uppercase());
-                        gpu_mem_used_gb = vram_gb;
-                        gpu_mem_total_gb = total_vram_gb;
-                        gpu_percent = vram_pct;
-                        gpu_usage = (vram_pct * 0.28).max(3.5).min(98.0);
-                    }
-
-                    if let Ok(mut mm) = state.model_metrics.lock() {
-                        mm.name = m_name.to_string();
-                        mm.memory_mb = (total_size / (1024.0 * 1024.0)).max(vram_gb as f64 * 1024.0);
-                        mm.is_loaded = true;
-                        mm.parameter_size = infer_param_size(m_name);
-                        mm.quantization = "Provider managed".to_string();
-                    }
-                }
-            }
-        }
-    }
-    }
-
-    if !remote_gpu_active {
-        // Dynamic Local Hardware GPU
-        gpu_brand = get_local_gpu_name();
-        gpu_mem_total_gb = (ram_total_gb / 2.0).max(1.0); // Windows D3D shared memory
-
-        let raw_gpu = GPU_UTIL_CACHE.load(Ordering::Relaxed) as f32 / 100.0;
-        gpu_usage = if raw_gpu > 0.0 {
-            raw_gpu.min(100.0)
-        } else {
-            ((cpu_usage * 0.45) + (if is_remote_ollama { 12.0 } else { 4.0 })).min(100.0)
-        };
-        gpu_mem_used_gb = ((gpu_usage / 100.0) * 1.8 + 0.9).min(gpu_mem_total_gb);
-        gpu_percent = if gpu_mem_total_gb > 0.0 {
-            (gpu_mem_used_gb / gpu_mem_total_gb) * 100.0
-        } else {
-            gpu_usage
-        };
-    }
+    let raw_gpu = GPU_UTIL_CACHE.load(Ordering::Relaxed) as f32 / 100.0;
+    let gpu_usage = if raw_gpu > 0.0 {
+        raw_gpu.min(100.0)
+    } else {
+        ((cpu_usage * 0.45) + 4.0).min(100.0)
+    };
+    let gpu_mem_used_gb = ((gpu_usage / 100.0) * 1.8 + 0.9).min(gpu_mem_total_gb);
+    let gpu_percent = if gpu_mem_total_gb > 0.0 {
+        (gpu_mem_used_gb / gpu_mem_total_gb) * 100.0
+    } else {
+        gpu_usage
+    };
 
     let stats_map = state.model_stats.lock().map(|m| m.clone()).unwrap_or_default();
     let discovered = discover_models_dynamic(false).await;
@@ -8990,7 +8603,12 @@ async fn sync_model_telemetry(
     latency_ms: u64,
     state: tauri::State<'_, AppState>,
 ) -> Result<(), String> {
-    let clean_id = model_id.trim().to_string();
+    let clean_id = model_id
+        .split(" (")
+        .next()
+        .unwrap_or(&model_id)
+        .trim()
+        .to_string();
     if !clean_id.is_empty() {
         if let Ok(mut active) = state.active_model_id.lock() {
             *active = clean_id.clone();
@@ -9151,11 +8769,10 @@ fn get_swarm_db_path(root: &std::path::Path) -> std::path::PathBuf {
 #[tauri::command]
 async fn swarm_get_state(refresh: Option<bool>) -> Result<serde_json::Value, String> {
     let refresh_flag = refresh.unwrap_or(false);
-    let ollama_base = get_ollama_base_url();
     tokio::task::spawn_blocking(move || {
         let root = swarm::resolve_project_root();
         let db_path = get_swarm_db_path(&root);
-        swarm::get_snapshot_with_db(&db_path, &root, &ollama_base, refresh_flag)
+        swarm::get_snapshot_with_db(&db_path, &root, "", refresh_flag)
     })
     .await
     .map_err(|e| e.to_string())?
@@ -9163,11 +8780,10 @@ async fn swarm_get_state(refresh: Option<bool>) -> Result<serde_json::Value, Str
 
 #[tauri::command]
 async fn swarm_heartbeat() -> Result<serde_json::Value, String> {
-    let ollama_base = get_ollama_base_url();
     tokio::task::spawn_blocking(move || {
         let root = swarm::resolve_project_root();
         let db_path = get_swarm_db_path(&root);
-        swarm::run_heartbeat_with_db(&db_path, &root, &ollama_base)
+        swarm::run_heartbeat_with_db(&db_path, &root, "")
     })
     .await
     .map_err(|e| e.to_string())?
@@ -9235,7 +8851,7 @@ pub fn run() {
     tauri::Builder::default()
         .on_window_event(|_window, event| {
             if let tauri::WindowEvent::Destroyed = event {
-                for atomic_pid in [&ACTIVE_PIPECAT_WORKER_PID, &ACTIVE_PLAYWRIGHT_PID, &ACTIVE_TTS_WORKER_PID, &ACTIVE_AI_ROUTER_PID] {
+                for atomic_pid in [&ACTIVE_PLAYWRIGHT_PID, &ACTIVE_AI_ROUTER_PID] {
                     let pid = atomic_pid.load(Ordering::SeqCst);
                     if pid > 0 {
                         let mut k = silent_command("taskkill");
@@ -9279,24 +8895,6 @@ pub fn run() {
                 }
             });
 
-            // Spawn Pipecat unified voice pipeline (Silero VAD + openWakeWord + ECAPA-TDNN + STT)
-            let voice_app_handle = app.handle().clone();
-            std::thread::spawn(move || {
-                start_pipecat_voice_worker(voice_app_handle);
-            });
-
-            // Spawn studio neural voice synthesis service with auto-recovery supervisor
-            let tts_app_handle = app.handle().clone();
-            std::thread::spawn(move || {
-                supervise_http_worker(
-                    "neural_tts",
-                    "http://127.0.0.1:5000/health",
-                    &ACTIVE_TTS_WORKER_PID,
-                    start_neural_tts_worker,
-                    tts_app_handle,
-                );
-            });
-
             // Spawn consolidated Python AI Router service with auto-recovery supervisor
             let ai_app_handle = app.handle().clone();
             std::thread::spawn(move || {
@@ -9336,8 +8934,6 @@ pub fn run() {
             cancel_qr_pairing,
             auto_sync_phone,
             pair_phone_manual,
-            listen_mic,
-            set_voice_listening,
             set_system_ducking,
             vault_store_secret,
             vault_get_secret,
@@ -9349,7 +8945,6 @@ pub fn run() {
             get_wifi_network_info,
             get_phone_telemetry,
             get_phone_notifications,
-            pull_ollama_model,
             save_memory_item,
             get_memory_items,
             clear_memory_items,
@@ -9366,7 +8961,6 @@ pub fn run() {
             permissions::get_permission_policies,
             permissions::set_permission_policy,
             permissions::resolve_permission_request,
-            enroll_speaker_voiceprint,
             get_service_health_status,
             run_system_diagnostics,
             desktop_intel::desktop_init_powershell,
@@ -9700,14 +9294,8 @@ mod tests {
     fn test_component_auto_diagnostics_report() {
         let diag = run_system_diagnostics(Some(false));
         let probes = diag.get("endpoint_probes").and_then(|v| v.as_object()).expect("Missing endpoint_probes");
-        assert!(probes.contains_key("neural_tts"));
-        assert!(probes.contains_key("pipecat_voice"));
         assert!(probes.contains_key("ai_router"));
-        assert_eq!(
-            probes.contains_key("ollama"),
-            !get_ollama_base_url().is_empty(),
-            "The local model provider should only be probed when configured in .env.local"
-        );
+        assert!(probes.contains_key("memory_manager"));
         assert!(!recover_failed_component("nonexistent_component"));
     }
 

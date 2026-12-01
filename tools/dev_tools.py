@@ -59,9 +59,7 @@ class DevTools:
             "cargo_available": shutil.which("cargo") is not None,
             "git_available": shutil.which("git") is not None,
             "services": {
-                "tts_5000": self.check_port(5000),
                 "playwright_5006": self.check_port(5006),
-                "pipecat_5007": self.check_port(5007),
                 "llm_router_5008": self.check_port(5008),
             },
         }
