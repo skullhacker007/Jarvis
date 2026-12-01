@@ -3693,6 +3693,9 @@ function updateMicUI(hasMic) {
 const TOTAL_SLOTS = 256;
 const tokenSlotElements = [];
 
+const MODEL_USAGE_KEY = "jarvis_model_token_usage";
+let lastLitTokenSlots = 0;
+
 function getTokenSlotInfo(index) {
   if (index < realTokenRegistry.length) {
     const token = realTokenRegistry[index];
@@ -3702,6 +3705,10 @@ function getTokenSlotInfo(index) {
     }
     const role = (sepIdx !== -1 && index < sepIdx) ? "Input" : "Output";
     return `Slot #${index + 1} (${role}) | Token: "${token}" | ${token.length} chars`;
+  }
+  if (realTokenRegistry.length === 0 && index < lastLitTokenSlots) {
+    const stats = getTokenStatsForRange(currentActiveTokenTab);
+    return `Slot #${index + 1} | ${currentActiveTokenTab.toUpperCase()} Activity (${stats.cached.toLocaleString()} total tokens)`;
   }
   return `Slot #${index + 1} | Empty (no token in current turn)`;
 }
@@ -3755,7 +3762,17 @@ function formatCleanModelName(raw) {
 
 const TOKEN_HISTORY_KEY = "jarvis_real_token_history";
 
-function recordTokenUsage(input, generated, total) {
+function getLocalModelUsageMap() {
+  try {
+    const raw = localStorage.getItem(MODEL_USAGE_KEY);
+    const parsed = raw ? JSON.parse(raw) : {};
+    return (parsed && typeof parsed === "object") ? parsed : {};
+  } catch (e) {
+    return {};
+  }
+}
+
+function recordTokenUsage(input, generated, total, modelId = "") {
   try {
     const inp = Number(input) || 0;
     const gen = Number(generated) || 0;
@@ -3772,6 +3789,15 @@ function recordTokenUsage(input, generated, total) {
     const cutoff = Date.now() - 30 * 86400000;
     const trimmed = records.filter(r => r.t >= cutoff);
     localStorage.setItem(TOKEN_HISTORY_KEY, JSON.stringify(trimmed));
+
+    if (modelId && typeof modelId === "string") {
+      const cleanId = modelId.replace(/\s*\([^)]+\)\s*$/, "").trim();
+      if (cleanId) {
+        const usageMap = getLocalModelUsageMap();
+        usageMap[cleanId] = (Number(usageMap[cleanId]) || 0) + tot;
+        localStorage.setItem(MODEL_USAGE_KEY, JSON.stringify(usageMap));
+      }
+    }
   } catch (e) {}
 }
 
@@ -3804,13 +3830,29 @@ function getTokenStatsForRange(range) {
   }
 }
 
-function updateTokenActivityDisplay() {
+function updateTokenActivityDisplay(turnTokens = 0) {
   const stats = getTokenStatsForRange(currentActiveTokenTab);
   if (tokInp) tokInp.textContent = stats.inp.toLocaleString();
   if (tokGen) tokGen.textContent = stats.gen.toLocaleString();
   if (tokCached) tokCached.textContent = stats.cached.toLocaleString();
   if (tokSpd) tokSpd.textContent = lastSpeedRecorded > 0 ? lastSpeedRecorded.toFixed(1) : "0.0";
-  updateTokenSlots(Math.min(TOTAL_SLOTS, realTokenRegistry.length));
+
+  if (!liveStreamActive) {
+    const badgeTotal = stats.cached > 0 ? stats.cached : (turnTokens > 0 ? turnTokens : realTokenRegistry.length);
+    if (refTokenBadge) refTokenBadge.textContent = `${badgeTotal.toLocaleString()} TOKENS`;
+
+    const activeCacheCount = turnTokens > 0
+      ? turnTokens
+      : (realTokenRegistry.length > 0 ? realTokenRegistry.length : stats.cached);
+    if (kvCacheSlots) kvCacheSlots.textContent = `${activeCacheCount.toLocaleString()} tokens`;
+
+    const litSlots = realTokenRegistry.length > 0
+      ? realTokenRegistry.length
+      : (turnTokens > 0
+        ? turnTokens
+        : (stats.cached > 0 ? Math.max(8, Math.min(TOTAL_SLOTS, Math.round(Math.log10(stats.cached + 1) * 32))) : 0));
+    updateTokenSlots(litSlots);
+  }
 }
 
 document.querySelectorAll(".ref-tab").forEach(tab => {
@@ -3827,6 +3869,7 @@ updateTokenActivityDisplay();
 
 function updateTokenSlots(activeCount) {
   const count = Math.min(TOTAL_SLOTS, Math.max(0, activeCount));
+  lastLitTokenSlots = count;
   for (let i = 0; i < TOTAL_SLOTS; i++) {
     if (i < count) {
       tokenSlotElements[i]?.classList.add("active");
@@ -4013,7 +4056,9 @@ function renderAvailableModelsRoster(models) {
     return;
   }
 
-  const activeMod = top5.find(m => m.is_active) || top5[0];
+  const activeIdx = top5.findIndex(m => m.is_active);
+  const primaryIdx = activeIdx >= 0 ? activeIdx : 0;
+  const activeMod = top5[primaryIdx];
   window.__jarvisPrimaryVoiceModel = activeMod;
   const modeTag = (typeof currentJarvisMode !== "undefined" && currentJarvisMode === "agent") ? "AGENT" : "SYS";
   if (modelRosterPill && activeMod) {
@@ -4021,8 +4066,9 @@ function renderAvailableModelsRoster(models) {
     modelRosterPill.className = "gadget-sub-pill pulse-purple";
   }
 
+  const localUsage = getLocalModelUsageMap();
   top5.forEach((m, idx) => {
-    const isPrimary = idx === 0 || m.is_active;
+    const isPrimary = idx === primaryIdx;
     const card = document.createElement("div");
     card.className = `model-item ${isPrimary ? 'active-model' : ''}`;
 
@@ -4033,7 +4079,8 @@ function renderAvailableModelsRoster(models) {
       ? `${Math.round(m.speed_tok_s)} tok/s`
       : (m.speed_tok_s > 0 ? `${m.speed_tok_s.toFixed(1)} tok/s` : "--");
     const latDisplay = m.latency_ms > 0 ? `${m.latency_ms}ms` : "--";
-    const usedDisplay = m.tokens_used > 0 ? m.tokens_used.toLocaleString() : "0";
+    const mergedUsed = Math.max(Number(m.tokens_used) || 0, Number(localUsage[m.id]) || 0);
+    const usedDisplay = mergedUsed > 0 ? mergedUsed.toLocaleString() : "0";
     const ctxDisplay = (m.context_window && m.context_window !== "Unknown") ? m.context_window : "--";
 
     card.innerHTML = `
@@ -4056,7 +4103,7 @@ function renderAvailableModelsRoster(models) {
   });
 }
 
-function syncNeuralAndTokenFromModel(activeEntry, mm) {
+function syncNeuralAndTokenFromModel(activeEntry, mm, turnTokens = 0) {
   const modelDisplay = (activeEntry && activeEntry.display_name) || (mm && mm.name) || currentActiveModelName;
   if (modelDisplay && !modelDisplay.includes("Dynamic selection")) {
     currentActiveModelName = modelDisplay;
@@ -4115,7 +4162,7 @@ function syncNeuralAndTokenFromModel(activeEntry, mm) {
   if (decodingSpeed && !liveStreamActive) {
     decodingSpeed.textContent = activeSpd > 0 ? `${activeSpd.toFixed(1)} tok/s` : "-- tok/s";
   }
-  updateTokenActivityDisplay();
+  updateTokenActivityDisplay(turnTokens);
 }
 
 const refreshModelsBtn = document.getElementById("btn-refresh-models");
@@ -4212,33 +4259,34 @@ async function refreshSystemTelemetry() {
     drawSparkline(netCanvas, netCtx, netHistory, "#34d399", "rgba(52, 211, 153, 0.12)", 100);
 
     // 5. Real Model & Token Activity Telemetry (100% Synchronized Fleet Telemetry)
-    const activeEntry = telem.available_models
-      ? (telem.available_models.find(m => m.is_active) || telem.available_models[0] || null)
-      : null;
+    const rosterModels = telem.available_models || [];
+    const effectiveRoster = rosterModels.length > 0
+      ? rosterModels
+      : (Array.isArray(window.__jarvisLastValidModels) ? window.__jarvisLastValidModels : []);
+    const activeEntry = effectiveRoster.find(m => m.is_active) || effectiveRoster[0] || null;
 
     if (telem.model_metrics) {
       const mm = telem.model_metrics;
       if (telem.active_model_id && !activeEntry) {
         currentActiveModelName = telem.active_model_id;
       }
-      syncNeuralAndTokenFromModel(activeEntry, mm);
 
       const inp = mm.last_prompt_eval_count || 0;
       const gen = mm.last_eval_count || 0;
       const cached = inp + gen;
 
+      syncNeuralAndTokenFromModel(activeEntry, mm, cached);
+
       if (!liveStreamActive) {
-        const displayCached = cached > 0 ? cached : realTokenRegistry.length;
-        if (refTokenBadge) refTokenBadge.textContent = `${displayCached} TOKENS`;
-        if (kvCacheSlots) kvCacheSlots.textContent = `${displayCached} tokens`;
         if (kvVramFootprint) {
           kvVramFootprint.textContent = mm.memory_mb > 0 ? `${(mm.memory_mb / 1024.0).toFixed(2)} GB` : "Cloud/API";
         }
         if (stopCondition) {
+          const hasActivity = cached > 0 || realTokenRegistry.length > 0 || getTokenStatsForRange(currentActiveTokenTab).cached > 0;
           if (currentState === "thinking") {
             stopCondition.textContent = "Generating...";
             stopCondition.className = "ref-cell-val yellow";
-          } else if (displayCached > 0) {
+          } else if (hasActivity) {
             stopCondition.textContent = "Complete";
             stopCondition.className = "ref-cell-val cyan";
           } else {
@@ -4246,13 +4294,10 @@ async function refreshSystemTelemetry() {
             stopCondition.className = "ref-cell-val cyan";
           }
         }
-
-        updateTokenSlots(realTokenRegistry.length > 0 ? realTokenRegistry.length : cached);
       }
     }
 
     // 6. Available AI Models & Auto-Failover Fleet (Top 5, P1 = Best Voice Model)
-    const rosterModels = telem.available_models || [];
     renderAvailableModelsRoster(rosterModels);
     if (rosterModels.length === 0 && !window.__jarvisModelRetryPending) {
       window.__jarvisModelRetryPending = true;
@@ -5607,10 +5652,8 @@ async function streamDiscussionAndSpeak(promptText, source = "voice") {
         const estTot = estInp + estGen;
         const elapsedS = Math.max((performance.now() - tTurnStart) / 1000, 0.01);
         lastSpeedRecorded = estGen / elapsedS;
-        recordTokenUsage(estInp, estGen, estTot);
-        updateTokenActivityDisplay();
-        if (refTokenBadge) refTokenBadge.textContent = `${estTot} TOKENS`;
-        if (kvCacheSlots) kvCacheSlots.textContent = `${estTot} tokens`;
+        recordTokenUsage(estInp, estGen, estTot, currentActiveModelName);
+        updateTokenActivityDisplay(estTot);
         if (decodingSpeed) decodingSpeed.textContent = `${lastSpeedRecorded.toFixed(1)} tok/s`;
         if (nnSpeed) nnSpeed.textContent = `${Math.round(lastSpeedRecorded)} tok/s`;
         if (nnLatency) nnLatency.textContent = `${firstTokenMs}ms`;
@@ -5657,14 +5700,12 @@ async function streamDiscussionAndSpeak(promptText, source = "voice") {
             const tot = Number(msg.total_tokens) || (inp + gen);
             const spdVal = Number(msg.speed_tok_s) || 0;
             const latVal = Math.round(Number(msg.latency_ms) || Number(msg.total_ms) || (performance.now() - tTurnStart));
-            if (tot > 0) recordTokenUsage(inp, gen, tot);
+            if (tot > 0) recordTokenUsage(inp, gen, tot, msg.model || currentActiveModelName);
             if (spdVal > 0) lastSpeedRecorded = spdVal;
             if (msg.model) {
               currentActiveModelName = msg.provider ? `${msg.model} (${msg.provider})` : msg.model;
               if (modelNameLabel) modelNameLabel.textContent = formatCleanModelName(msg.model);
             }
-            if (refTokenBadge) refTokenBadge.textContent = `${tot} TOKENS`;
-            if (kvCacheSlots) kvCacheSlots.textContent = `${tot} tokens`;
             if (decodingSpeed) decodingSpeed.textContent = lastSpeedRecorded > 0 ? `${lastSpeedRecorded.toFixed(1)} tok/s` : "-- tok/s";
             if (nnSpeed) nnSpeed.textContent = lastSpeedRecorded > 0 ? `${Math.round(lastSpeedRecorded)} tok/s` : "--";
             if (nnLatency) nnLatency.textContent = latVal > 0 ? `${latVal}ms` : "--";
@@ -5672,7 +5713,7 @@ async function streamDiscussionAndSpeak(promptText, source = "voice") {
               stopCondition.textContent = "Complete";
               stopCondition.className = "ref-cell-val cyan";
             }
-            updateTokenActivityDisplay();
+            updateTokenActivityDisplay(tot);
             if (msg.model) {
               invoke("sync_model_telemetry", {
                 modelId: msg.model,
@@ -6996,13 +7037,11 @@ async function processDirective(prompt, shouldOpenInput = false, source = "text"
       const spd = (res.tokens_per_sec || 0.0).toFixed(1);
 
       if (total > 0) {
-        recordTokenUsage(inp, gen, total);
+        recordTokenUsage(inp, gen, total, res.model_name || currentActiveModelName);
       }
       lastSpeedRecorded = res.tokens_per_sec > 0 ? Number(res.tokens_per_sec) : 0;
-      updateTokenActivityDisplay();
+      updateTokenActivityDisplay(total);
 
-      if (refTokenBadge) refTokenBadge.textContent = `${total} TOKENS`;
-      if (kvCacheSlots) kvCacheSlots.textContent = `${total} tokens`;
       if (decodingSpeed) decodingSpeed.textContent = res.tokens_per_sec > 0 ? `${spd} tok/s` : "-- tok/s";
       if (nnSpeed) nnSpeed.textContent = res.tokens_per_sec > 0 ? `${Math.round(res.tokens_per_sec)} tok/s` : "--";
       if (nnLatency) nnLatency.textContent = res.latency_ms > 0 ? `${res.latency_ms}ms` : "--";
@@ -7651,8 +7690,8 @@ jarvisNeural.onWakeWord(() => {
   setSystemState("listening");
 });
 
-// Boot gate: remains false until voice pipeline, TTS, and AI engine confirm readiness
-window.__jarvisBootReady = false;
+// Direct entry: no startup loading gate
+window.__jarvisBootReady = true;
 
 // -------------------------------------------------------------
 // AUTOMATIC READINESS PROBES & STARTUP GREETING
@@ -7722,65 +7761,29 @@ async function runStartupReadinessAndGreeting() {
     llm: false,
   };
 
-  const bootTitle = document.getElementById("jarvis-boot-title");
-  const bootSubtitle = document.getElementById("jarvis-boot-subtitle");
-
-  const bootStages = {
-    voice: "LOADING",
-    tts: "LOADING",
-    llm: "LOADING",
-    swarm: "LOADING",
-    context: "LOADING",
-  };
-
-  const renderBootLine = () => {
-    const activeLoading = [];
-    if (bootStages.voice === "LOADING") activeLoading.push("VOICE PIPELINE");
-    if (bootStages.tts === "LOADING") activeLoading.push("NEURAL TTS");
-    if (bootStages.llm === "LOADING") activeLoading.push("AI MODELS");
-    if (bootStages.swarm === "LOADING") activeLoading.push("AGENT SWARM");
-    if (bootStages.context === "LOADING") activeLoading.push("SYSTEM CONTEXT");
-
-    if (bootTitle) {
-      bootTitle.textContent = activeLoading.length > 0
-        ? `LOADING ${activeLoading[0]}...`
-        : "ALL SYSTEMS VERIFIED — STARTING JARVIS";
-    }
-    if (bootSubtitle) {
-      bootSubtitle.textContent =
-        `VOICE: ${bootStages.voice}  •  TTS: ${bootStages.tts}  •  AI MODELS: ${bootStages.llm}  •  AGENTS: ${bootStages.swarm}  •  CONTEXT: ${bootStages.context}`;
-    }
-  };
-  renderBootLine();
-
   let voiceListeningStarted = false;
   const maybeStartListening = () => {
-    if (!window.__jarvisBootReady) return;
     if (!voiceListeningStarted && readiness.mic && readiness.vad && readiness.stt && !voiceMutedByUser) {
       voiceListeningStarted = true;
       startTauriVoiceListener();
       startContinuousVoiceRecognition();
-      console.log("[Readiness] Mic, VAD, and STT confirmed — listening started after boot gate.");
+      console.log("[Readiness] Mic, VAD, and STT confirmed — listening started.");
     }
   };
 
-  // Run all probes & warm-ups in parallel (generous deadlines so everything is ready with zero delay once started)
+  // Run all probes & warm-ups in parallel in the background
   const voiceProbePromise = (async () => {
     const res = await probeEndpointWithDeadline("http://127.0.0.1:5007/probe", 15000);
     readiness.mic = Boolean(res?.mic?.ok);
     readiness.vad = Boolean(res?.vad?.ok);
     readiness.stt = Boolean(res?.stt?.ok);
-    const voiceOk = readiness.mic && readiness.vad && readiness.stt;
-    bootStages.voice = voiceOk ? "READY" : "STANDBY";
-    renderBootLine();
+    maybeStartListening();
     return res;
   })();
 
   const ttsProbePromise = (async () => {
     const res = await probeEndpointWithDeadline("http://127.0.0.1:5000/probe", 15000);
     readiness.tts = Boolean(res?.ok);
-    bootStages.tts = readiness.tts ? "READY" : "STANDBY";
-    renderBootLine();
     return res;
   })();
 
@@ -7804,8 +7807,6 @@ async function runStartupReadinessAndGreeting() {
       }
     }
     readiness.llm = Boolean(res?.ok);
-    bootStages.llm = readiness.llm ? "READY" : "STANDBY";
-    renderBootLine();
     return res;
   })();
 
@@ -7815,11 +7816,7 @@ async function runStartupReadinessAndGreeting() {
         invoke("swarm_get_state", { refresh: true }),
         new Promise((r) => setTimeout(r, 12000)),
       ]);
-      bootStages.swarm = "READY";
-    } catch (e) {
-      bootStages.swarm = "STANDBY";
-    }
-    renderBootLine();
+    } catch (e) {}
   })();
 
   const contextWarmupPromise = (async () => {
@@ -7836,11 +7833,7 @@ async function runStartupReadinessAndGreeting() {
         window.__jarvisCompleteCtxCache = ctxVal;
         window.__jarvisCompleteCtxAt = Date.now();
       }
-      bootStages.context = "READY";
-    } catch (e) {
-      bootStages.context = "STANDBY";
-    }
-    renderBootLine();
+    } catch (e) {}
   })();
 
   await Promise.allSettled([
@@ -7851,10 +7844,6 @@ async function runStartupReadinessAndGreeting() {
     contextWarmupPromise,
   ]);
 
-  // Automatic confirmation complete: unlock boot gate, reveal full HUD, then start listening & greet
-  renderBootLine();
-  window.__jarvisBootReady = true;
-  document.body.classList.remove("jarvis-booting");
   maybeStartListening();
 
   // Build honest status message based ONLY on passed probes
