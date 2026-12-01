@@ -1,7 +1,9 @@
 import asyncio
 import base64
+import json
 import logging
 import math
+import re
 import time
 from dataclasses import dataclass, field
 from typing import Any
@@ -27,6 +29,9 @@ class ModelCandidate:
     available: bool = True
     reasoning_score: float | None = None
     measured_speed: float = 0.0
+    tokens_used: int = 0
+    parameter_size: str = "--"
+    quantization: str = "--"
     failures: int = 0
     last_tested: float = 0.0
 
@@ -39,12 +44,12 @@ class ModelCandidate:
             "priority": priority,
             "context_window": _format_context(self.context_tokens),
             "context_length": self.context_tokens,
-            "tokens_used": 0,
+            "tokens_used": self.tokens_used,
             "speed_tok_s": round(self.measured_speed, 2),
             "latency_ms": round(self.probe_latency_ms),
             "is_active": active,
-            "parameter_size": "Dynamic",
-            "quantization": "Provider managed",
+            "parameter_size": self.parameter_size or "--",
+            "quantization": self.quantization or "--",
         }
 
 
@@ -53,7 +58,36 @@ def _format_context(tokens: int) -> str:
         return f"{tokens // 1_000_000}M"
     if tokens >= 1_000:
         return f"{round(tokens / 1_000)}K"
-    return str(tokens) if tokens else "Unknown"
+    return str(tokens) if tokens else "--"
+
+
+def _extract_param_size(model_id: str, details: dict[str, Any] | None = None) -> str:
+    if details:
+        reported = str(details.get("parameter_size") or "").strip()
+        if reported:
+            return reported.upper()
+    moe = re.search(r"(?:^|[-_/:])(\d+x\d+(?:\.\d+)?)\s*[bB](?:$|[-_/:])", model_id)
+    if moe:
+        return f"{moe.group(1).upper()}B"
+    match = re.search(r"(?:^|[-_/:])(\d+(?:\.\d+)?)\s*[bB](?:$|[-_/:])", model_id)
+    if match:
+        return f"{match.group(1)}B"
+    return "--"
+
+
+def _extract_quantization(model_id: str, details: dict[str, Any] | None = None) -> str:
+    if details:
+        reported = str(details.get("quantization_level") or "").strip()
+        if reported:
+            return reported.upper()
+    match = re.search(
+        r"(?:^|[-_/:])(fp8|fp16|bf16|int8|int4|q[2-8]_[0-9k_m]+|awq|gptq|gguf)(?:$|[-_/:])",
+        model_id,
+        re.IGNORECASE,
+    )
+    if match:
+        return match.group(1).upper()
+    return "--"
 
 
 def _positive_int(*values: Any) -> int:
@@ -145,7 +179,7 @@ class DynamicModelSelector:
         async with self._refresh_lock:
             if not force and self._catalog and time.monotonic() - self._catalog_at < 30:
                 return list(self._catalog)
-            timeout = aiohttp.ClientTimeout(total=5)
+            timeout = aiohttp.ClientTimeout(total=10)
             async with aiohttp.ClientSession(timeout=timeout) as session:
                 tasks = [
                     self._discover_openai(session, spec)
@@ -178,9 +212,14 @@ class DynamicModelSelector:
                 if old:
                     candidate.reasoning_score = old.reasoning_score
                     candidate.measured_speed = old.measured_speed
+                    candidate.probe_latency_ms = old.probe_latency_ms
+                    candidate.tokens_used = old.tokens_used
                     candidate.failures = old.failures
                     candidate.last_tested = old.last_tested
                     candidate.available = old.available or now - old.last_tested >= 900
+            if not catalog and self._catalog:
+                logger.warning("Model discovery returned empty catalog; preserving %d cached models", len(self._catalog))
+                return list(self._catalog)
             self._catalog = catalog
             self._catalog_at = time.monotonic()
             return list(catalog)
@@ -195,13 +234,11 @@ class DynamicModelSelector:
             headers["Authorization"] = f"Bearer {spec['api_key']}"
         else:
             headers[spec["auth_header"]] = spec["api_key"]
-        started = time.perf_counter()
         async with session.get(f"{spec['base_url']}/models", headers=headers) as response:
             if response.status >= 400:
                 logger.info("%s model catalog returned HTTP %s", spec["provider"], response.status)
                 return []
             payload = await response.json()
-        elapsed = (time.perf_counter() - started) * 1000
         entries = payload.get("data", payload.get("models", [])) if isinstance(payload, dict) else []
         candidates = []
         for entry in entries if isinstance(entries, list) else []:
@@ -226,9 +263,11 @@ class DynamicModelSelector:
                     entry.get("context_length"),
                     entry.get("context_window"),
                     entry.get("input_token_limit"),
+                    entry.get("max_model_len"),
                 ),
                 capabilities=caps,
-                probe_latency_ms=elapsed,
+                parameter_size=_extract_param_size(clean_id),
+                quantization=_extract_quantization(clean_id),
             ))
         return candidates
 
@@ -237,12 +276,10 @@ class DynamicModelSelector:
         session: aiohttp.ClientSession,
         spec: dict[str, str],
     ) -> list[ModelCandidate]:
-        started = time.perf_counter()
         async with session.get(f"{spec['base_url']}/api/tags") as response:
             if response.status >= 400:
                 return []
             payload = await response.json()
-        elapsed = (time.perf_counter() - started) * 1000
         candidates = []
         for entry in payload.get("models", []):
             if not isinstance(entry, dict):
@@ -250,9 +287,10 @@ class DynamicModelSelector:
             model_id = entry.get("model") or entry.get("name")
             if not isinstance(model_id, str) or not model_id.strip():
                 continue
+            clean_id = model_id.strip()
             details = entry.get("details") or {}
             candidates.append(ModelCandidate(
-                id=model_id.strip(),
+                id=clean_id,
                 provider=spec["provider"],
                 transport="ollama",
                 base_url=spec["base_url"],
@@ -263,7 +301,8 @@ class DynamicModelSelector:
                 ),
                 capabilities={str(cap).lower() for cap in entry.get("capabilities", [])}
                 if isinstance(entry.get("capabilities"), list) else None,
-                probe_latency_ms=elapsed,
+                parameter_size=_extract_param_size(clean_id, details),
+                quantization=_extract_quantization(clean_id, details),
             ))
         return candidates
 
@@ -322,22 +361,23 @@ class DynamicModelSelector:
         if not force and candidate.last_tested and now - candidate.last_tested < 300:
             return candidate.available
         async with self._probe_lock:
-            started = time.perf_counter()
             try:
-                result = await self._generate(
+                result = await self._generate_stream(
                     candidate,
-                    [{"role": "user", "content": "Calculate 19 multiplied by 23. Reply with only the integer."}],
-                    max_tokens=24,
+                    [{"role": "user", "content": "Calculate 19 multiplied by 23. State the integer and explain your step briefly."}],
+                    max_tokens=48,
                     temperature=0,
-                    timeout_s=6.0,
+                    timeout_s=8.0,
                 )
-                elapsed_s = max(time.perf_counter() - started, 0.001)
                 raw_text = result.get("text", "")
                 answer = "".join(raw_text.split())
-                out_tokens = result.get("completion_tokens") or self._estimated_tokens(raw_text)
                 candidate.reasoning_score = 1.0 if "437" in answer else (0.6 if answer else 0.0)
-                candidate.probe_latency_ms = elapsed_s * 1000
-                candidate.measured_speed = out_tokens / elapsed_s if answer else 0.0
+                if result.get("ttft_ms", 0.0) > 0:
+                    candidate.probe_latency_ms = result["ttft_ms"]
+                elif result.get("latency_ms", 0.0) > 0:
+                    candidate.probe_latency_ms = result["latency_ms"]
+                if result.get("speed_tok_s", 0.0) > 0:
+                    candidate.measured_speed = result["speed_tok_s"]
                 candidate.available = bool(answer)
                 if candidate.available:
                     candidate.failures = 0
@@ -347,9 +387,14 @@ class DynamicModelSelector:
                 logger.info("Model capability probe failed for %s (%s): %s", candidate.id, candidate.provider, exc)
                 is_permanent = any(code in err_str for code in (
                     "HTTP 402", "HTTP 403", "HTTP 404", "HTTP 503",
-                    "paid balance", "model_not_found", "free_quota_daily",
+                    "paid balance", "model_not_found",
                 ))
-                is_rate_limit = ("429" in err_str or "rate_limited" in err_str.lower()) and not is_permanent
+                is_rate_limit = (
+                    "429" in err_str
+                    or "rate_limited" in err_str.lower()
+                    or "daily_limit_free" in err_str
+                    or "free_quota_daily" in err_str
+                ) and not is_permanent
                 if is_rate_limit:
                     candidate.failures += 1
                     candidate.reasoning_score = candidate.reasoning_score or 0.25
@@ -360,6 +405,133 @@ class DynamicModelSelector:
                 candidate.failures += 2 if is_permanent else 1
                 candidate.last_tested = now
         return candidate.available
+
+    async def _generate_stream(
+        self,
+        candidate: ModelCandidate,
+        messages: list[dict[str, Any]],
+        *,
+        max_tokens: int,
+        temperature: float,
+        timeout_s: float = 12.0,
+    ) -> dict[str, Any]:
+        timeout = aiohttp.ClientTimeout(total=timeout_s)
+        headers = {}
+        if candidate.auth_header == "Authorization":
+            headers["Authorization"] = f"Bearer {candidate.api_key}"
+        elif candidate.auth_header:
+            headers[candidate.auth_header] = candidate.api_key
+
+        started = time.perf_counter()
+        first_token_at: float | None = None
+        chunks: list[str] = []
+        prompt_tokens = 0
+        completion_tokens = 0
+
+        async with aiohttp.ClientSession(timeout=timeout) as session:
+            if candidate.transport == "openai":
+                async with session.post(
+                    f"{candidate.base_url}/chat/completions",
+                    headers=headers,
+                    json={
+                        "model": candidate.id,
+                        "messages": messages,
+                        "max_tokens": max_tokens,
+                        "temperature": temperature,
+                        "stream": True,
+                        "stream_options": {"include_usage": True},
+                    },
+                ) as response:
+                    if response.status >= 400:
+                        payload = await response.text()
+                        raise RuntimeError(f"HTTP {response.status}: {payload[:300]}")
+                    ctype = response.headers.get("Content-Type", "")
+                    if "text/event-stream" not in ctype.lower():
+                        payload = await response.json()
+                        elapsed_s = max(time.perf_counter() - started, 0.001)
+                        text = payload.get("choices", [{}])[0].get("message", {}).get("content", "") or ""
+                        usage = payload.get("usage", {})
+                        out_tok = _positive_int(usage.get("completion_tokens")) or self._estimated_tokens(text)
+                        return {
+                            "text": text,
+                            "prompt_tokens": _positive_int(usage.get("prompt_tokens")),
+                            "completion_tokens": out_tok,
+                            "ttft_ms": elapsed_s * 1000,
+                            "latency_ms": elapsed_s * 1000,
+                            "speed_tok_s": (out_tok / elapsed_s) if text else 0.0,
+                        }
+                    async for raw_line in response.content:
+                        line = raw_line.decode("utf-8", errors="ignore").strip()
+                        if not line.startswith("data:"):
+                            continue
+                        data_str = line[5:].strip()
+                        if data_str == "[DONE]":
+                            break
+                        try:
+                            pkt = json.loads(data_str)
+                        except Exception:
+                            continue
+                        usage = pkt.get("usage")
+                        if isinstance(usage, dict):
+                            prompt_tokens = _positive_int(usage.get("prompt_tokens"), prompt_tokens)
+                            completion_tokens = _positive_int(usage.get("completion_tokens"), completion_tokens)
+                        delta = (pkt.get("choices") or [{}])[0].get("delta", {})
+                        tok = delta.get("content") or delta.get("reasoning_content") or ""
+                        if tok:
+                            if first_token_at is None:
+                                first_token_at = time.perf_counter()
+                            chunks.append(tok)
+            else:
+                async with session.post(
+                    f"{candidate.base_url}/api/chat",
+                    json={
+                        "model": candidate.id,
+                        "messages": messages,
+                        "stream": True,
+                        "options": {"num_predict": max_tokens, "temperature": temperature},
+                        "keep_alive": -1,
+                    },
+                ) as response:
+                    if response.status >= 400:
+                        payload = await response.text()
+                        raise RuntimeError(f"HTTP {response.status}: {payload[:300]}")
+                    async for raw_line in response.content:
+                        line = raw_line.decode("utf-8", errors="ignore").strip()
+                        if not line:
+                            continue
+                        try:
+                            pkt = json.loads(line)
+                        except Exception:
+                            continue
+                        tok = pkt.get("message", {}).get("content", "")
+                        if tok:
+                            if first_token_at is None:
+                                first_token_at = time.perf_counter()
+                            chunks.append(tok)
+                        if pkt.get("done"):
+                            prompt_tokens = _positive_int(pkt.get("prompt_eval_count"), prompt_tokens)
+                            completion_tokens = _positive_int(pkt.get("eval_count"), completion_tokens)
+                            break
+
+        ended = time.perf_counter()
+        text = "".join(chunks)
+        out_tok = completion_tokens or (self._estimated_tokens(text) if text else 0)
+        ttft_ms = ((first_token_at - started) * 1000) if first_token_at else ((ended - started) * 1000)
+        decode_s = (ended - first_token_at) if first_token_at else (ended - started)
+        if out_tok >= 3 and decode_s > 0.02:
+            speed = (out_tok - 1) / decode_s
+        elif text:
+            speed = out_tok / max(ended - started, 0.001)
+        else:
+            speed = 0.0
+        return {
+            "text": text,
+            "prompt_tokens": prompt_tokens,
+            "completion_tokens": out_tok,
+            "ttft_ms": ttft_ms,
+            "latency_ms": (ended - started) * 1000,
+            "speed_tok_s": speed,
+        }
 
     async def _generate(
         self,
@@ -498,9 +670,15 @@ class DynamicModelSelector:
                 if not text:
                     raise RuntimeError("Model returned empty output")
                 elapsed = max(time.perf_counter() - started, 0.001)
+                prompt_tokens = result.get("prompt_tokens") or self._estimated_tokens(
+                    "\n".join(str(m.get("content", "")) for m in messages)
+                )
                 output_tokens = result.get("completion_tokens") or self._estimated_tokens(text)
-                candidate.measured_speed = output_tokens / elapsed
-                candidate.probe_latency_ms = elapsed * 1000
+                candidate.tokens_used += prompt_tokens + output_tokens
+                if output_tokens >= 6 or candidate.measured_speed <= 0:
+                    candidate.measured_speed = output_tokens / elapsed
+                if candidate.probe_latency_ms <= 0:
+                    candidate.probe_latency_ms = elapsed * 1000
                 candidate.failures = 0
                 candidate.available = True
                 self._catalog_at = 0
@@ -520,7 +698,12 @@ class DynamicModelSelector:
                 logger.warning("Selected model failed; attempting next suitable candidate: %s", exc)
         raise RuntimeError("All suitable discovered models failed: " + "; ".join(errors))
 
-    async def benchmark_top_models(self, force: bool = False, target_count: int = 5) -> None:
+    async def benchmark_top_models(
+        self,
+        force: bool = False,
+        target_count: int = 5,
+        time_budget_s: float = 5.0,
+    ) -> None:
         now = time.monotonic()
         if not force and self._benchmarked_at and now - self._benchmarked_at < 300:
             return
@@ -528,6 +711,7 @@ class DynamicModelSelector:
             now = time.monotonic()
             if not force and self._benchmarked_at and now - self._benchmarked_at < 300:
                 return
+            started = time.monotonic()
             catalog = await self.discover(force=force)
             if not catalog:
                 return
@@ -536,28 +720,46 @@ class DynamicModelSelector:
                 key=lambda c: (_voice_suitability_bonus(c), -(c.failures)),
                 reverse=True,
             )
-            verified_count = sum(1 for c in ordered if c.last_tested > 0 and c.available and c.measured_speed > 0)
+            verified_count = 0 if force else sum(
+                1 for c in ordered if c.last_tested > 0 and c.available and c.measured_speed > 0
+            )
             to_probe = [
                 c for c in ordered
                 if force or not c.last_tested or (time.monotonic() - c.last_tested) >= 300
-            ][:12]
+            ][:10]
+            consecutive_failures = 0
             for candidate in to_probe:
                 if verified_count >= target_count:
+                    break
+                if time.monotonic() - started >= time_budget_s:
                     break
                 ok = await self._probe(candidate, force=force)
                 if ok:
                     verified_count += 1
-                await asyncio.sleep(0.35 if ok else 0.6)
+                    consecutive_failures = 0
+                else:
+                    consecutive_failures += 1
+                    if consecutive_failures >= 3 and verified_count == 0:
+                        break
+                await asyncio.sleep(0.25 if ok else 0.35)
             self._benchmarked_at = time.monotonic()
 
     async def ranked_models(self, force: bool = False, limit: int = 5) -> list[dict[str, Any]]:
-        await self.benchmark_top_models(force=force, target_count=limit)
         catalog = list(self._catalog)
-        if not catalog:
-            catalog = await self.discover(force=False)
+        if not catalog or force:
+            catalog = await self.discover(force=force)
+        if force:
+            await self.benchmark_top_models(force=True, target_count=limit, time_budget_s=5.0)
+            catalog = list(self._catalog) or catalog
+        elif not self._benchmarked_at or (time.monotonic() - self._benchmarked_at) >= 300:
+            if not self._benchmark_lock.locked():
+                asyncio.create_task(self.benchmark_top_models(force=False, target_count=limit, time_budget_s=5.0))
         pool = [c for c in catalog if c.available]
+        if not pool and catalog:
+            pool = list(catalog)
         pool.sort(
             key=lambda item: (
+                1 if item.available else 0,
                 1 if (item.measured_speed > 0 and (item.reasoning_score or 0) > 0) else 0,
                 self._score(item, {"voice"}, 1),
             ),

@@ -3989,7 +3989,14 @@ function renderAvailableModelsRoster(models) {
   const modelRosterPill = document.getElementById("model-roster-pill");
   if (!modelsList) return;
 
-  const top5 = Array.isArray(models) ? models.slice(0, 5) : [];
+  const incoming = Array.isArray(models) ? models.slice(0, 5) : [];
+  if (incoming.length === 0 && Array.isArray(window.__jarvisLastValidModels) && window.__jarvisLastValidModels.length > 0) {
+    return;
+  }
+  const top5 = incoming;
+  if (top5.length > 0) {
+    window.__jarvisLastValidModels = top5;
+  }
   window.__jarvisTopModels = top5;
 
   modelsList.innerHTML = "";
@@ -4022,12 +4029,12 @@ function renderAvailableModelsRoster(models) {
     const badgeClass = isPrimary ? "badge-active" : "badge-local";
     const statusText = isPrimary ? "VOICE PRIMARY" : (m.status || "ONLINE");
 
-    const spdDisplay = m.speed_tok_s > 0 ? `${Math.round(m.speed_tok_s)} tok/s` : "--";
+    const spdDisplay = m.speed_tok_s >= 1
+      ? `${Math.round(m.speed_tok_s)} tok/s`
+      : (m.speed_tok_s > 0 ? `${m.speed_tok_s.toFixed(1)} tok/s` : "--");
     const latDisplay = m.latency_ms > 0 ? `${m.latency_ms}ms` : "--";
     const usedDisplay = m.tokens_used > 0 ? m.tokens_used.toLocaleString() : "0";
-    const tierTag = m.provider.includes("LOCAL")
-      ? "LOCAL"
-      : (isPrimary ? "SYS+AGENT" : `${m.priority || idx + 1}TH`);
+    const ctxDisplay = (m.context_window && m.context_window !== "Unknown") ? m.context_window : "--";
 
     card.innerHTML = `
       <div class="model-item-top">
@@ -4038,8 +4045,7 @@ function renderAvailableModelsRoster(models) {
         <span class="model-badge ${badgeClass}">${statusText}</span>
       </div>
       <div class="model-item-sub">
-        <span>TIER: <b>${tierTag}</b></span>
-        <span>CTX: <b>${m.context_window || "Provider"}</b></span>
+        <span>CTX: <b>${ctxDisplay}</b></span>
         <span>USED: <b>${usedDisplay}</b></span>
         <span>SPD: <b>${spdDisplay}</b></span>
         <span>LAT: <b>${latDisplay}</b></span>
@@ -4062,15 +4068,15 @@ function syncNeuralAndTokenFromModel(activeEntry, mm) {
     modelNameLabel.textContent = formatCleanModelName(currentActiveModelName);
   }
   if (nnParams) {
-    nnParams.textContent = (activeEntry && activeEntry.parameter_size) || (mm && mm.parameter_size) || "Dynamic";
+    nnParams.textContent = (activeEntry && activeEntry.parameter_size) || (mm && mm.parameter_size) || "--";
   }
   if (nnQuant) {
-    nnQuant.textContent = (activeEntry && activeEntry.quantization) || (mm && mm.quantization) || "Provider managed";
+    nnQuant.textContent = (activeEntry && activeEntry.quantization) || (mm && mm.quantization) || "--";
   }
   const ctxLen = (mm && mm.context_length) || 0;
   const ctxDisplay = ctxLen > 0
-    ? (ctxLen >= 1024 ? `${Math.round(ctxLen / 1024)}K` : `${ctxLen}`)
-    : ((activeEntry && activeEntry.context_window && activeEntry.context_window !== "Unknown") ? activeEntry.context_window : "Provider");
+    ? (ctxLen >= 1000000 ? `${Math.round(ctxLen / 1000000)}M` : (ctxLen >= 1000 ? `${Math.round(ctxLen / 1000)}K` : `${ctxLen}`))
+    : ((activeEntry && activeEntry.context_window && activeEntry.context_window !== "Unknown") ? activeEntry.context_window : "--");
   if (nnCtx) nnCtx.textContent = ctxDisplay;
 
   const activeSpd = (mm && mm.eval_tokens_per_sec > 0 ? mm.eval_tokens_per_sec : 0)
@@ -4079,7 +4085,11 @@ function syncNeuralAndTokenFromModel(activeEntry, mm) {
   if (activeSpd > 0) {
     lastSpeedRecorded = activeSpd;
   }
-  if (nnSpeed) nnSpeed.textContent = activeSpd > 0 ? `${Math.round(activeSpd)} tok/s` : "--";
+  if (nnSpeed) {
+    nnSpeed.textContent = activeSpd >= 1
+      ? `${Math.round(activeSpd)} tok/s`
+      : (activeSpd > 0 ? `${activeSpd.toFixed(1)} tok/s` : "--");
+  }
 
   const activeLat = (mm && mm.last_latency_ms > 0 ? mm.last_latency_ms : 0)
     || (activeEntry && activeEntry.latency_ms > 0 ? activeEntry.latency_ms : 0);

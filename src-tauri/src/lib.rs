@@ -2362,8 +2362,8 @@ impl Default for ModelMetrics {
     fn default() -> Self {
         Self {
             name: "Dynamic selection".to_string(),
-            parameter_size: "Unknown".to_string(),
-            quantization: "Provider managed".to_string(),
+            parameter_size: "--".to_string(),
+            quantization: "--".to_string(),
             context_length: 0,
             memory_mb: 0.0,
             eval_tokens_per_sec: 0.0,
@@ -2401,6 +2401,7 @@ pub struct DiscoveredModelEntry {
     pub context_length: u32,
     pub parameter_size: String,
     pub quantization: String,
+    pub tokens_used: u64,
     pub probe_latency_ms: u128,
     pub probe_speed_tok_s: f32,
 }
@@ -2434,8 +2435,18 @@ async fn invalidate_model_catalog_cache() {
 }
 
 fn infer_param_size(id: &str) -> String {
-    let _ = id;
-    "Provider reported".to_string()
+    for part in id.split(|c: char| !c.is_ascii_alphanumeric() && c != '.') {
+        let lower = part.to_ascii_lowercase();
+        if let Some(num) = lower.strip_suffix('b') {
+            if !num.is_empty()
+                && num.chars().all(|ch| ch.is_ascii_digit() || ch == '.' || ch == 'x')
+                && num.chars().any(|ch| ch.is_ascii_digit())
+            {
+                return format!("{}B", num.to_ascii_uppercase());
+            }
+        }
+    }
+    "--".to_string()
 }
 
 async fn discover_models_dynamic(force_refresh: bool) -> Vec<DiscoveredModelEntry> {
@@ -2494,10 +2505,11 @@ async fn discover_models_dynamic(force_refresh: bool) -> Vec<DiscoveredModelEntr
                 display_name: model["display_name"].as_str().unwrap_or(id).to_string(),
                 provider: model["provider"].as_str().unwrap_or("Unknown provider").to_string(),
                 status: model["status"].as_str().unwrap_or("UNKNOWN").to_string(),
-                context_window: model["context_window"].as_str().unwrap_or("Unknown").to_string(),
+                context_window: model["context_window"].as_str().unwrap_or("--").to_string(),
                 context_length,
-                parameter_size: model["parameter_size"].as_str().unwrap_or("Dynamic").to_string(),
-                quantization: model["quantization"].as_str().unwrap_or("Provider managed").to_string(),
+                parameter_size: model["parameter_size"].as_str().unwrap_or("--").to_string(),
+                quantization: model["quantization"].as_str().unwrap_or("--").to_string(),
+                tokens_used: model["tokens_used"].as_u64().unwrap_or(0),
                 probe_latency_ms: model["latency_ms"].as_u64().unwrap_or(0) as u128,
                 probe_speed_tok_s: model["speed_tok_s"].as_f64().unwrap_or(0.0) as f32,
             })
@@ -2505,6 +2517,9 @@ async fn discover_models_dynamic(force_refresh: bool) -> Vec<DiscoveredModelEntr
         .collect::<Vec<_>>();
 
     let mut guard = get_catalog_cache().lock().await;
+    if models.is_empty() && !guard.models.is_empty() {
+        return guard.models.clone();
+    }
     guard.models = models.clone();
     guard.last_fetched = if models.is_empty() { None } else { Some(Instant::now()) };
     models
@@ -8863,14 +8878,22 @@ async fn get_system_telemetry(state: tauri::State<'_, AppState>) -> Result<Syste
     let model_metrics = {
         let mut mm = state.model_metrics.lock().map_err(|e| e.to_string())?;
         if let Some(top_active) = available_models.iter().find(|m| m.is_active) {
+            let same_model = mm.name == top_active.display_name || mm.name == top_active.id;
             mm.name = top_active.display_name.clone();
-            mm.eval_tokens_per_sec = top_active.speed_tok_s;
-            mm.last_latency_ms = top_active.latency_ms;
-            mm.context_length = discovered
+            if top_active.speed_tok_s > 0.0 || !same_model {
+                mm.eval_tokens_per_sec = top_active.speed_tok_s;
+            }
+            if top_active.latency_ms > 0 || !same_model {
+                mm.last_latency_ms = top_active.latency_ms;
+            }
+            let ctx_len = discovered
                 .iter()
                 .find(|d| d.id == top_active.id)
                 .map(|d| d.context_length)
                 .unwrap_or(0);
+            if ctx_len > 0 || !same_model {
+                mm.context_length = ctx_len;
+            }
             mm.parameter_size = top_active.parameter_size.clone();
             mm.quantization = top_active.quantization.clone();
             mm.is_loaded = true;
@@ -8946,7 +8969,7 @@ fn build_filtered_models(
                 status: if is_act { "ACTIVE" } else { model.status.as_str() }.to_string(),
                 priority: (index + 1) as u32,
                 context_window: model.context_window.clone(),
-                tokens_used: stats.tokens_used,
+                tokens_used: stats.tokens_used.max(model.tokens_used),
                 speed_tok_s: speed,
                 latency_ms: latency,
                 is_active: is_act,
@@ -9004,7 +9027,13 @@ async fn refresh_ai_models(state: tauri::State<'_, AppState>) -> Result<Vec<Avai
     if let Ok(mut stats) = state.model_stats.lock() {
         for d in &discovered {
             let entry = stats.entry(d.id.clone()).or_default();
-            entry.latency_ms = d.probe_latency_ms;
+            if d.probe_latency_ms > 0 {
+                entry.latency_ms = d.probe_latency_ms;
+            }
+            if d.probe_speed_tok_s > 0.0 {
+                entry.speed_tok_s = d.probe_speed_tok_s;
+            }
+            entry.tokens_used = entry.tokens_used.max(d.tokens_used);
         }
     }
     let stats_map = state.model_stats.lock().map(|m| m.clone()).unwrap_or_default();
@@ -9815,10 +9844,11 @@ mod tests {
             display_name: id.to_uppercase(),
             provider: prov.to_string(),
             status: status.to_string(),
-            context_window: "Unknown".to_string(),
+            context_window: "--".to_string(),
             context_length: 0,
-            parameter_size: "Provider reported".to_string(),
-            quantization: "Provider managed".to_string(),
+            parameter_size: "--".to_string(),
+            quantization: "--".to_string(),
+            tokens_used: 0,
             probe_latency_ms: lat,
             probe_speed_tok_s: 0.0,
         };
