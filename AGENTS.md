@@ -107,6 +107,14 @@ flowchart LR
 * **Locations:** [`core/skills_registry.py`](file:///C:/Users/Chowdary/Desktop/Project/Jarvis/core/skills_registry.py), [`skills/`](file:///C:/Users/Chowdary/Desktop/Project/Jarvis/skills/), [`tools/playwright_browser.py`](file:///C:/Users/Chowdary/Desktop/Project/Jarvis/tools/playwright_browser.py), [`tools/dev_tools.py`](file:///C:/Users/Chowdary/Desktop/Project/Jarvis/tools/dev_tools.py)
 * **Responsibility:** Hot-loads custom JSON macros from `skills/`, exposes persistent Chromium Playwright automation on port `5006`, and runs developer environment diagnostics.
 
+### Legal Department Agent Definitions
+
+The Legal department has three dedicated agent definitions in [`agents/legal/`](file:///C:/Users/Chowdary/Desktop/Project/Jarvis/agents/legal/):
+
+* [`High Court Case`](file:///C:/Users/Chowdary/Desktop/Project/Jarvis/agents/legal/high-court-case.md) (`LEG-01`)
+* [`Tirupati Court Case`](file:///C:/Users/Chowdary/Desktop/Project/Jarvis/agents/legal/tirupati-court-case.md) (`LEG-02`)
+* [`Company Policies`](file:///C:/Users/Chowdary/Desktop/Project/Jarvis/agents/legal/company-policies.md) (`LEG-03`)
+
 ---
 
 ## 🎯 4. Optional Local Provider Ranking
