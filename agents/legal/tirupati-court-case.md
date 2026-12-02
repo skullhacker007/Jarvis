@@ -18,4 +18,4 @@ Manages Tirupati court case information, local court proceedings, hearing schedu
 
 ## Primary Module
 
-`memory/rag_engine.py`
+`agents/legal/tirupati_court_case.py`

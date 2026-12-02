@@ -199,9 +199,9 @@ DEFAULT_AGENTS = [
     ("BIZ-02", "Proposal & Pitch Lead", "sales", "core/task_planner.py", ""),
     ("BIZ-03", "Client & Partner CRM", "sales", "core/context.py", ""),
     # Legal (3)
-    ("LEG-01", "High Court Case", "legal", "core/task_planner.py", ""),
-    ("LEG-02", "Tirupati Court Case", "legal", "memory/rag_engine.py", ""),
-    ("LEG-03", "Company Policies", "legal", "core/llm_client.py", ""),
+    ("LEG-01", "High Court Case", "legal", "agents/legal/high_court_case.py", ""),
+    ("LEG-02", "Tirupati Court Case", "legal", "agents/legal/tirupati_court_case.py", ""),
+    ("LEG-03", "Company Policies", "legal", "agents/legal/company_policies.py", ""),
     # Finance (3)
     ("FIN-01", "Budget & Cost Controller", "finance", "core/swarm_engine.py", ""),
     ("FIN-02", "Billing & Invoice Ops", "finance", "core/task_planner.py", ""),

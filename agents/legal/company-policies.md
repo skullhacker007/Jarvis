@@ -18,4 +18,4 @@ Manages company policy information, policy interpretation, internal compliance g
 
 ## Primary Module
 
-`core/llm_client.py`
+`agents/legal/company_policies.py`

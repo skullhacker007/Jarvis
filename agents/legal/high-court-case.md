@@ -18,4 +18,4 @@ Manages High Court case information, proceedings, hearings, deadlines, documents
 
 ## Primary Module
 
-`core/task_planner.py`
+`agents/legal/high_court_case.py`
