@@ -13,11 +13,26 @@ from core.telemetry import PipelineTelemetry
 from core.speculative import SpeculativeTurnAgent
 from core.task_planner import TaskPlanner
 from core.skills_registry import SkillsRegistry, CustomSkill
-from core.swarm_engine import SwarmEngine
+from core.swarm_engine import DEFAULT_AGENTS, SwarmEngine
 from voice.tts_piper import PiperTTSFallback
 
 
 class TestCoreModules(unittest.TestCase):
+    def test_legal_department_agent_roster(self):
+        legal_agents = [
+            (code, name)
+            for code, name, dept_id, _module_path, _model in DEFAULT_AGENTS
+            if dept_id == "legal"
+        ]
+        self.assertEqual(
+            legal_agents,
+            [
+                ("LEG-01", "High Court Case"),
+                ("LEG-02", "Tirupati Court Case"),
+                ("LEG-03", "Company Policies"),
+            ],
+        )
+
     def test_piper_fallback_uses_configured_runtime_paths(self):
         with tempfile.TemporaryDirectory() as root:
             root_path = Path(root)

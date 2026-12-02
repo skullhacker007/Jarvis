@@ -199,9 +199,9 @@ DEFAULT_AGENTS = [
     ("BIZ-02", "Proposal & Pitch Lead", "sales", "core/task_planner.py", ""),
     ("BIZ-03", "Client & Partner CRM", "sales", "core/context.py", ""),
     # Legal (3)
-    ("LEG-01", "Contract & NDA Counsel", "legal", "core/llm_client.py", ""),
-    ("LEG-02", "Compliance & Policy Audit", "legal", "src-tauri/src/permissions.rs", ""),
-    ("LEG-03", "IP & Licensing Steward", "legal", "core/skills_registry.py", ""),
+    ("LEG-01", "High Court Case", "legal", "core/task_planner.py", ""),
+    ("LEG-02", "Tirupati Court Case", "legal", "memory/rag_engine.py", ""),
+    ("LEG-03", "Company Policies", "legal", "core/llm_client.py", ""),
     # Finance (3)
     ("FIN-01", "Budget & Cost Controller", "finance", "core/swarm_engine.py", ""),
     ("FIN-02", "Billing & Invoice Ops", "finance", "core/task_planner.py", ""),
@@ -317,11 +317,11 @@ class SwarmEngine:
                 )
             else:
                 # Sync agent roster names & allotted models with DEFAULT_AGENTS
-                for idx, (_code, name, _dept_id, _mod_path, model) in enumerate(DEFAULT_AGENTS, start=1):
+                for idx, (_code, name, _dept_id, mod_path, model) in enumerate(DEFAULT_AGENTS, start=1):
                     aid = f"agent-{idx:02d}"
                     conn.execute(
-                        "UPDATE agents SET name = ?, model = ? WHERE id = ?",
-                        (name, model, aid),
+                        "UPDATE agents SET name = ?, module_path = ?, model = ? WHERE id = ?",
+                        (name, mod_path, model, aid),
                     )
 
     def _log_activity(self, conn: sqlite3.Connection, actor: str, event_type: str, message: str):

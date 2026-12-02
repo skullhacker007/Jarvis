@@ -76,9 +76,9 @@ const DEFAULT_AGENTS: &[AgentDef] = &[
     AgentDef { code: "BIZ-02", name: "Proposal & Pitch Lead", dept_id: "sales", module_path: "core/task_planner.py" },
     AgentDef { code: "BIZ-03", name: "Client & Partner CRM", dept_id: "sales", module_path: "core/context.py" },
     // Legal (3)
-    AgentDef { code: "LEG-01", name: "Contract & NDA Counsel", dept_id: "legal", module_path: "core/llm_client.py" },
-    AgentDef { code: "LEG-02", name: "Compliance & Policy Audit", dept_id: "legal", module_path: "src-tauri/src/permissions.rs" },
-    AgentDef { code: "LEG-03", name: "IP & Licensing Steward", dept_id: "legal", module_path: "core/skills_registry.py" },
+    AgentDef { code: "LEG-01", name: "High Court Case", dept_id: "legal", module_path: "core/task_planner.py" },
+    AgentDef { code: "LEG-02", name: "Tirupati Court Case", dept_id: "legal", module_path: "memory/rag_engine.py" },
+    AgentDef { code: "LEG-03", name: "Company Policies", dept_id: "legal", module_path: "core/llm_client.py" },
     // Finance (3)
     AgentDef { code: "FIN-01", name: "Budget & Cost Controller", dept_id: "finance", module_path: "src-tauri/src/swarm.rs" },
     AgentDef { code: "FIN-02", name: "Billing & Invoice Ops", dept_id: "finance", module_path: "core/task_planner.py" },
