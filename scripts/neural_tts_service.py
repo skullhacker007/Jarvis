@@ -47,31 +47,12 @@ kokoro_model_path = next((p for p in MODEL_CANDIDATES if p and os.path.exists(p)
 kokoro_voices_path = next((p for p in VOICES_CANDIDATES if p and os.path.exists(p)), None)
 piper_model_path = next((p for p in PIPER_MODEL_CANDIDATES if p and os.path.exists(p)), None)
 
-DEFAULT_KOKORO_VOICE = os.getenv("JARVIS_KOKORO_VOICE", "bm_george")
+DEFAULT_KOKORO_VOICE = "bm_george"
 KOKORO_VOICE_MAP = {
     "jarvis": DEFAULT_KOKORO_VOICE,
-    "adam": "am_adam",
-    "am_adam": "am_adam",
     "default": DEFAULT_KOKORO_VOICE,
-    "george": "bm_george",
-    "bm_george": "bm_george",
-    "paul": "bm_george",
-    "lewis": "bm_lewis",
-    "bm_lewis": "bm_lewis",
-    "michael": "am_michael",
-    "am_michael": "am_michael",
-    "nicole": "af_nicole",
-    "af_nicole": "af_nicole",
-    "bella": "af_bella",
-    "af_bella": "af_bella",
-    "sarah": "af_sarah",
-    "af_sarah": "af_sarah",
-    "sky": "af_sky",
-    "af_sky": "af_sky",
-    "emma": "bf_emma",
-    "bf_emma": "bf_emma",
-    "isabella": "bf_isabella",
-    "bf_isabella": "bf_isabella",
+    "george": DEFAULT_KOKORO_VOICE,
+    "bm_george": DEFAULT_KOKORO_VOICE,
 }
 
 kokoro_engine = None
@@ -79,33 +60,16 @@ kokoro_available = False
 if os.getenv("JARVIS_DISABLE_KOKORO", "0") != "1" and kokoro_model_path and kokoro_voices_path:
     try:
         from kokoro_onnx import Kokoro
-        print(f"[Neural TTS] Initializing Kokoro ONNX from {kokoro_model_path} (threads={_CPU_THREADS})...", flush=True)
+        print(f"[Neural TTS] Initializing Kokoro ONNX (bm_george) from {kokoro_model_path} (threads={_CPU_THREADS})...", flush=True)
         kokoro_engine = Kokoro(kokoro_model_path, kokoro_voices_path)
         kokoro_available = True
-        print(f"[Neural TTS] Kokoro ONNX loaded successfully.", flush=True)
+        print("[Neural TTS] Kokoro ONNX (bm_george) loaded successfully.", flush=True)
     except Exception as e:
         print(f"[Neural TTS Warning] Failed to load Kokoro ONNX ({e}).", file=sys.stderr, flush=True)
 
 piper_voice = None
 piper_available = False
-if os.getenv("JARVIS_DISABLE_PIPER", "0") != "1" and piper_model_path:
-    try:
-        from piper import PiperVoice
-        print(f"[Neural TTS] Initializing Piper ONNX from {piper_model_path}...", flush=True)
-        piper_voice = PiperVoice.load(piper_model_path)
-        piper_available = True
-        print("[Neural TTS] Piper ONNX loaded successfully.", flush=True)
-    except Exception as e:
-        print(f"[Neural TTS Warning] Failed to load Piper ONNX ({e}).", file=sys.stderr, flush=True)
-
-_sapi_lock = threading.Lock()
 _sapi_available = False
-if os.getenv("JARVIS_DISABLE_SAPI", "0") != "1":
-    try:
-        import pyttsx3  # noqa: F401
-        _sapi_available = True
-    except Exception as e:
-        print(f"[Neural TTS Warning] pyttsx3 SAPI unavailable ({e}).", file=sys.stderr, flush=True)
 
 # Short-phrase LRU audio cache
 _TTS_CACHE: OrderedDict[tuple, tuple[bytes, str, str]] = OrderedDict()
@@ -407,7 +371,7 @@ async def handle_health(request):
 
 
 async def handle_speech_stream(request):
-    """Streaming TTS endpoint yielding Kokoro audio chunks in real time (with Piper/SAPI fallback)."""
+    """TTS endpoint returning a single valid WAV (Kokoro -> Piper -> SAPI fallback)."""
     try:
         data = await request.json()
         text = str(data.get("input", data.get("text", ""))).strip()
@@ -415,37 +379,24 @@ async def handle_speech_stream(request):
             return web.Response(status=400, text="Missing input text")
         voice_req = str(data.get("voice", DEFAULT_KOKORO_VOICE)).lower()
         target_kokoro_voice = KOKORO_VOICE_MAP.get(voice_req, DEFAULT_KOKORO_VOICE)
-
-        resp = web.StreamResponse(
-            status=200,
-            headers={
-                "Content-Type": "audio/wav",
-                "Access-Control-Allow-Origin": "*",
-            },
-        )
-        await resp.prepare(request)
+        speed = max(0.6, min(1.8, float(data.get("speed", 0.98))))
 
         if kokoro_available and kokoro_engine is not None:
-            lang = "en-gb" if target_kokoro_voice.startswith("b") else "en-us"
-            if hasattr(kokoro_engine, "create_stream"):
-                async for samples, sample_rate in kokoro_engine.create_stream(
-                    text, voice=target_kokoro_voice, speed=1.0, lang=lang
-                ):
-                    buf = io.BytesIO()
-                    sf.write(buf, samples, sample_rate, format="WAV", subtype="PCM_16")
-                    await resp.write(buf.getvalue())
-            else:
-                wav_bytes = await asyncio.to_thread(generate_kokoro_sync, text, target_kokoro_voice, 1.0)
-                await resp.write(wav_bytes)
-        elif piper_available and piper_voice is not None:
-            wav_bytes = await asyncio.to_thread(generate_piper_sync, text)
-            await resp.write(wav_bytes)
-        elif _sapi_available:
-            wav_bytes = await asyncio.to_thread(generate_sapi_sync, text)
-            await resp.write(wav_bytes)
+            wav_bytes = await asyncio.to_thread(generate_kokoro_sync, text, target_kokoro_voice, speed)
+            if wav_bytes and len(wav_bytes) > 100:
+                return _build_audio_response(wav_bytes, "audio/wav", "Kokoro-int8", target_kokoro_voice)
 
-        await resp.write_eof()
-        return resp
+        if piper_available and piper_voice is not None:
+            wav_bytes = await asyncio.to_thread(generate_piper_sync, text)
+            if wav_bytes and len(wav_bytes) > 100:
+                return _build_audio_response(wav_bytes, "audio/wav", "Piper-ONNX", "en_GB-alan-medium")
+
+        if _sapi_available:
+            wav_bytes = await asyncio.to_thread(generate_sapi_sync, text)
+            if wav_bytes and len(wav_bytes) > 100:
+                return _build_audio_response(wav_bytes, "audio/wav", "Windows-SAPI-pyttsx3", "sapi5")
+
+        return web.Response(status=500, text="All offline TTS engines failed", headers={"Access-Control-Allow-Origin": "*"})
     except Exception as e:
         return web.Response(status=500, text=str(e), headers={"Access-Control-Allow-Origin": "*"})
 

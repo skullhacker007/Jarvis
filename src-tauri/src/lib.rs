@@ -21,9 +21,6 @@ static SPECULATIVE_DRAFT: Mutex<Option<(String, String, String, String)>> = Mute
 
 const MODEL_NAME: &str = "Dynamic selection";
 
-// Compile-time embedded configurations for 100% standalone single-binary portability
-const EMBEDDED_ENV: &str = include_str!("../../.env.local");
-
 // =============================================================
 // PHASE 2: PERSISTENT VECTOR MEMORY MODULE (HYBRID RAG & COSINE STORE)
 // =============================================================
@@ -878,21 +875,25 @@ pub fn airdrop_file_to_phone(file_path: &str) -> Result<String, String> {
 }
 
 pub(crate) fn get_candidate_paths(relative_path: &str) -> Vec<std::path::PathBuf> {
-    let mut candidates = vec![
-        std::path::PathBuf::from(relative_path),
-        std::path::PathBuf::from(".").join(relative_path),
-        std::path::PathBuf::from("..").join(relative_path),
-    ];
+    let relative_path = std::path::PathBuf::from(relative_path);
+    let mut candidates = vec![relative_path.clone()];
+    let mut roots = Vec::new();
+    if let Ok(current_dir) = std::env::current_dir() {
+        roots.push(current_dir);
+    }
     if let Ok(exe) = std::env::current_exe() {
         if let Some(parent) = exe.parent() {
-            candidates.push(parent.join(relative_path));
-            if let Some(pp) = parent.parent() {
-                candidates.push(pp.join(relative_path));
+            roots.push(parent.to_path_buf());
+        }
+    }
+    for root in roots {
+        for ancestor in root.ancestors().take(6) {
+            let candidate = ancestor.join(&relative_path);
+            if !candidates.contains(&candidate) {
+                candidates.push(candidate);
             }
         }
     }
-    let clean_rel = relative_path.trim_start_matches("./").trim_start_matches("../");
-    candidates.push(std::path::PathBuf::from(format!("C:/Users/Chowdary/Desktop/Project/Jarvis/{}", clean_rel)));
     candidates
 }
 
@@ -961,16 +962,13 @@ fn get_env_or_file_key(key_name: &str) -> Option<String> {
             }
         }
     }
-    // 4. Fallback .env and compile-time embedded .env.local
+    // 4. Fallback .env
     for candidate in get_candidate_paths(".env") {
         if let Ok(content) = std::fs::read_to_string(&candidate) {
             if let Some(val) = parse_key_from_env_str(&content, key_name) {
                 return Some(val);
             }
         }
-    }
-    if let Some(val) = parse_key_from_env_str(EMBEDDED_ENV, key_name) {
-        return Some(val);
     }
     None
 }
@@ -983,7 +981,7 @@ fn get_local_env_key(key_name: &str) -> Option<String> {
             }
         }
     }
-    parse_key_from_env_str(EMBEDDED_ENV, key_name)
+    None
 }
 
 #[tauri::command]
@@ -1250,33 +1248,37 @@ fn vault_list_keys() -> Result<Vec<String>, String> {
     Ok(map.keys().cloned().collect())
 }
 
+fn merge_env_file_into_vault(content: &str, map: &mut HashMap<String, String>) -> bool {
+    let mut modified = false;
+    for line in content.lines() {
+        let trimmed = line.trim();
+        if trimmed.starts_with('#') || !trimmed.contains('=') {
+            continue;
+        }
+        let mut parts = trimmed.splitn(2, '=');
+        if let (Some(k), Some(v)) = (parts.next(), parts.next()) {
+            let key = k.trim().to_string();
+            let value = v.trim().trim_matches('"').trim_matches('\'').to_string();
+            if !key.is_empty() && !value.is_empty() && map.get(&key) != Some(&value) {
+                map.insert(key, value);
+                modified = true;
+            }
+        }
+    }
+    modified
+}
+
 fn sync_env_to_dpapi_vault() {
-    let env_paths = [
-        "C:\\Users\\Chowdary\\Desktop\\Project\\Jarvis\\.env",
-        "C:\\Users\\Chowdary\\Desktop\\Project\\Jarvis\\.env.local",
-        ".env",
-        ".env.local",
-    ];
+    let env_paths = [".env", ".env.local"]
+        .iter()
+        .filter_map(|path| find_file_in_candidates(path))
+        .collect::<Vec<_>>();
     let mut map = load_vault_map();
     let mut modified = false;
 
     for path in &env_paths {
         if let Ok(content) = std::fs::read_to_string(path) {
-            for line in content.lines() {
-                let trimmed = line.trim();
-                if trimmed.starts_with('#') || !trimmed.contains('=') {
-                    continue;
-                }
-                let mut parts = trimmed.splitn(2, '=');
-                if let (Some(k), Some(v)) = (parts.next(), parts.next()) {
-                    let k = k.trim().to_string();
-                    let v = v.trim().trim_matches('"').trim_matches('\'').to_string();
-                    if !k.is_empty() && !v.is_empty() && !map.contains_key(&k) {
-                        map.insert(k, v);
-                        modified = true;
-                    }
-                }
-            }
+            modified |= merge_env_file_into_vault(&content, &mut map);
         }
     }
 
@@ -8494,7 +8496,11 @@ async fn get_system_telemetry(state: tauri::State<'_, AppState>) -> Result<Syste
         is_chrome_running,
         model_metrics,
         has_mic,
-        username: std::env::var("USERNAME").or_else(|_| std::env::var("USER")).unwrap_or_else(|_| "CHOWDARY".to_string()).to_uppercase(),
+        username: std::env::var("USERNAME")
+            .or_else(|_| std::env::var("USER"))
+            .unwrap_or_default()
+            .trim()
+            .to_uppercase(),
         available_models,
         active_model_id: active_id,
         tunnel_status: get_cached_tunnel_status(),
@@ -9245,6 +9251,26 @@ mod tests {
         {
             assert!(py.contains(".venv"), "Expected .venv python, got: {}", py);
         }
+    }
+
+    #[test]
+    fn test_project_paths_are_resolved_from_runtime_locations() {
+        let paths = get_candidate_paths("Cargo.toml");
+        let relative = std::path::PathBuf::from("Cargo.toml");
+        assert!(paths.contains(&relative));
+        if let Ok(current_dir) = std::env::current_dir() {
+            assert!(paths.contains(&current_dir.join(&relative)));
+        }
+    }
+
+    #[test]
+    fn test_env_file_sync_updates_values_and_local_env_takes_precedence() {
+        let mut vault = HashMap::from([("API_KEY".to_string(), "stale".to_string())]);
+
+        assert!(merge_env_file_into_vault("API_KEY=base\n", &mut vault));
+        assert!(merge_env_file_into_vault("API_KEY=local\n", &mut vault));
+        assert_eq!(vault.get("API_KEY").map(String::as_str), Some("local"));
+        assert!(!merge_env_file_into_vault("API_KEY=local\n", &mut vault));
     }
 
     #[test]

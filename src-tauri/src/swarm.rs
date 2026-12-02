@@ -422,15 +422,23 @@ fn discover_skills(root: &Path) -> Vec<Value> {
 
 fn load_env_keys(root: &Path) -> HashSet<String> {
     let mut keys = HashSet::new();
-    if let Ok(text) = std::fs::read_to_string(root.join(".env.local")) {
-        for line in text.lines() {
-            let t = line.trim();
-            if t.is_empty() || t.starts_with('#') {
-                continue;
-            }
-            if let Some((k, v)) = t.split_once('=') {
-                if !v.trim().is_empty() {
-                    keys.insert(k.trim().to_string());
+    for (key, value) in std::env::vars() {
+        if !value.trim().is_empty() {
+            keys.insert(key);
+        }
+    }
+    keys.extend(crate::load_vault_map().keys().cloned());
+    for env_file in [".env", ".env.local"] {
+        if let Ok(text) = std::fs::read_to_string(root.join(env_file)) {
+            for line in text.lines() {
+                let t = line.trim();
+                if t.is_empty() || t.starts_with('#') {
+                    continue;
+                }
+                if let Some((k, v)) = t.split_once('=') {
+                    if !v.trim().is_empty() {
+                        keys.insert(k.trim().to_string());
+                    }
                 }
             }
         }
@@ -455,7 +463,6 @@ fn discover_integrations(root: &Path, _ollama_base: &str) -> Vec<Value> {
 
     let static_specs = [
         ("Native Swarm Engine", "Rust Kernel", true, Some(0u64), "Tauri IPC + SQLite"),
-        ("Groq AI", "Primary LLM", has_key(&["GROQ_API_KEY"]), None, "Dynamic Groq model catalog"),
         ("Browser SpeechSynthesis", "TTS Engine", true, Some(0u64), "Free local Web Speech API TTS"),
         ("Playwright Browser", "Automation", pw_ok, pw_ms, "http://127.0.0.1:5006 Chromium control"),
         ("SQLite Memory Manager", "Long-Term Memory", root.join("memory/memory_manager.py").exists(), None, "Local persistent memory"),
@@ -481,6 +488,28 @@ fn discover_integrations(root: &Path, _ollama_base: &str) -> Vec<Value> {
             "kind": kind,
             "status": status,
             "latencyMs": lat,
+            "detail": detail,
+        }));
+    }
+
+    let model_providers = [
+        ("Groq AI", "GROQ_API_KEY", None, "Runtime-discovered Groq model catalog"),
+        ("FreeModel AI", "FREEMODEL_API_KEY", None, "Runtime-discovered FreeModel catalog"),
+        ("ExpLabs AI", "EXPLABS_API_KEY", Some("EXPLABS_BASE_URL"), "Runtime-discovered ExpLabs catalog"),
+        ("CoArena AI", "COARENA_API_KEY", Some("COARENA_BASE_URL"), "Runtime-discovered CoArena catalog"),
+    ];
+    for (name, api_key, base_url_key, detail) in model_providers {
+        let configured = has_key(&[api_key])
+            && base_url_key
+                .map(|key| has_key(&[key]))
+                .unwrap_or(true);
+        let idx = items.len() + 1;
+        items.push(json!({
+            "id": format!("int-{:02}", idx),
+            "name": name,
+            "kind": "Model Provider",
+            "status": if configured { "connected" } else { "unconfigured" },
+            "latencyMs": null,
             "detail": detail,
         }));
     }

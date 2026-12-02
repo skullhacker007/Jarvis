@@ -1,7 +1,10 @@
-import os
+import argparse
 import json
+from pathlib import Path
 import numpy as np
 from PIL import Image
+
+PROJECT_ROOT = Path(__file__).resolve().parents[2]
 
 def sample_particles(image_path, target_particles=32000, min_alpha=30):
     img = Image.open(image_path).convert("RGBA")
@@ -61,10 +64,14 @@ def sample_particles(image_path, target_particles=32000, min_alpha=30):
     }
 
 def main():
-    target_count = 32000
+    parser = argparse.ArgumentParser(description="Build hologram particle presets from source images.")
+    parser.add_argument("--optimus-image", required=True, type=Path)
+    parser.add_argument("--bumblebee-image", required=True, type=Path)
+    parser.add_argument("--target-particles", type=int, default=32000)
+    args = parser.parse_args()
 
     # 1. Read existing models from current preset to keep spiderman and mecha and navi
-    curr_preset_path = "src/assets/human_particles_preset.js"
+    curr_preset_path = PROJECT_ROOT / "src" / "assets" / "human_particles_preset.js"
     with open(curr_preset_path, "r", encoding="utf-8") as f:
         content = f.read()
     
@@ -81,10 +88,9 @@ def main():
     spiderman_model = existing_models["spiderman"]
     mecha_model = existing_models["mecha"]
 
-    # 2. Sample Optimus Prime from user reference
-    p_opt = r"C:/Users/Chowdary/.gemini/antigravity/brain/0b34fd2c-f198-49f5-88ff-99cda27d0342/.user_uploaded/media_1795371462795_1253446c.png"
+    # 2. Sample Optimus Prime from the supplied reference image
     print("[1/2] Sampling Optimus Prime from reference image...")
-    opt_raw = sample_particles(p_opt, target_particles=target_count)
+    opt_raw = sample_particles(args.optimus_image, target_particles=args.target_particles)
     optimus_model = {
         "name": "Optimus Prime",
         "tag": "AUTOBOT COMMANDER MATRIX",
@@ -92,10 +98,9 @@ def main():
         **opt_raw
     }
 
-    # 3. Sample Bumblebee from user reference
-    p_bee = r"C:/Users/Chowdary/.gemini/antigravity/brain/0b34fd2c-f198-49f5-88ff-99cda27d0342/.user_uploaded/media_1795371514572_cd72ab89.png"
+    # 3. Sample Bumblebee from the supplied reference image
     print("[2/2] Sampling Bumblebee from reference image...")
-    bee_raw = sample_particles(p_bee, target_particles=target_count)
+    bee_raw = sample_particles(args.bumblebee_image, target_particles=args.target_particles)
     bumblebee_model = {
         "name": "Bumblebee",
         "tag": "CYBERTRONIAN SCOUT MATRIX",
@@ -113,7 +118,7 @@ def main():
         "mecha": mecha_model
     }
 
-    dest_js = "src/assets/human_particles_preset.js"
+    dest_js = PROJECT_ROOT / "src" / "assets" / "human_particles_preset.js"
     js_content = f"window.NAVI_HOLOGRAM_MODELS = {json.dumps(models_bundle)};\n"
     js_content += "window.NAVI_HUMAN_PARTICLE_DATA = window.NAVI_HOLOGRAM_MODELS.ultron || window.NAVI_HOLOGRAM_MODELS.navi;\n"
 

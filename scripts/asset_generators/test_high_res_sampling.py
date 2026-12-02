@@ -1,5 +1,7 @@
 import os
+import argparse
 import json
+from pathlib import Path
 import numpy as np
 from PIL import Image
 
@@ -78,12 +80,19 @@ def render_preview(data, out_path, w=400, h=600):
     print(f"Saved preview: {out_path}")
 
 if __name__ == "__main__":
-    iron_data = sample_particles("temp_pngs/iron_2.png", 32000)
-    render_preview(iron_data, "temp_pngs/iron_preview.png")
+    parser = argparse.ArgumentParser(description="Render particle sampling previews for supplied images.")
+    parser.add_argument("--iron-image", required=True)
+    parser.add_argument("--spider-image", required=True)
+    parser.add_argument("--mecha-image", required=True)
+    parser.add_argument("--preview-dir", type=Path, default=Path(__file__).resolve().parents[2] / "temp_pngs")
+    parser.add_argument("--target-particles", type=int, default=32000)
+    args = parser.parse_args()
+    args.preview_dir.mkdir(parents=True, exist_ok=True)
 
-    spider_data = sample_particles("temp_pngs/spider_man_PNG20.png", 32000)
-    render_preview(spider_data, "temp_pngs/spider_preview.png")
-
-    mecha_img = r"C:\Users\Chowdary\.gemini\antigravity\brain\0b34fd2c-f198-49f5-88ff-99cda27d0342\futuristic_mecha_robot_fullbody_1795368936757.jpg"
-    mecha_data = sample_particles(mecha_img, 32000)
-    render_preview(mecha_data, "temp_pngs/mecha_preview.png")
+    for name, image_path in (
+        ("iron", args.iron_image),
+        ("spider", args.spider_image),
+        ("mecha", args.mecha_image),
+    ):
+        data = sample_particles(image_path, args.target_particles)
+        render_preview(data, args.preview_dir / f"{name}_preview.png")

@@ -47,7 +47,7 @@ flowchart TD
 ```
 
 ### Dynamic Model Discovery and Selection
-The Python model selector discovers catalog IDs only from providers configured in `.env.local`: currently the OneAI API, plus a local provider only when its endpoint is configured. It probes candidates, evaluates measured performance and task suitability, selects the highest-scoring available candidate, and retries the next candidate after failures. Model IDs are runtime data and do not determine ranking.
+The Python model selector discovers catalog IDs from configured OpenAI-compatible provider catalogs: Groq, FreeModel, and optional ExpLabs or CoArena when their API keys and base URLs are configured. It probes candidates, evaluates measured performance and task suitability, selects the highest-scoring available candidate, and retries the next candidate after failures. Model IDs are runtime data and do not determine ranking.
 
 ---
 

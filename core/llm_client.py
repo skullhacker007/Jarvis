@@ -28,7 +28,7 @@ _LIVE_WEB_RE = re.compile(
     r"\b(?:latest|today'?s?|tonight|this\s+(?:week|month|year)|current(?:ly)?|news|breaking|headlines?|"
     r"stock\s+price|share\s+price|bitcoin|crypto|ethereum|weather\s+in|forecast|who\s+won|score\s+of|"
     r"election|release\s+date|search\s+(?:the\s+web|online|for)|look\s+up\s+online|recent(?:ly)?|"
-    r"trending|live\s+updates?|2025|2026)\b",
+    r"trending|live\s+updates?|(?:19|20)\d{2})\b",
     re.IGNORECASE,
 )
 
@@ -205,6 +205,32 @@ class LLMRouter:
                 f"Original request: {prompt}\n{schema_hint}"
             )
         return {"ok": False, "error": last_err, "attempts": max_retries + 1}
+
+def _normalize_text_for_speech(text: str) -> str:
+    """Clean markdown, symbols, and line breaks so TTS speaks with natural conversational pacing."""
+    import re as _re
+
+    cleaned = (text or "").strip()
+    if not cleaned:
+        return ""
+    cleaned = _re.sub(r"```[\s\S]*?```", " ", cleaned)
+    cleaned = _re.sub(r"`([^`]+)`", r"\1", cleaned)
+    cleaned = _re.sub(r"https?://\S+", "", cleaned)
+    cleaned = _re.sub(r"(?m)^\s*[-*•]\s+", "", cleaned)
+    cleaned = _re.sub(r"[*_#~|]+", "", cleaned)
+    cleaned = _re.sub(r"\s*(?:→|->|//)\s*", ", ", cleaned)
+    cleaned = _re.sub(r"\s+&\s+", " and ", cleaned)
+    cleaned = _re.sub(r"\be\.g\.\s*", "for example, ", cleaned, flags=_re.IGNORECASE)
+    cleaned = _re.sub(r"\bi\.e\.\s*", "that is, ", cleaned, flags=_re.IGNORECASE)
+    cleaned = _re.sub(r"\betc\.(?!\w)", "and so on.", cleaned, flags=_re.IGNORECASE)
+    # Turn line breaks into natural sentence pauses if line doesn't end with punctuation
+    cleaned = _re.sub(r"([^\s.!?,;:])\s*\n+", r"\1. ", cleaned)
+    cleaned = _re.sub(r"\s*\n+\s*", " ", cleaned)
+    cleaned = _re.sub(r"\s{2,}", " ", cleaned).strip()
+    if cleaned and cleaned[-1] not in ".!?":
+        cleaned += "."
+    return cleaned
+
 
 async def serve_ai_router(port: int = 5008):
     """Unified local HTTP AI Router service consumed by both Python and Tauri Rust."""
@@ -495,7 +521,8 @@ async def serve_ai_router(port: int = 5008):
         return web.json_response({
             "ok": True,
             "deepgram": bool(Config.DEEPGRAM_API_KEY),
-            "cartesia": bool(Config.CARTESIA_API_KEY and Config.CARTESIA_VOICE_ID),
+            "kokoro": True,
+            "voice": "bm_george",
             "groq": bool(Config.GROQ_API_KEY),
             "tavily": bool(Config.TAVILY_API_KEY),
             "interruption_supported": True,
@@ -577,65 +604,47 @@ async def serve_ai_router(port: int = 5008):
     async def handle_tts_stream(req):
         import aiohttp as _aiohttp
 
-        if not Config.CARTESIA_API_KEY or not Config.CARTESIA_VOICE_ID:
-            return web.json_response({"ok": False, "error": "Cartesia TTS not configured"}, status=503)
-
         data = await req.json()
-        text = str(data.get("text", "")).strip()
+        raw_text = str(data.get("text", "")).strip()
+        if not raw_text:
+            return web.json_response({"ok": False, "error": "Empty TTS text"}, status=400)
+
+        # Normalize text for smooth conversational prosody
+        text = _normalize_text_for_speech(raw_text)
         if not text:
             return web.json_response({"ok": False, "error": "Empty TTS text"}, status=400)
-        voice_id = str(data.get("voice_id") or Config.CARTESIA_VOICE_ID).strip()
 
         session = router.selector._get_session()
-        timeout = _aiohttp.ClientTimeout(total=20.0)
-        payload = {
-            "model_id": "sonic-2",
-            "transcript": text,
-            "voice": {"mode": "id", "id": voice_id},
-            "output_format": {
-                "container": "wav",
-                "encoding": "pcm_s16le",
-                "sample_rate": 24000,
-            },
-            "language": "en",
-        }
-        headers = {
-            "X-API-Key": Config.CARTESIA_API_KEY,
-            "Cartesia-Version": "2024-06-10",
-            "Content-Type": "application/json",
-        }
-
+        local_url = os.getenv("JARVIS_LOCAL_TTS_URL", "http://127.0.0.1:5000/v1/audio/speech")
         try:
+            local_timeout = _aiohttp.ClientTimeout(total=15.0)
             async with session.post(
-                "https://api.cartesia.ai/tts/bytes",
-                headers=headers,
-                json=payload,
-                timeout=timeout,
-            ) as upstream:
-                if upstream.status >= 400:
-                    err_body = await upstream.text()
-                    return web.json_response(
-                        {"ok": False, "error": f"Cartesia HTTP {upstream.status}: {err_body[:200]}"},
-                        status=upstream.status,
-                    )
-                resp = web.StreamResponse(
-                    status=200,
-                    headers={
-                        "Content-Type": "audio/wav",
-                        "Cache-Control": "no-store",
-                    },
+                local_url,
+                json={"input": text, "voice": "bm_george", "speed": 0.98},
+                timeout=local_timeout,
+            ) as local_resp:
+                if local_resp.status == 200:
+                    audio_bytes = await local_resp.read()
+                    if len(audio_bytes) > 100:
+                        return web.Response(
+                            body=audio_bytes,
+                            content_type="audio/wav",
+                            headers={
+                                "Cache-Control": "no-store",
+                                "X-Jarvis-TTS-Engine": "Kokoro-int8",
+                                "X-Jarvis-Voice": "bm_george",
+                            },
+                        )
+                err_body = await local_resp.text()
+                return web.json_response(
+                    {"ok": False, "error": f"Kokoro bm_george TTS HTTP {local_resp.status}: {err_body[:200]}"},
+                    status=503,
                 )
-                await resp.prepare(req)
-                async for chunk in upstream.content.iter_chunked(8192):
-                    if chunk:
-                        await resp.write(chunk)
-                await resp.write_eof()
-                return resp
         except asyncio.CancelledError:
             raise
         except Exception as exc:
-            logger.warning("Cartesia TTS stream error: %s", exc)
-            return web.json_response({"ok": False, "error": str(exc)}, status=502)
+            logger.warning("Kokoro bm_george TTS error: %s", exc)
+            return web.json_response({"ok": False, "error": str(exc)}, status=503)
 
     app = web.Application(middlewares=[cors_middleware])
     app.router.add_get("/health", handle_health)

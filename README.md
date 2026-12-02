@@ -158,8 +158,11 @@ pip install -r requirements.txt
 
 ### 2. Configure Environment
 Copy `.env.example` to `.env.local` and add credentials for the providers you intend to use:
-* `ONEAI_API_KEY` and `ONEAI_BASE_URL`: configured OpenAI-compatible provider; its model catalog is discovered at runtime.
-* `OLLAMA_BASE_URL`: optional local provider endpoint; Ollama is not probed or used unless this is configured.
+* `GROQ_API_KEY` (optional `GROQ_BASE_URL`): discovers Groq's OpenAI-compatible model catalog.
+* `FREEMODEL_API_KEY` (optional `FREEMODEL_BASE_URL`): FreeModel catalog; defaults to `https://freemodel.in/v1`.
+* `EXPLABS_API_KEY` and `EXPLABS_BASE_URL`: OpenAI-compatible ExpLabs catalog endpoint.
+* `COARENA_API_KEY` and `COARENA_BASE_URL`: OpenAI-compatible CoArena catalog endpoint.
+  Configured catalogs are ranked by availability and performance; the top five candidates are shown in **AVAILABLE AI MODELS**. Providers enforce their own free-tier limits.
 * `DEEPGRAM_API_KEY`: Deepgram conversational speech API key
 * `CARTESIA_API_KEY`: Cartesia Sonic voice API key
 * `TAVILY_API_KEY`: Tavily web search API key

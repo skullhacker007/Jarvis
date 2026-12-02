@@ -24,12 +24,14 @@ results = []
 for model in MODELS:
     latencies = []
     token_counts = []
+    successful_requests = 0
     for i in range(REPEATS):
         payload = {
             "model": model,
             "messages": [{"role": "user", "content": PROMPT}],
             "max_tokens": 50,
             "stream": False,
+            "think": False,
         }
         start = time.time()
         try:
@@ -40,9 +42,12 @@ for model in MODELS:
             data = resp.json()
             # Extract generated content
             content = data.get('message', {}).get('content', '')
+            if not content.strip():
+                raise RuntimeError("Model returned no user-visible content")
             # Rough token count (split on whitespace)
             tokens = len(content.split()) if content else 0
             token_counts.append(tokens)
+            successful_requests += 1
         except Exception as e:
             print(f"Error querying model {model}: {e}", file=sys.stderr)
             # Record a large latency to indicate failure
@@ -59,7 +64,7 @@ for model in MODELS:
         "model": model,
         "avg_latency_sec": avg_latency,
         "avg_tps": tps,
-        "uptime_percent": 100.0,
+        "uptime_percent": 100.0 * successful_requests / REPEATS,
     })
 
 # Write results to JSON

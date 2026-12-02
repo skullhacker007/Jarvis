@@ -172,14 +172,23 @@ class DynamicModelSelector:
     @staticmethod
     def _provider_specs() -> list[dict[str, str]]:
         specs = []
-        if Config.GROQ_API_KEY:
-            specs.append({
-                "provider": "GROQ",
-                "transport": "openai",
-                "api_key": Config.GROQ_API_KEY,
-                "base_url": Config.GROQ_BASE_URL or "https://api.groq.com/openai/v1",
-                "auth_header": "Authorization",
-            })
+        providers = (
+            ("GROQ", Config.GROQ_API_KEY, Config.GROQ_BASE_URL or "https://api.groq.com/openai/v1"),
+            ("FREEMODEL", Config.FREEMODEL_API_KEY, Config.FREEMODEL_BASE_URL),
+            ("EXPLABS", Config.EXPLABS_API_KEY, Config.EXPLABS_BASE_URL),
+            ("COARENA", Config.COARENA_API_KEY, Config.COARENA_BASE_URL),
+        )
+        for provider, api_key, base_url in providers:
+            if api_key and base_url:
+                specs.append({
+                    "provider": provider,
+                    "transport": "openai",
+                    "api_key": api_key,
+                    "base_url": base_url,
+                    "auth_header": "Authorization",
+                })
+            elif api_key:
+                logger.warning("%s API key is configured but its base URL is missing", provider)
         return specs
 
     async def discover(self, force: bool = False) -> list[ModelCandidate]:

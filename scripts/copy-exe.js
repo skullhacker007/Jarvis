@@ -1,6 +1,5 @@
 import fs from 'fs';
 import path from 'path';
-import { execSync } from 'child_process';
 import { fileURLToPath } from 'url';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -18,22 +17,11 @@ if (!fs.existsSync(srcExe)) {
 function copyWithStopAndRetry(src, dest) {
   try {
     fs.copyFileSync(src, dest);
-    return;
   } catch (err) {
-    if (err.code !== 'EBUSY' && err.code !== 'EPERM') throw err;
-  }
-  console.log('[build:exe] Jarvis.exe is currently running. Closing running process to replace binary...');
-  try {
-    execSync('taskkill /f /im Jarvis.exe /im jarvis.exe', { stdio: 'ignore' });
-  } catch {}
-  for (let attempt = 1; attempt <= 6; attempt++) {
-    execSync('powershell -Command "Start-Sleep -Milliseconds 600"');
-    try {
-      fs.copyFileSync(src, dest);
-      return;
-    } catch (err) {
-      if (attempt === 6) throw err;
+    if (err.code === 'EBUSY' || err.code === 'EPERM') {
+      throw new Error(`[build:exe] Cannot replace ${dest}; close the running app and retry.`);
     }
+    throw err;
   }
 }
 

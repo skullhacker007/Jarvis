@@ -1,6 +1,6 @@
 // =============================================================
 // JARVIS UNIFIED VOICE PIPELINE CONTROLLER
-// Microphone -> Deepgram STT -> Groq AI -> Cartesia TTS -> Audio
+// Microphone -> Deepgram STT -> Groq AI -> bm_george TTS -> Audio
 // Enforces: single playback controller, single mic session,
 // request-ID cancellation tokens, and instant barge-in.
 // =============================================================
@@ -16,6 +16,7 @@ export const VOICE_STATES = Object.freeze({
 
 const ROUTER_HTTP_BASE = "http://127.0.0.1:5008";
 const ROUTER_WS_BASE = "ws://127.0.0.1:5008";
+const LOCAL_TTS_URL = "http://127.0.0.1:5000/v1/audio/speech";
 const TARGET_SAMPLE_RATE = 16000;
 
 /**
@@ -86,6 +87,9 @@ export class VoicePipelineController {
     this.playbackCtx = null;
     this.currentSourceNode = null;
     this._currentPlaybackDone = null;
+    this._lastPlaybackRequestId = 0;
+    this._lastPlaybackEndedAt = 0;
+    this._lastPlayedText = "";
     this.activeLlmController = null;
     this.activeTtsControllers = new Set();
     this.isPlaying = false;
@@ -214,9 +218,21 @@ export class VoicePipelineController {
     return this.playbackCtx;
   }
 
+  async _fetchTtsArrayBuffer(url, bodyObj, signal) {
+    const resp = await fetch(url, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(bodyObj),
+      signal,
+    });
+    if (!resp.ok) return null;
+    const buf = await resp.arrayBuffer();
+    return buf && buf.byteLength > 0 ? buf : null;
+  }
+
   /**
-   * Fetch synthesized Cartesia WAV audio for a single sentence/clause.
-   * Returns { audioBuffer } or { fallbackText } or null if cancelled/muted.
+   * Fetch synthesized Kokoro (bm_george) WAV audio for a single sentence/chunk.
+   * Returns { audioBuffer, text } or null if unavailable/cancelled/muted.
    */
   async prefetchSentenceAudio(text, requestId) {
     const clean = (text || "").replace(/[*#_`]/g, "").trim();
@@ -227,29 +243,41 @@ export class VoicePipelineController {
     const ctrl = new AbortController();
     this.activeTtsControllers.add(ctrl);
     try {
-      const resp = await fetch(`${ROUTER_HTTP_BASE}/tts/stream`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ text: clean }),
-        signal: ctrl.signal,
-      });
+      let arrayBuf = null;
+      try {
+        arrayBuf = await this._fetchTtsArrayBuffer(
+          LOCAL_TTS_URL,
+          { input: clean, voice: "bm_george", speed: 0.98 },
+          ctrl.signal
+        );
+      } catch (err) {
+        if (err?.name === "AbortError") throw err;
+      }
 
       if (!this.isRequestActive(requestId) || this.muted) {
         return null;
       }
 
-      if (!resp.ok) {
-        return { fallbackText: clean };
+      // Router /tts/stream also serves Kokoro bm_george if direct port 5000 failed
+      if (!arrayBuf) {
+        try {
+          arrayBuf = await this._fetchTtsArrayBuffer(
+            `${ROUTER_HTTP_BASE}/tts/stream`,
+            { text: clean },
+            ctrl.signal
+          );
+        } catch (err) {
+          if (err?.name === "AbortError") throw err;
+        }
       }
 
-      const arrayBuf = await resp.arrayBuffer();
-      if (!this.isRequestActive(requestId) || this.muted || arrayBuf.byteLength === 0) {
+      if (!arrayBuf || !this.isRequestActive(requestId) || this.muted) {
         return null;
       }
 
       const ctx = await this._ensurePlaybackContext();
       if (!ctx || !this.isRequestActive(requestId) || this.muted) {
-        return { fallbackText: clean };
+        return null;
       }
 
       const audioBuffer = await ctx.decodeAudioData(arrayBuf.slice(0));
@@ -261,14 +289,38 @@ export class VoicePipelineController {
       if (err?.name === "AbortError") {
         return null;
       }
-      return { fallbackText: clean };
+      return null;
     } finally {
       this.activeTtsControllers.delete(ctrl);
     }
   }
 
+  _applyMicroFade(audioBuffer) {
+    if (
+      !audioBuffer ||
+      typeof audioBuffer.getChannelData !== "function" ||
+      !audioBuffer.sampleRate ||
+      !audioBuffer.length
+    ) {
+      return;
+    }
+    const fadeInSamples = Math.min(Math.floor(audioBuffer.sampleRate * 0.004), Math.floor(audioBuffer.length * 0.1));
+    const fadeOutSamples = Math.min(Math.floor(audioBuffer.sampleRate * 0.006), Math.floor(audioBuffer.length * 0.1));
+    for (let ch = 0; ch < audioBuffer.numberOfChannels; ch++) {
+      const data = audioBuffer.getChannelData(ch);
+      for (let i = 0; i < fadeInSamples; i++) {
+        data[i] *= i / fadeInSamples;
+      }
+      for (let i = 0; i < fadeOutSamples; i++) {
+        const idx = data.length - 1 - i;
+        data[idx] *= i / fadeOutSamples;
+      }
+    }
+  }
+
   /**
-   * Play a pre-fetched AudioBuffer or fallback text, enforcing single-playback.
+   * Play a pre-fetched AudioBuffer or fallback text, enforcing single-playback
+   * and natural conversational pacing between consecutive chunks.
    */
   async playPreparedAudio(prepared, requestId) {
     if (!prepared || this.muted || !this.isRequestActive(requestId)) {
@@ -282,13 +334,30 @@ export class VoicePipelineController {
       return;
     }
 
-    const { audioBuffer } = prepared;
+    const { audioBuffer, text: chunkText } = prepared;
     if (!audioBuffer) return;
+
+    // Add a natural conversational breath pause between consecutive sentence chunks
+    if (
+      this._lastPlaybackRequestId === requestId &&
+      this._lastPlaybackEndedAt > 0 &&
+      (audioBuffer.duration || 0) >= 0.3
+    ) {
+      const targetGapMs = /[!?]$/.test(this._lastPlayedText) ? 160 : 110;
+      const elapsedMs = Date.now() - this._lastPlaybackEndedAt;
+      const waitMs = targetGapMs - elapsedMs;
+      if (waitMs > 15) {
+        await new Promise((r) => setTimeout(r, waitMs));
+        if (!this.isRequestActive(requestId) || this.muted) return;
+      }
+    }
 
     const ctx = await this._ensurePlaybackContext();
     if (!ctx || !this.isRequestActive(requestId) || this.muted) {
       return;
     }
+
+    this._applyMicroFade(audioBuffer);
 
     // Enforce strictly ONE active audio source at any instant
     if (this.currentSourceNode) {
@@ -329,6 +398,9 @@ export class VoicePipelineController {
       const done = () => {
         if (settled) return;
         settled = true;
+        this._lastPlaybackRequestId = requestId;
+        this._lastPlaybackEndedAt = Date.now();
+        this._lastPlayedText = chunkText || "";
         if (this.currentSourceNode === source) {
           this.currentSourceNode = null;
         }

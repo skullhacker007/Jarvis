@@ -5184,7 +5184,7 @@ function setSystemState(rawState, detail = "") {
     } else if (state === "processing") {
       visorStatusLabel.textContent = `PROCESSING // ${currentActiveModelName}`;
     } else if (state === "speaking") {
-      visorStatusLabel.textContent = "SPEAKING // CARTESIA VOICE";
+      visorStatusLabel.textContent = "SPEAKING // bm_george";
     } else if (state === "interrupted") {
       visorStatusLabel.textContent = "INTERRUPTED // LISTENING...";
     } else if (state === "error") {
@@ -5355,7 +5355,6 @@ const voicePipeline = new VoicePipelineController({
   connectOutputNode: (source, ctx) => {
     AgentVoiceRing.connectOutputSource(source, ctx);
   },
-  onFallbackSpeak: (text, reqId) => speakClauseWithSpeechSynthesis(text, reqId),
   onPlaybackStart: () => {
     isSpeakingTTS = true;
     speechTargetAmp = 0.85;
@@ -5401,17 +5400,74 @@ async function classifyVoiceMode(transcript) {
   };
 }
 
-function extractSpeakableClause(buffer) {
-  // Prefer complete sentence boundary; fall back to clause boundary (, ; :) if buffer is long enough
-  const sentMatch = buffer.match(/^([\s\S]*?[.!?\n]+)(?:\s+|$)/);
-  if (sentMatch && sentMatch[1].trim().length >= 8) {
-    return { clause: sentMatch[1].trim(), rest: buffer.slice(sentMatch[0].length) };
+function normalizeTextForSpeech(text) {
+  let clean = String(text || "").trim();
+  if (!clean) return "";
+  clean = clean
+    .replace(/```[\s\S]*?```/g, " ")
+    .replace(/`([^`]+)`/g, "$1")
+    .replace(/https?:\/\/\S+/g, "")
+    .replace(/^\s*[-*•]\s+/gm, "")
+    .replace(/[*#_~|]+/g, "")
+    .replace(/\s*(?:→|->|\/\/)\s*/g, ", ")
+    .replace(/\s+&\s+/g, " and ")
+    .replace(/\be\.g\.\s*/gi, "for example, ")
+    .replace(/\bi\.e\.\s*/gi, "that is, ")
+    .replace(/\betc\.(?!\w)/gi, "and so on.")
+    .replace(/([^\s.!?,;:])\s*\n+/g, "$1. ")
+    .replace(/\s*\n+\s*/g, " ")
+    .replace(/\s{2,}/g, " ")
+    .trim();
+  return clean;
+}
+
+function isSentenceBoundaryAt(text, idx) {
+  const ch = text[idx];
+  if (ch === "!" || ch === "?" || ch === "\n") return true;
+  if (ch !== ".") return false;
+  // Do not split decimals or version numbers like 3.14 or v1.0
+  const prev = idx > 0 ? text[idx - 1] : "";
+  const next = idx + 1 < text.length ? text[idx + 1] : "";
+  if (/\d/.test(prev) && /\d/.test(next)) return false;
+  // Do not split numbered list prefixes like "1. "
+  const before = text.slice(0, idx + 1);
+  if (/(?:^|\s)\d+\.$/.test(before)) return false;
+  // Do not split common abbreviations
+  if (/(?:^|\s)(?:Mr|Mrs|Ms|Dr|Prof|Sr|Jr|St|vs|etc|e\.g|i\.e|a\.m|p\.m|U\.S|U\.K)\.$/i.test(before)) {
+    return false;
   }
-  if (buffer.length >= 65) {
-    const clauseMatch = buffer.match(/^([\s\S]*?[,;:])(?:\s+|$)/);
-    if (clauseMatch && clauseMatch[1].trim().length >= 20) {
-      return { clause: clauseMatch[1].trim(), rest: buffer.slice(clauseMatch[0].length) };
+  return true;
+}
+
+function extractSpeakableClause(buffer) {
+  // Split only at true sentence boundaries with enough length so prosody stays natural
+  for (let i = 0; i < buffer.length; i++) {
+    const ch = buffer[i];
+    if (ch !== "." && ch !== "!" && ch !== "?" && ch !== "\n") continue;
+    // Consume trailing punctuation cluster (e.g., "...", "?!")
+    let end = i;
+    while (end + 1 < buffer.length && /[.!?\n]/.test(buffer[end + 1])) {
+      end++;
     }
+    const afterChar = end + 1 < buffer.length ? buffer[end + 1] : "";
+    const atBoundary = end + 1 === buffer.length || /\s/.test(afterChar);
+    if (!atBoundary) {
+      i = end;
+      continue;
+    }
+    if (!isSentenceBoundaryAt(buffer, i)) {
+      i = end;
+      continue;
+    }
+    const candidate = buffer.slice(0, end + 1).trim();
+    if (candidate.length >= 18 || (ch === "\n" && candidate.length >= 8)) {
+      let restStart = end + 1;
+      while (restStart < buffer.length && /\s/.test(buffer[restStart])) {
+        restStart++;
+      }
+      return { clause: candidate, rest: buffer.slice(restStart) };
+    }
+    i = end;
   }
   return null;
 }
@@ -5434,7 +5490,7 @@ async function streamDiscussionAndSpeak(promptText, source = "voice") {
   let firstTokenMs = null;
   let firstSoundPlayedMs = null;
 
-  // Sequential audio playback queue fed in parallel by Cartesia TTS prefetch promises
+  // Sequential audio playback queue fed in parallel by bm_george/Caspian TTS prefetch promises
   const audioPromiseQueue = [];
   let streamDone = false;
   let queueNotifier = null;
@@ -5447,9 +5503,9 @@ async function streamDiscussionAndSpeak(promptText, source = "voice") {
   };
 
   const enqueueClauseTTS = (clauseText) => {
-    const cleanClause = clauseText.replace(/[*#_`]/g, "").trim();
+    const cleanClause = normalizeTextForSpeech(clauseText);
     if (!cleanClause || voiceMutedByUser || !voicePipeline.isRequestActive(turnId)) return;
-    // Immediately start Cartesia TTS fetch in parallel so audio is ready before previous sentence ends
+    // Immediately start bm_george TTS first, with Caspian only as fallback
     const audioPromise = voicePipeline.prefetchSentenceAudio(cleanClause, turnId);
     audioPromiseQueue.push({ text: cleanClause, audioPromise });
     notifyQueue();
@@ -5499,7 +5555,7 @@ async function streamDiscussionAndSpeak(promptText, source = "voice") {
 
   const activeUiModeLabel = currentJarvisMode === "agent" ? "Agent Mode (Red Workspace)" : "System Mode (Blue HUD)";
   const discussionSysPrompt =
-    "You are JARVIS, a sharp, natural, conversational AI assistant with full Windows System Administrator access. Always address the user as sir. Give direct, dynamic replies in 1 to 3 sentences in plain spoken English without markdown or bullet lists, unless the user asks for a full breakdown or list (such as agents, departments, models, skills, plugins, or system specs), in which case answer accurately using the live context below. Current Active UI Mode: " +
+    "You are JARVIS, a sharp, warm, natural conversational AI assistant with full Windows System Administrator access. Always address the user as sir. Speak in smooth, natural spoken English with contractions and conversational phrasing—never like a robotic status readout, and without markdown or bullet lists—in 1 to 3 sentences, unless the user asks for a full breakdown or list (such as agents, departments, models, skills, plugins, or system specs), in which case answer accurately using the live context below. Current Active UI Mode: " +
     activeUiModeLabel +
     (liveSystemContext ? "\n\n" + liveSystemContext : "");
 
@@ -5682,11 +5738,38 @@ async function streamDiscussionAndSpeak(promptText, source = "voice") {
   }
 }
 
-function splitTextIntoSentences(text) {
-  if (!text) return [];
-  const parts = text.match(/[^.!?\n]+[.!?\n]+|[^.!?\n]+$/g);
-  if (!parts) return [text];
-  return parts.map(s => s.trim()).filter(s => s.length > 0);
+function splitTextIntoSentences(text, maxChunkChars = 320) {
+  const clean = normalizeTextForSpeech(text);
+  if (!clean) return [];
+  if (clean.length <= maxChunkChars) return [clean];
+
+  const sentences = [];
+  let remaining = clean;
+  while (remaining.length > 0) {
+    const extracted = extractSpeakableClause(remaining);
+    if (!extracted) {
+      sentences.push(remaining.trim());
+      break;
+    }
+    sentences.push(extracted.clause);
+    remaining = extracted.rest;
+  }
+
+  // Merge adjacent sentences up to maxChunkChars so prosody and pauses stay natural
+  const grouped = [];
+  let current = "";
+  for (const s of sentences) {
+    if (!current) {
+      current = s;
+    } else if (current.length + 1 + s.length <= maxChunkChars) {
+      current += " " + s;
+    } else {
+      grouped.push(current);
+      current = s;
+    }
+  }
+  if (current) grouped.push(current);
+  return grouped;
 }
 
 function finishSpeechTurn(turnId) {
@@ -5712,6 +5795,18 @@ function selectPreferredSpeechVoice(clean) {
     return synthesisVoices.find((v) => v.lang.startsWith("te")) || null;
   }
   return (
+    synthesisVoices.find(
+      (v) =>
+        (v.lang.startsWith("en-GB") || v.lang.startsWith("en_GB")) &&
+        v.name.includes("Natural") &&
+        (v.name.includes("Ryan") || v.name.includes("Thomas") || v.name.includes("George"))
+    ) ||
+    synthesisVoices.find(
+      (v) =>
+        v.lang.startsWith("en") &&
+        v.name.includes("Natural") &&
+        !v.name.includes("Zira")
+    ) ||
     synthesisVoices.find(
       (v) =>
         (v.lang.startsWith("en-GB") || v.lang.startsWith("en_GB")) &&
@@ -5745,8 +5840,8 @@ function speakClauseWithSpeechSynthesis(clean, turnId) {
   }
 
   const utterance = new SpeechSynthesisUtterance(clean);
-  utterance.pitch = 0.98;
-  utterance.rate = 1.0;
+  utterance.pitch = 0.96;
+  utterance.rate = 0.96;
   const voice = selectPreferredSpeechVoice(clean);
   if (voice) utterance.voice = voice;
 
@@ -5806,7 +5901,7 @@ async function speakResponse(text, _options = {}) {
     stopAllSpokenAudio();
     return;
   }
-  const clean = (text || "").replace(/[*#_`]/g, "").trim();
+  const clean = normalizeTextForSpeech(text);
   if (!clean) {
     setSystemState(voicePipeline.isListening() ? "listening" : "idle");
     return;
@@ -5815,9 +5910,9 @@ async function speakResponse(text, _options = {}) {
   // 1. Immediately cancel all previous speech to prevent overlapping audio
   const turnId = voicePipeline.beginNewRequest();
 
-  // 2. Synthesize & stream via Cartesia TTS (with automatic fallback if offline)
-  const sentences = splitTextIntoSentences(clean);
-  const prefetched = sentences.map((s) => voicePipeline.prefetchSentenceAudio(s, turnId));
+  // 2. Synthesize & stream with bm_george primary and Caspian fallback
+  const chunks = splitTextIntoSentences(clean, 320);
+  const prefetched = chunks.map((s) => voicePipeline.prefetchSentenceAudio(s, turnId));
   for (const audioPromise of prefetched) {
     if (!voicePipeline.isRequestActive(turnId) || voiceMutedByUser) break;
     const prepared = await audioPromise;

@@ -241,6 +241,7 @@ def benchmark_6_vs_12_threads():
     client.chat(
         model=model_name,
         messages=[{"role": "user", "content": "hi"}],
+        think=False,
         options={"num_ctx": 2048, "num_predict": 1, "num_thread": 6},
         keep_alive=-1,
     )
@@ -258,6 +259,7 @@ def benchmark_6_vs_12_threads():
             model=model_name,
             messages=[{"role": "user", "content": "Explain in two short sentences why the sky is blue."}],
             stream=True,
+            think=False,
             options={"num_ctx": 2048, "num_predict": 250, "num_thread": threads},
             keep_alive=-1,
         )
@@ -275,12 +277,16 @@ def benchmark_6_vs_12_threads():
                 tts_first_audio_ms = (time.perf_counter() - t_tts) * 1000
                 total_ttfs = (time.perf_counter() - t_start) * 1000
                 break
-        total_ms = (time.perf_counter() - t_start) * 1000
+        if first_tok_ms is None:
+            raise RuntimeError(f"Ollama produced no visible text with {threads} CPU threads")
+        if first_clause_ms is None or tts_first_audio_ms is None:
+            raise RuntimeError(f"Ollama did not produce a speakable clause with {threads} CPU threads")
+
         results[threads] = {
-            "llm_first_token_ms": round(first_tok_ms or 0, 1),
-            "first_clause_ready_ms": round(first_clause_ms or total_ms, 1),
-            "tts_first_clause_ms": round(tts_first_audio_ms or 0, 1),
-            "total_time_to_first_sound_ms": round(total_ttfs if first_clause_ms else total_ms, 1),
+            "llm_first_token_ms": round(first_tok_ms, 1),
+            "first_clause_ready_ms": round(first_clause_ms, 1),
+            "tts_first_clause_ms": round(tts_first_audio_ms, 1),
+            "total_time_to_first_sound_ms": round(total_ttfs, 1),
         }
         print(f"Threads={threads}: {results[threads]}")
     return results

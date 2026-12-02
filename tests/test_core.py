@@ -1,5 +1,8 @@
 import asyncio
+import tempfile
+import time
 import unittest
+from pathlib import Path
 from unittest.mock import patch
 from config import Config
 from core.context import ContextCompressor, TemporalContext
@@ -10,19 +13,102 @@ from core.telemetry import PipelineTelemetry
 from core.speculative import SpeculativeTurnAgent
 from core.task_planner import TaskPlanner
 from core.skills_registry import SkillsRegistry, CustomSkill
+from core.swarm_engine import SwarmEngine
+from voice.tts_piper import PiperTTSFallback
 
 
 class TestCoreModules(unittest.TestCase):
+    def test_piper_fallback_uses_configured_runtime_paths(self):
+        with tempfile.TemporaryDirectory() as root:
+            root_path = Path(root)
+            configured_model = root_path / "custom-piper.onnx"
+            with patch.object(Config, "BASE_DIR", root_path), \
+                    patch.object(Config, "PIPER_MODEL_PATH", configured_model):
+                fallback = PiperTTSFallback()
+
+        self.assertEqual(fallback.model_path, configured_model)
+
     def test_model_selector_omits_unconfigured_providers(self):
         with patch.object(Config, "GROQ_API_KEY", ""), \
-                patch.object(Config, "GROQ_BASE_URL", "https://api.groq.com/openai/v1"):
+                patch.object(Config, "GROQ_BASE_URL", "https://api.groq.com/openai/v1"), \
+                patch.object(Config, "FREEMODEL_API_KEY", ""), \
+                patch.object(Config, "EXPLABS_API_KEY", ""), \
+                patch.object(Config, "COARENA_API_KEY", ""):
             self.assertEqual(DynamicModelSelector._provider_specs(), [])
 
         with patch.object(Config, "GROQ_API_KEY", "configured-key"), \
-                patch.object(Config, "GROQ_BASE_URL", "https://api.groq.com/openai/v1"):
+                patch.object(Config, "GROQ_BASE_URL", "https://api.groq.com/openai/v1"), \
+                patch.object(Config, "FREEMODEL_API_KEY", ""), \
+                patch.object(Config, "EXPLABS_API_KEY", ""), \
+                patch.object(Config, "COARENA_API_KEY", ""):
             providers = DynamicModelSelector._provider_specs()
             self.assertEqual([provider["provider"] for provider in providers], ["GROQ"])
             self.assertEqual(providers[0]["base_url"], "https://api.groq.com/openai/v1")
+
+    def test_model_selector_includes_configured_free_model_catalogs(self):
+        with patch.object(Config, "GROQ_API_KEY", ""), \
+                patch.object(Config, "FREEMODEL_API_KEY", "freemodel-key"), \
+                patch.object(Config, "FREEMODEL_BASE_URL", "https://freemodel.in/v1"), \
+                patch.object(Config, "EXPLABS_API_KEY", "explabs-key"), \
+                patch.object(Config, "EXPLABS_BASE_URL", "https://explabs.example/v1"), \
+                patch.object(Config, "COARENA_API_KEY", "coarena-key"), \
+                patch.object(Config, "COARENA_BASE_URL", "https://coarena.example/v1"):
+            providers = DynamicModelSelector._provider_specs()
+
+        self.assertEqual(
+            [provider["provider"] for provider in providers],
+            ["FREEMODEL", "EXPLABS", "COARENA"],
+        )
+        self.assertEqual(
+            [provider["base_url"] for provider in providers],
+            [
+                "https://freemodel.in/v1",
+                "https://explabs.example/v1",
+                "https://coarena.example/v1",
+            ],
+        )
+
+    def test_ranked_models_returns_at_most_five_by_default(self):
+        selector = DynamicModelSelector()
+        selector._catalog = [
+            ModelCandidate(
+                id=f"model-{index}",
+                provider="TEST",
+                transport="test",
+                base_url="",
+                api_key="",
+            )
+            for index in range(7)
+        ]
+        selector._benchmarked_at = time.monotonic()
+
+        models = asyncio.run(selector.ranked_models())
+
+        self.assertEqual(len(models), 5)
+        self.assertEqual([model["priority"] for model in models], [1, 2, 3, 4, 5])
+        self.assertTrue(models[0]["is_active"])
+
+    def test_swarm_integrations_reflect_configured_model_providers(self):
+        with tempfile.TemporaryDirectory() as root:
+            with patch.object(Config, "GROQ_API_KEY", "groq-key"), \
+                    patch.object(Config, "FREEMODEL_API_KEY", "freemodel-key"), \
+                    patch.object(Config, "FREEMODEL_BASE_URL", "https://freemodel.in/v1"), \
+                    patch.object(Config, "EXPLABS_API_KEY", "explabs-key"), \
+                    patch.object(Config, "EXPLABS_BASE_URL", "https://explabs.example/v1"), \
+                    patch.object(Config, "COARENA_API_KEY", "coarena-key"), \
+                    patch.object(Config, "COARENA_BASE_URL", "https://coarena.example/v1"), \
+                    patch("core.swarm_engine._probe_http", return_value={"online": True, "latency_ms": 1}):
+                engine = SwarmEngine.__new__(SwarmEngine)
+                engine.root = Path(root)
+                engine.db_path = Path(root) / "data" / "swarm_state.db"
+                integrations = engine.discover_integrations()
+
+        model_providers = [item for item in integrations if item["category"] == "Model Provider"]
+        self.assertEqual(
+            [item["name"] for item in model_providers],
+            ["Groq AI", "FreeModel AI", "ExpLabs AI", "CoArena AI"],
+        )
+        self.assertTrue(all(item["status"] == "connected" for item in model_providers))
 
     def test_dynamic_model_selector_falls_back_after_failure(self):
         candidates = [
@@ -175,6 +261,7 @@ class TestCoreModules(unittest.TestCase):
         self.assertFalse(needs_web_search("Explain how TCP works"))
         self.assertTrue(needs_web_search("What is the latest news on SpaceX today?"))
         self.assertTrue(needs_web_search("What is the current Bitcoin price?"))
+        self.assertTrue(needs_web_search("What happened in 2027?"))
 
 
 if __name__ == "__main__":

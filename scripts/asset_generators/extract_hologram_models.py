@@ -1,5 +1,5 @@
 import os
-import sys
+import argparse
 import json
 import numpy as np
 from PIL import Image
@@ -61,6 +61,9 @@ def sample_particles(image_path, target_particles=30000):
     }
 
 if __name__ == "__main__":
-    test_path = r"C:\Users\Chowdary\.gemini\antigravity\brain\0b34fd2c-f198-49f5-88ff-99cda27d0342\futuristic_mecha_robot_fullbody_1795368936757.jpg"
-    data = sample_particles(test_path, 30000)
+    parser = argparse.ArgumentParser(description="Sample a source image into hologram particles.")
+    parser.add_argument("image_path")
+    parser.add_argument("--target-particles", type=int, default=30000)
+    args = parser.parse_args()
+    data = sample_particles(args.image_path, args.target_particles)
     print(f"Sampled {data['count']} particles successfully.")

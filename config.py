@@ -74,11 +74,28 @@ def _load_dpapi_vault():
 _load_dpapi_vault()
 
 class Config:
+    BASE_DIR = BASE_DIR
+
     # Primary Cloud AI Model Provider (Groq)
     GROQ_API_KEY = LOCAL_ENV.get("GROQ_API_KEY", os.getenv("GROQ_API_KEY", ""))
     GROQ_BASE_URL = LOCAL_ENV.get(
         "GROQ_BASE_URL",
         os.getenv("GROQ_BASE_URL", "https://api.groq.com/openai/v1"),
+    ).rstrip("/")
+    FREEMODEL_API_KEY = LOCAL_ENV.get("FREEMODEL_API_KEY", os.getenv("FREEMODEL_API_KEY", ""))
+    FREEMODEL_BASE_URL = LOCAL_ENV.get(
+        "FREEMODEL_BASE_URL",
+        os.getenv("FREEMODEL_BASE_URL", "https://freemodel.in/v1"),
+    ).rstrip("/")
+    EXPLABS_API_KEY = LOCAL_ENV.get("EXPLABS_API_KEY", os.getenv("EXPLABS_API_KEY", ""))
+    EXPLABS_BASE_URL = LOCAL_ENV.get(
+        "EXPLABS_BASE_URL",
+        os.getenv("EXPLABS_BASE_URL", ""),
+    ).rstrip("/")
+    COARENA_API_KEY = LOCAL_ENV.get("COARENA_API_KEY", os.getenv("COARENA_API_KEY", ""))
+    COARENA_BASE_URL = LOCAL_ENV.get(
+        "COARENA_BASE_URL",
+        os.getenv("COARENA_BASE_URL", ""),
     ).rstrip("/")
 
     # Tavily Search
@@ -95,6 +112,23 @@ class Config:
     PG_DATABASE = LOCAL_ENV.get("PG_DATABASE", "")
     PG_USER = LOCAL_ENV.get("PG_USER", "")
     PG_PASSWORD = LOCAL_ENV.get("PG_PASSWORD", "")
+
+    # Optional local model services
+    OLLAMA_BASE_URL = LOCAL_ENV.get(
+        "OLLAMA_BASE_URL",
+        os.getenv("OLLAMA_BASE_URL", ""),
+    ).rstrip("/")
+    MOONSHINE_MODEL = LOCAL_ENV.get("MOONSHINE_MODEL", os.getenv("MOONSHINE_MODEL", ""))
+    OFFLINE_STT_MODEL = LOCAL_ENV.get("OFFLINE_STT_MODEL", os.getenv("OFFLINE_STT_MODEL", ""))
+    PIPER_MODEL_PATH = Path(
+        LOCAL_ENV.get(
+            "PIPER_MODEL_PATH",
+            os.getenv(
+                "PIPER_MODEL_PATH",
+                str(BASE_DIR / "models" / "piper" / "en_GB-alan-medium.onnx"),
+            ),
+        )
+    )
 
     # Local Cache / Buffers
     CACHE_DIR = BASE_DIR / "data" / "cache"

@@ -313,7 +313,7 @@ class SwarmEngine:
                     )
                 conn.execute(
                     "INSERT INTO activity_log (ts, actor, event_type, message) VALUES (?, ?, ?, ?)",
-                    (now, "swarm_engine", "init", "Initialized 10-department JARVIS Swarm roster"),
+                    (now, "swarm_engine", "init", "Initialized 11-department JARVIS Swarm roster"),
                 )
             else:
                 # Sync agent roster names & allotted models with DEFAULT_AGENTS
@@ -426,7 +426,18 @@ class SwarmEngine:
 
         items = [
             ("Unified AI Router", "Core Service", "connected" if router_probe["online"] else "offline", router_probe.get("latency_ms"), "http://127.0.0.1:5008 local router"),
-            ("Groq AI", "Primary LLM", "connected" if has_key("GROQ_API_KEY") else "unconfigured", None, "Dynamic Groq model catalog"),
+        ]
+        model_providers = [
+            ("Groq AI", bool(Config.GROQ_API_KEY), "Runtime-discovered Groq model catalog"),
+            ("FreeModel AI", bool(Config.FREEMODEL_API_KEY and Config.FREEMODEL_BASE_URL), "Runtime-discovered FreeModel catalog"),
+            ("ExpLabs AI", bool(Config.EXPLABS_API_KEY and Config.EXPLABS_BASE_URL), "Runtime-discovered ExpLabs catalog"),
+            ("CoArena AI", bool(Config.COARENA_API_KEY and Config.COARENA_BASE_URL), "Runtime-discovered CoArena catalog"),
+        ]
+        items.extend(
+            (name, "Model Provider", "connected" if configured else "unconfigured", None, detail)
+            for name, configured, detail in model_providers
+        )
+        items.extend([
             ("Browser SpeechSynthesis", "TTS Engine", "connected", None, "Free local Web Speech API TTS"),
             ("Playwright Browser", "Automation", "connected" if pw_probe["online"] else "offline", pw_probe.get("latency_ms"), "http://127.0.0.1:5006 Chromium control"),
             ("SQLite Memory Manager", "Long-Term Memory", "connected" if (self.root / "memory" / "memory_manager.py").exists() else "offline", None, "Local persistent memory"),
@@ -436,7 +447,7 @@ class SwarmEngine:
             ("MediaPipe Vision", "Optical AI", "connected" if has_mediapipe else "offline", None, "On-device TFLite object & holistic detection"),
             ("ADB Phone Radar", "Mobile Sync", "connected" if has_adb_dir else "offline", None, "Wireless mDNS & QR phone pairing"),
             ("Swarm SQLite Store", "Orchestration DB", "connected" if self.db_path.exists() else "offline", None, str(self.db_path.relative_to(self.root)).replace("\\", "/")),
-        ]
+        ])
 
         return [
             {
