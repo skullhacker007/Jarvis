@@ -39,8 +39,14 @@ export function float32ToPcm16(float32Buffer, inputSampleRate = TARGET_SAMPLE_RA
   const outLength = Math.max(1, Math.floor(float32Buffer.length / ratio));
   const out = new Int16Array(outLength);
   for (let i = 0; i < outLength; i++) {
-    const srcIdx = Math.min(float32Buffer.length - 1, Math.floor(i * ratio));
-    const s = Math.max(-1, Math.min(1, float32Buffer[srcIdx]));
+    const startIdx = Math.floor(i * ratio);
+    const endIdx = Math.min(float32Buffer.length, Math.max(startIdx + 1, Math.floor((i + 1) * ratio)));
+    let sum = 0;
+    for (let j = startIdx; j < endIdx; j++) {
+      sum += float32Buffer[j];
+    }
+    const avg = sum / (endIdx - startIdx);
+    const s = Math.max(-1, Math.min(1, avg));
     out[i] = s < 0 ? s * 0x8000 : s * 0x7fff;
   }
   return out;
@@ -79,6 +85,7 @@ export class VoicePipelineController {
     this.onError = options.onError || (() => {});
     this.connectOutputNode = options.connectOutputNode || null;
     this.onFallbackSpeak = options.onFallbackSpeak || null;
+    this.onMicReady = options.onMicReady || null;
     this.onPlaybackStart = options.onPlaybackStart || (() => {});
     this.onPlaybackEnd = options.onPlaybackEnd || (() => {});
 
@@ -90,6 +97,8 @@ export class VoicePipelineController {
     this._lastPlaybackRequestId = 0;
     this._lastPlaybackEndedAt = 0;
     this._lastPlayedText = "";
+    this._currentPlayingText = "";
+    this._recentSpokenTexts = [];
     this.activeLlmController = null;
     this.activeTtsControllers = new Set();
     this.isPlaying = false;
@@ -247,7 +256,7 @@ export class VoicePipelineController {
       try {
         arrayBuf = await this._fetchTtsArrayBuffer(
           LOCAL_TTS_URL,
-          { input: clean, voice: "bm_george", speed: 0.98 },
+          { input: clean, voice: "bm_george", speed: 1.0 },
           ctrl.signal
         );
       } catch (err) {
@@ -272,6 +281,9 @@ export class VoicePipelineController {
       }
 
       if (!arrayBuf || !this.isRequestActive(requestId) || this.muted) {
+        if (!arrayBuf && this.isRequestActive(requestId) && !this.muted && typeof this.onFallbackSpeak === "function") {
+          return { fallbackText: clean, text: clean };
+        }
         return null;
       }
 
@@ -293,6 +305,52 @@ export class VoicePipelineController {
     } finally {
       this.activeTtsControllers.delete(ctrl);
     }
+  }
+
+  _trimAudioBufferSilence(ctx, audioBuffer) {
+    if (
+      !ctx ||
+      typeof ctx.createBuffer !== "function" ||
+      !audioBuffer ||
+      typeof audioBuffer.getChannelData !== "function" ||
+      !audioBuffer.sampleRate ||
+      !audioBuffer.length ||
+      audioBuffer.length < audioBuffer.sampleRate * 0.25
+    ) {
+      return audioBuffer;
+    }
+
+    const sr = audioBuffer.sampleRate;
+    const len = audioBuffer.length;
+    const threshold = 0.0035;
+    const leadKeep = Math.floor(sr * 0.015);
+    const tailKeep = Math.floor(sr * 0.065);
+
+    let firstNonSilent = 0;
+    let lastNonSilent = len - 1;
+    const ch0 = audioBuffer.getChannelData(0);
+
+    while (firstNonSilent < len && Math.abs(ch0[firstNonSilent]) < threshold) {
+      firstNonSilent++;
+    }
+    while (lastNonSilent > firstNonSilent && Math.abs(ch0[lastNonSilent]) < threshold) {
+      lastNonSilent--;
+    }
+
+    const start = Math.max(0, firstNonSilent - leadKeep);
+    const end = Math.min(len, lastNonSilent + tailKeep + 1);
+    const trimmedLen = end - start;
+    if (trimmedLen <= Math.floor(sr * 0.15) || trimmedLen >= len - Math.floor(sr * 0.02)) {
+      return audioBuffer;
+    }
+
+    const out = ctx.createBuffer(audioBuffer.numberOfChannels, trimmedLen, sr);
+    for (let ch = 0; ch < audioBuffer.numberOfChannels; ch++) {
+      const src = audioBuffer.getChannelData(ch);
+      const dst = out.getChannelData(ch);
+      dst.set(src.subarray(start, end));
+    }
+    return out;
   }
 
   _applyMicroFade(audioBuffer) {
@@ -334,30 +392,24 @@ export class VoicePipelineController {
       return;
     }
 
-    const { audioBuffer, text: chunkText } = prepared;
-    if (!audioBuffer) return;
-
-    // Add a natural conversational breath pause between consecutive sentence chunks
-    if (
-      this._lastPlaybackRequestId === requestId &&
-      this._lastPlaybackEndedAt > 0 &&
-      (audioBuffer.duration || 0) >= 0.3
-    ) {
-      const targetGapMs = /[!?]$/.test(this._lastPlayedText) ? 160 : 110;
-      const elapsedMs = Date.now() - this._lastPlaybackEndedAt;
-      const waitMs = targetGapMs - elapsedMs;
-      if (waitMs > 15) {
-        await new Promise((r) => setTimeout(r, waitMs));
-        if (!this.isRequestActive(requestId) || this.muted) return;
-      }
-    }
+    const { audioBuffer: rawAudioBuffer, text: chunkText } = prepared;
+    if (!rawAudioBuffer) return;
 
     const ctx = await this._ensurePlaybackContext();
     if (!ctx || !this.isRequestActive(requestId) || this.muted) {
       return;
     }
 
+    const audioBuffer = this._trimAudioBufferSilence(ctx, rawAudioBuffer);
     this._applyMicroFade(audioBuffer);
+    this._currentPlayingText = chunkText || "";
+    if (chunkText) {
+      const now = Date.now();
+      this._recentSpokenTexts.push({ text: chunkText, ts: now });
+      if (this._recentSpokenTexts.length > 6) {
+        this._recentSpokenTexts.shift();
+      }
+    }
 
     // Enforce strictly ONE active audio source at any instant
     if (this.currentSourceNode) {
@@ -481,7 +533,7 @@ export class VoicePipelineController {
         }
 
         const source = ctx.createMediaStreamSource(stream);
-        const processor = ctx.createScriptProcessor(2048, 1, 1);
+        const processor = ctx.createScriptProcessor(1024, 1, 1);
 
         processor.onaudioprocess = (event) => {
           if (this.micState !== "listening" || !this.sttWs || this.sttWs.readyState !== WebSocket.OPEN) {
@@ -504,6 +556,10 @@ export class VoicePipelineController {
         source.connect(processor);
         processor.connect(silentGain);
         silentGain.connect(ctx.destination);
+
+        if (typeof this.onMicReady === "function") {
+          try { this.onMicReady(source, ctx); } catch (e) {}
+        }
 
         ws.onmessage = (evt) => this._handleDeepgramMessage(evt.data);
         ws.onerror = () => {
@@ -547,6 +603,34 @@ export class VoicePipelineController {
     })();
 
     return this.micStartPromise;
+  }
+
+  _isEchoOfJarvis(transcript) {
+    const clean = (transcript || "").toLowerCase().replace(/[^a-z0-9 ]/g, "").trim();
+    if (!clean || clean.length < 2) return false;
+    const now = Date.now();
+    const recentlySpeaking = this.isPlaying || (this._lastPlaybackEndedAt > 0 && now - this._lastPlaybackEndedAt < 1800);
+    if (!recentlySpeaking) return false;
+
+    const candidates = [];
+    if (this._currentPlayingText) candidates.push(this._currentPlayingText);
+    for (const item of this._recentSpokenTexts) {
+      if (now - item.ts < 6000) candidates.push(item.text);
+    }
+
+    const cleanWords = new Set(clean.split(/\s+/).filter(Boolean));
+    for (const raw of candidates) {
+      const ref = (raw || "").toLowerCase().replace(/[^a-z0-9 ]/g, "").trim();
+      if (!ref) continue;
+      if (ref.includes(clean) && clean.length >= 3) return true;
+      const refWords = new Set(ref.split(/\s+/).filter(Boolean));
+      let overlap = 0;
+      for (const w of cleanWords) {
+        if (refWords.has(w)) overlap++;
+      }
+      if (cleanWords.size > 0 && overlap / cleanWords.size >= 0.7) return true;
+    }
+    return false;
   }
 
   _handleDeepgramMessage(rawData) {
@@ -597,8 +681,19 @@ export class VoicePipelineController {
         return;
       }
 
-      // If user is speaking while JARVIS is speaking/processing and SpeechStarted wasn't fired yet
-      if ((this.isPlaying || this.activeLlmController) && this.interruptionEnabled && transcript.length >= 2) {
+      // Ignore speaker echo of JARVIS's own voice
+      if (this._isEchoOfJarvis(transcript)) {
+        return;
+      }
+
+      // If user is speaking while JARVIS is speaking/processing and SpeechStarted wasn't fired yet,
+      // require either final confirmation, >= 2 words, or >= 6 chars to avoid false-positive noise barge-ins
+      const wordCount = transcript.split(/\s+/).filter(Boolean).length;
+      if (
+        (this.isPlaying || this.activeLlmController) &&
+        this.interruptionEnabled &&
+        (msg.is_final || wordCount >= 2 || transcript.length >= 6)
+      ) {
         this.stopAllAudio("interrupted");
         this.onStateChange(VOICE_STATES.INTERRUPTED);
         this.onInterrupt();
@@ -688,6 +783,9 @@ export class VoicePipelineController {
       this.micStream = null;
     }
 
+    if (!this._destroyed && !this.muted && this.utteranceBuffer && this.utteranceBuffer.trim()) {
+      this._emitFinalUtterance(this.utteranceBuffer);
+    }
     this.utteranceBuffer = "";
     this.micState = "idle";
 

@@ -78,11 +78,14 @@ pub fn normalize_action(action: &str) -> String {
         "cmd" => "cmd".to_string(),
         "mkdir" => "create_folder".to_string(),
         "rmdir" => "delete_folder".to_string(),
-        "write_file" => "create_file".to_string(),
-        "append_file" => "modify_file".to_string(),
+        "write_file" | "create" | "new" | "make" => "create_file".to_string(),
+        "append_file" | "modify" | "edit" | "update" => "modify_file".to_string(),
+        "delete" | "remove" => "delete_file".to_string(),
         "rename_file" | "move_folder" => "move_file".to_string(),
         "copy_folder" => "copy_file".to_string(),
         "list_files" | "ls" | "dir" => "list_dir".to_string(),
+        "navigate" | "browser_navigate" => "navigate".to_string(),
+        "play" | "pause" | "resume" | "toggle_play" => "media_play_pause".to_string(),
         other => other.to_string(),
     }
 }

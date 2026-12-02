@@ -17,6 +17,7 @@ static QR_CODE_CACHE: Mutex<Option<Vec<String>>> = Mutex::new(None);
 static QR_PAIR_STATUS: Mutex<Option<PhoneSyncStatus>> = Mutex::new(None);
 static ACTIVE_PLAYWRIGHT_PID: AtomicU32 = AtomicU32::new(0);
 static ACTIVE_AI_ROUTER_PID: AtomicU32 = AtomicU32::new(0);
+static ACTIVE_TTS_SERVICE_PID: AtomicU32 = AtomicU32::new(0);
 static SPECULATIVE_DRAFT: Mutex<Option<(String, String, String, String)>> = Mutex::new(None);
 
 const MODEL_NAME: &str = "Dynamic selection";
@@ -1621,10 +1622,12 @@ pub mod win32_system_agent {
     pub const VK_CONTROL: u8 = 0x11;
     pub const VK_MENU: u8 = 0x12; // Alt
     pub const VK_ESCAPE: u8 = 0x1B;
+    pub const VK_SPACE: u8 = 0x20;
     pub const VK_LEFT: u8 = 0x25;
     pub const VK_UP: u8 = 0x26;
     pub const VK_RIGHT: u8 = 0x27;
     pub const VK_DOWN: u8 = 0x28;
+    pub const VK_DELETE: u8 = 0x2E;
     pub const VK_LWIN: u8 = 0x5B;
     pub const VK_F4: u8 = 0x73;
     pub const VK_F5: u8 = 0x74;
@@ -4252,8 +4255,19 @@ Write-Output "NOT_FOUND"
 
     pub fn close_windows_app_or_process(raw_target: &str) -> Result<String, String> {
         let clean = sanitize_app_target(raw_target);
-        if clean.is_empty() {
-            return Err("No application or process specified to close.".to_string());
+        let lower = clean.to_lowercase();
+        if clean.is_empty() || matches!(lower.as_str(), "this" | "current" | "active" | "window" | "app" | "this window" | "this app" | "current window" | "current app") {
+            #[cfg(windows)]
+            {
+                if crate::win32_system_agent::restore_external_focus(None) {
+                    crate::win32_system_agent::send_key_combo_2(
+                        crate::win32_system_agent::VK_MENU,
+                        crate::win32_system_agent::VK_F4,
+                    );
+                    return Ok("Closed active window.".to_string());
+                }
+            }
+            return Err("No active external window found to close.".to_string());
         }
 
         // Support killing by numeric PID
@@ -4271,14 +4285,31 @@ Write-Output "NOT_FOUND"
             return Ok(out);
         }
 
-        let lower = clean.to_lowercase();
         let exe_name = match lower.as_str() {
             "code" | "vscode" | "vs code" | "visual studio code" => "Code.exe".to_string(),
             "notepad" | "note pad" => "notepad.exe".to_string(),
             "calc" | "calculator" => "CalculatorApp.exe".to_string(),
             "chrome" | "google chrome" => "chrome.exe".to_string(),
             "edge" | "msedge" | "microsoft edge" => "msedge.exe".to_string(),
+            "firefox" | "mozilla firefox" => "firefox.exe".to_string(),
+            "brave" | "brave browser" => "brave.exe".to_string(),
+            "opera" => "opera.exe".to_string(),
             "spotify" => "Spotify.exe".to_string(),
+            "vlc" | "vlc media player" => "vlc.exe".to_string(),
+            "word" | "microsoft word" | "winword" => "WINWORD.EXE".to_string(),
+            "excel" | "microsoft excel" => "EXCEL.EXE".to_string(),
+            "powerpoint" | "microsoft powerpoint" | "powerpnt" => "POWERPNT.EXE".to_string(),
+            "outlook" | "microsoft outlook" => "OUTLOOK.EXE".to_string(),
+            "teams" | "microsoft teams" => "ms-teams.exe".to_string(),
+            "discord" => "Discord.exe".to_string(),
+            "slack" => "slack.exe".to_string(),
+            "zoom" => "Zoom.exe".to_string(),
+            "steam" => "steam.exe".to_string(),
+            "obs" | "obs studio" => "obs64.exe".to_string(),
+            "whatsapp" => "WhatsApp.exe".to_string(),
+            "paint" | "mspaint" => "mspaint.exe".to_string(),
+            "taskmgr" | "task manager" => "Taskmgr.exe".to_string(),
+            "settings" | "windows settings" => "SystemSettings.exe".to_string(),
             "powershell" | "power shell" => "powershell.exe".to_string(),
             "cmd" | "command prompt" => "cmd.exe".to_string(),
             "terminal" | "wt" | "windows terminal" => "WindowsTerminal.exe".to_string(),
@@ -4287,19 +4318,26 @@ Write-Output "NOT_FOUND"
             _ => format!("{}.exe", clean),
         };
 
-        let proc_base = exe_name.trim_end_matches(".exe");
+        let proc_base = exe_name.trim_end_matches(".exe").trim_end_matches(".EXE");
         let tk_out = silent_command("taskkill")
             .args(["/IM", &exe_name, "/F", "/T"])
             .output();
 
         let tk_ok = tk_out.as_ref().map(|o| o.status.success()).unwrap_or(false);
+        if tk_ok {
+            return Ok(format!("Closed {}", clean));
+        }
+
+        // Fuzzy fallback: match by ProcessName or MainWindowTitle
+        let q_esc = clean.replace('\'', "''");
+        let base_esc = proc_base.replace('\'', "''");
         let ps_script = format!(
-            "$p = Get-Process -Name '{}' -ErrorAction SilentlyContinue; if ($p) {{ $p | Stop-Process -Force -ErrorAction SilentlyContinue; 'KILLED' }} else {{ 'NONE' }}",
-            proc_base.replace('\'', "''")
+            r#"$p = Get-Process -ErrorAction SilentlyContinue | Where-Object {{ $_.ProcessName -eq '{0}' -or $_.ProcessName -like '*{1}*' -or ($_.MainWindowTitle -and $_.MainWindowTitle -like '*{1}*') }}; if ($p) {{ $p | Stop-Process -Force -ErrorAction SilentlyContinue; 'KILLED' }} else {{ 'NONE' }}"#,
+            base_esc, q_esc
         );
         let ps_res = run_powershell(&ps_script).unwrap_or_default();
 
-        if tk_ok || ps_res == "KILLED" {
+        if ps_res == "KILLED" {
             Ok(format!("Closed {}", clean))
         } else {
             Err(format!("No running process found matching '{}'.", clean))
@@ -4777,7 +4815,67 @@ fn execute_system_action_unchecked(action: &str, target: &str) -> Result<String,
         "run_as_admin" | "elevated_cmd" => {
             win_sys_ops::run_as_admin(clean_target)
         }
-        // --- FILE & FOLDER MANAGEMENT ---
+        // --- FILE, FOLDER & IN-APP CREATE / DELETE / MODIFY ---
+        "create" | "new" | "make" => {
+            let t_lower = clean_target.to_lowercase();
+            if clean_target.is_empty() || matches!(t_lower.as_str(), "file" | "document" | "doc" | "tab" | "note" | "new file" | "new document" | "new tab") {
+                #[cfg(windows)]
+                {
+                    win32_system_agent::restore_external_focus(None);
+                    win32_system_agent::send_key_combo_2(win32_system_agent::VK_CONTROL, 0x4E); // Ctrl+N
+                }
+                Ok("Created new item in active application.".to_string())
+            } else if clean_target.contains('|') {
+                win_sys_ops::create_or_write_file(clean_target)
+            } else if t_lower.starts_with("folder ") || t_lower.starts_with("directory ") {
+                let p = clean_target.split_once(' ').map(|(_, r)| r.trim()).unwrap_or(clean_target);
+                win_sys_ops::create_folder_op(p)
+            } else {
+                let p = win_sys_ops::resolve_windows_path(clean_target);
+                if p.extension().is_some() {
+                    win_sys_ops::create_or_write_file(clean_target)
+                } else {
+                    win_sys_ops::create_folder_op(clean_target)
+                }
+            }
+        }
+        "delete" | "remove" => {
+            let t_lower = clean_target.to_lowercase();
+            if clean_target.is_empty() || matches!(t_lower.as_str(), "this" | "selection" | "selected" | "item" | "line" | "text") {
+                #[cfg(windows)]
+                {
+                    win32_system_agent::restore_external_focus(None);
+                    win32_system_agent::send_single_key(win32_system_agent::VK_DELETE);
+                }
+                Ok("Deleted selection in active application.".to_string())
+            } else {
+                let p = win_sys_ops::resolve_windows_path(clean_target);
+                if p.is_dir() {
+                    win_sys_ops::delete_folder_op(clean_target)
+                } else {
+                    win_sys_ops::delete_file_op(clean_target)
+                }
+            }
+        }
+        "modify" | "edit" | "update" => {
+            if clean_target.contains('|') || clean_target.starts_with('{') {
+                win_sys_ops::modify_or_append_file(clean_target)
+            } else if !clean_target.is_empty() {
+                let p = win_sys_ops::resolve_windows_path(clean_target);
+                if p.exists() {
+                    execute_system_action_unchecked("open_file", clean_target)
+                } else {
+                    #[cfg(windows)]
+                    {
+                        win32_system_agent::restore_external_focus(None);
+                        let _ = win32_system_agent::paste_text(clean_target);
+                    }
+                    Ok("Modified active application content.".to_string())
+                }
+            } else {
+                Err("Specify target file or text to modify.".to_string())
+            }
+        }
         "create_file" | "write_file" => win_sys_ops::create_or_write_file(clean_target),
         "read_file" => win_sys_ops::read_file_op(clean_target),
         "modify_file" | "append_file" => win_sys_ops::modify_or_append_file(clean_target),
@@ -4902,9 +5000,46 @@ fn execute_system_action_unchecked(action: &str, target: &str) -> Result<String,
             Ok("Opened Screen Snip tool.".to_string())
         }
         "media_play" | "media_play_pause" | "play" | "pause" | "resume" | "toggle_play" => {
-            #[cfg(windows)]
-            win32_system_agent::media_play_pause();
-            Ok("Toggled media playback.".to_string())
+            let t_lower = clean_target.to_lowercase();
+            if t_lower.is_empty() || matches!(t_lower.as_str(), "music" | "audio" | "media" | "video" | "song" | "track" | "playback") {
+                #[cfg(windows)]
+                win32_system_agent::media_play_pause();
+                Ok("Toggled media playback.".to_string())
+            } else if t_lower.starts_with("http://") || t_lower.starts_with("https://") || t_lower.starts_with("www.") {
+                win_sys_ops::launch_windows_app(clean_target)
+            } else {
+                #[cfg(windows)]
+                {
+                    let focused = win32_apps::focus_window(&t_lower);
+                    if focused {
+                        std::thread::sleep(std::time::Duration::from_millis(80));
+                        if t_lower.contains("vlc") || t_lower.contains("youtube") || t_lower.contains("netflix") || t_lower.contains("prime") {
+                            win32_system_agent::send_single_key(win32_system_agent::VK_SPACE);
+                        } else {
+                            win32_system_agent::media_play_pause();
+                        }
+                        return Ok(format!("{} {}.", if lower_act == "pause" { "Paused" } else { "Toggled playback in" }, clean_target));
+                    }
+                }
+                if lower_act != "pause" && matches!(t_lower.as_str(), "spotify" | "vlc" | "youtube" | "music") {
+                    let target_uri = if t_lower == "youtube" { "https://www.youtube.com" } else { clean_target };
+                    let _ = win_sys_ops::launch_windows_app(target_uri);
+                    #[cfg(windows)]
+                    {
+                        std::thread::sleep(std::time::Duration::from_millis(600));
+                        win32_system_agent::media_play_pause();
+                    }
+                    Ok(format!("Opened and started playback in {}.", clean_target))
+                } else if lower_act != "pause" && lower_act != "media_play_pause" {
+                    // Play a specific song/video query on YouTube
+                    let encoded = url_encode_query(clean_target);
+                    win_sys_ops::launch_windows_app(&format!("https://www.youtube.com/results?search_query={}", encoded))
+                } else {
+                    #[cfg(windows)]
+                    win32_system_agent::media_play_pause();
+                    Ok("Toggled media playback.".to_string())
+                }
+            }
         }
         "media_next" | "next_track" | "next_song" | "skip" => {
             #[cfg(windows)]
@@ -4967,12 +5102,70 @@ fn execute_system_action_unchecked(action: &str, target: &str) -> Result<String,
         | "refresh" | "refresh_page" | "browser_back" | "go_back"
         | "browser_forward" | "go_forward" | "browser_navigate" | "navigate"
         | "browser_click" | "browser_type" | "browser_read" => {
+            if lower_act == "navigate" || lower_act == "browser_navigate" {
+                let t_lower = clean_target.to_lowercase();
+                if matches!(t_lower.as_str(), "desktop" | "downloads" | "download" | "documents" | "document") {
+                    return desktop_intel::desktop_navigate_target(clean_target.to_string());
+                }
+                if matches!(t_lower.as_str(), "settings" | "control panel" | "task manager" | "device manager" | "file explorer" | "explorer") {
+                    return win_sys_ops::launch_windows_app(clean_target);
+                }
+            }
+
             match playwright_bridge::execute_action(&lower_act, clean_target) {
                 Ok(msg) => Ok(msg),
-                Err(e) if (lower_act == "browser_navigate" || lower_act == "navigate") && !clean_target.is_empty() => {
-                    win_sys_ops::launch_windows_app(clean_target).map_err(|_| e)
+                Err(e) => {
+                    #[cfg(windows)]
+                    {
+                        match lower_act.as_str() {
+                            "browser_navigate" | "navigate" if !clean_target.is_empty() => {
+                                let url = if clean_target.contains('.') && !clean_target.contains(' ') && !clean_target.starts_with("http") {
+                                    format!("https://{}", clean_target)
+                                } else {
+                                    clean_target.to_string()
+                                };
+                                return win_sys_ops::launch_windows_app(&url).map_err(|_| e);
+                            }
+                            "new_tab" => {
+                                win32_system_agent::restore_external_focus(None);
+                                win32_system_agent::send_key_combo_2(win32_system_agent::VK_CONTROL, 0x54); // Ctrl+T
+                                return Ok("Opened new tab.".to_string());
+                            }
+                            "close_tab" => {
+                                win32_system_agent::restore_external_focus(None);
+                                win32_system_agent::send_key_combo_2(win32_system_agent::VK_CONTROL, 0x57); // Ctrl+W
+                                return Ok("Closed current tab.".to_string());
+                            }
+                            "next_tab" => {
+                                win32_system_agent::restore_external_focus(None);
+                                win32_system_agent::send_key_combo_2(win32_system_agent::VK_CONTROL, win32_system_agent::VK_TAB);
+                                return Ok("Switched to next tab.".to_string());
+                            }
+                            "prev_tab" | "previous_tab" => {
+                                win32_system_agent::restore_external_focus(None);
+                                win32_system_agent::send_key_combo_3(win32_system_agent::VK_CONTROL, win32_system_agent::VK_SHIFT, win32_system_agent::VK_TAB);
+                                return Ok("Switched to previous tab.".to_string());
+                            }
+                            "refresh" | "refresh_page" => {
+                                win32_system_agent::restore_external_focus(None);
+                                win32_system_agent::send_single_key(win32_system_agent::VK_F5);
+                                return Ok("Refreshed active window.".to_string());
+                            }
+                            "browser_back" | "go_back" => {
+                                win32_system_agent::restore_external_focus(None);
+                                win32_system_agent::send_key_combo_2(win32_system_agent::VK_MENU, win32_system_agent::VK_LEFT);
+                                return Ok("Navigated back.".to_string());
+                            }
+                            "browser_forward" | "go_forward" => {
+                                win32_system_agent::restore_external_focus(None);
+                                win32_system_agent::send_key_combo_2(win32_system_agent::VK_MENU, win32_system_agent::VK_RIGHT);
+                                return Ok("Navigated forward.".to_string());
+                            }
+                            _ => {}
+                        }
+                    }
+                    Err(e)
                 }
-                Err(e) => Err(e),
             }
         }
         "save" | "save_file" => {
@@ -7691,6 +7884,17 @@ fn dispatch_parsed_action(action: &str, target: &str, reply: String) -> (Option<
             | "get_clipboard"
             | "sleep_pc" | "sleep" | "hibernate" | "restart_pc" | "restart" | "shutdown_pc" | "shutdown" | "logoff"
             | "git_status" | "git_push" | "git_pull" | "git_log"
+            | "play" | "pause" | "resume" | "toggle_play" | "media_play" | "media_play_pause"
+            | "media_next" | "next_track" | "next_song" | "skip"
+            | "media_prev" | "prev_track" | "previous_song" | "previous_track"
+            | "media_stop" | "stop_music"
+            | "new_tab" | "close_tab" | "next_tab" | "prev_tab" | "previous_tab"
+            | "refresh" | "refresh_page" | "browser_back" | "go_back" | "browser_forward" | "go_forward"
+            | "save" | "save_file" | "copy" | "paste" | "select_all" | "undo" | "redo"
+            | "maximize" | "minimize" | "restore" | "snap_left" | "snap_right" | "switch_window" | "close_window"
+            | "press_enter" | "enter" | "press_escape" | "escape" | "press_tab" | "tab"
+            | "press_shift_tab" | "shift_tab" | "press_backspace" | "backspace" | "clear_field" | "submit_form" | "submit"
+            | "create" | "new" | "delete" | "remove" | "close_app" | "close"
     );
 
     if target.trim().is_empty() && !allow_empty_target {
@@ -7918,12 +8122,14 @@ Never sound like a rigid robot, a text log, or a mechanical script.
 Always respond ONLY with a single valid JSON object:
 {{"action":"<action_name>","target":"<target_or_args>","reply":"<your spoken natural reply>"}}
 
-Available actions:
-- Apps & Processes: "open_app" (any app, URI, or path), "close_app" (app name or PID), "focus_app", "list_processes" (optional filter)
+Available actions (Full Windows Administrator Access across all apps):
+- Apps & Windows: "open_app" (any app, URI, or path), "close_app" (app name, PID, or empty/"this" for active window), "focus_app", "maximize", "minimize", "restore", "snap_left", "snap_right", "switch_window", "close_window", "list_processes"
+- Media Playback: "play" (optional app/song/URL), "pause" (optional app), "media_next", "media_prev", "media_stop"
+- Navigation & Browser: "navigate" (URL, domain, folder, or settings page), "open_url", "new_tab", "close_tab", "next_tab", "prev_tab", "refresh", "go_back", "go_forward", "browser_click", "browser_type", "scroll_down", "scroll_up"
+- Files, Folders & In-App Editing: "create" (file, folder, or active-app Ctrl+N), "delete" (file, folder, or active-app selection), "modify" (file "path|content" or JSON {{"path","old","new"}} or active-app text), "create_file" ("path|content"), "read_file" ("path"), "modify_file", "delete_file" ("path"), "move_file" ("src|dst"), "copy_file" ("src|dst"), "create_folder" ("path"), "delete_folder" ("path"), "list_dir" ("path"), "file_search" ("query"), "open_file" ("path"), "type_text", "click_element", "save", "copy", "paste", "select_all", "undo", "redo"
 - Shells & Admin: "run_cmd" (PowerShell command), "cmd" (CMD command), "run_as_admin" (elevated PowerShell)
-- Files & Folders: "create_file" ("path|content"), "read_file" ("path"), "modify_file" ("path|content" or JSON {{"path","old","new"}}), "delete_file" ("path"), "move_file" ("src|dst"), "copy_file" ("src|dst"), "create_folder" ("path"), "delete_folder" ("path"), "list_dir" ("path"), "file_info" ("path"), "file_search" ("query"), "open_file" ("path")
 - Services & Resources: "list_services", "service_status", "start_service", "stop_service", "restart_service", "system_info", "disk_info", "network_info", "battery_info", "registry_read", "registry_write", "env_get", "env_set"
-- Browser & System: "open_url", "browser_navigate", "new_tab", "close_tab", "system_ctrl" (target: "lock_pc"|"sleep_pc"|"hibernate"|"restart_pc"|"shutdown_pc"|"minimize_all"|"volume_mute"|"volume_up"|"volume_down"|"screenshot"), "volume_set" ("0-100"), "brightness_set" ("0-100"), "none"
+- System Controls: "system_ctrl" (target: "lock_pc"|"sleep_pc"|"hibernate"|"restart_pc"|"shutdown_pc"|"minimize_all"|"volume_mute"|"volume_up"|"volume_down"|"screenshot"), "volume_set" ("0-100"), "brightness_set" ("0-100"), "none"
 - UI Mode: "switch_mode" (target: "system" | "agent") — switch JARVIS between System Mode (Blue dashboard) and Agent Mode (Red workspace)
 
 Rules:
@@ -8073,6 +8279,34 @@ fn start_ai_router_worker() {
     }
 }
 
+fn start_tts_service_worker() {
+    if let Ok(c) = reqwest::blocking::Client::builder().timeout(Duration::from_millis(500)).build() {
+        if let Ok(resp) = c.get("http://127.0.0.1:5000/health").send() {
+            if resp.status().is_success() {
+                return;
+            }
+        }
+    }
+    let Some(script_buf) = find_file_in_candidates("scripts/neural_tts_service.py") else {
+        return;
+    };
+    let abs_script = std::fs::canonicalize(&script_buf).unwrap_or(script_buf);
+    let script_path = abs_script.to_string_lossy().to_string();
+    let py_exe = resolve_project_python();
+    let mut cmd = silent_command(&py_exe);
+    if let Some(root_dir) = abs_script.parent().and_then(|p| p.parent()) {
+        if !root_dir.as_os_str().is_empty() {
+            cmd.current_dir(root_dir);
+            cmd.env("PYTHONPATH", root_dir);
+        }
+    }
+    cmd.args([&script_path, "5000"]);
+    if let Ok(child) = spawn_managed_child(cmd) {
+        ACTIVE_TTS_SERVICE_PID.store(child.id(), Ordering::SeqCst);
+        println!("[Neural TTS] Launched with PID {}", child.id());
+    }
+}
+
 #[derive(Serialize, Clone, Debug)]
 pub struct ServiceHealthInfo {
     pub name: String,
@@ -8150,6 +8384,15 @@ fn recover_failed_component(name: &str) -> bool {
             );
             true
         }
+        "neural_tts" => {
+            recover_http_service(
+                "neural_tts",
+                &ACTIVE_TTS_SERVICE_PID,
+                start_tts_service_worker,
+                "Auto-diagnostics triggered neural_tts recovery".to_string(),
+            );
+            true
+        }
         _ => false,
     }
 }
@@ -8163,6 +8406,7 @@ fn run_system_diagnostics(auto_recover: Option<bool>) -> serde_json::Value {
         .ok();
     let probes = vec![
         ("ai_router", "http://127.0.0.1:5008/health".to_string(), "Check core/llm_client.py --serve 5008."),
+        ("neural_tts", "http://127.0.0.1:5000/health".to_string(), "Check scripts/neural_tts_service.py 5000."),
         ("memory_manager", "http://127.0.0.1:5008/memory/health".to_string(), "Check central MemoryManager in core/llm_client.py."),
     ];
     let mut probe_results = serde_json::Map::new();
@@ -8274,16 +8518,7 @@ static SYSTEM_MEDIA_DUCKED: std::sync::atomic::AtomicBool = std::sync::atomic::A
 
 #[tauri::command]
 fn set_system_ducking(duck: bool) -> Result<bool, String> {
-    let was_ducked = SYSTEM_MEDIA_DUCKED.load(Ordering::SeqCst);
-    if duck && !was_ducked {
-        SYSTEM_MEDIA_DUCKED.store(true, Ordering::SeqCst);
-        win32_system_agent::media_play_pause();
-        println!("[Audio Ducking] Background media paused for pure voice interaction.");
-    } else if !duck && was_ducked {
-        SYSTEM_MEDIA_DUCKED.store(false, Ordering::SeqCst);
-        win32_system_agent::media_play_pause();
-        println!("[Audio Ducking] Background media resumed.");
-    }
+    SYSTEM_MEDIA_DUCKED.store(duck, Ordering::SeqCst);
     Ok(duck)
 }
 
@@ -8814,7 +9049,7 @@ pub fn run() {
     tauri::Builder::default()
         .on_window_event(|_window, event| {
             if let tauri::WindowEvent::Destroyed = event {
-                for atomic_pid in [&ACTIVE_PLAYWRIGHT_PID, &ACTIVE_AI_ROUTER_PID] {
+                for atomic_pid in [&ACTIVE_PLAYWRIGHT_PID, &ACTIVE_AI_ROUTER_PID, &ACTIVE_TTS_SERVICE_PID] {
                     let pid = atomic_pid.load(Ordering::SeqCst);
                     if pid > 0 {
                         let mut k = silent_command("taskkill");
@@ -8867,6 +9102,18 @@ pub fn run() {
                     &ACTIVE_AI_ROUTER_PID,
                     start_ai_router_worker,
                     ai_app_handle,
+                );
+            });
+
+            // Spawn Neural TTS service (Kokoro -> Piper -> SAPI) with auto-recovery supervisor
+            let tts_app_handle = app.handle().clone();
+            std::thread::spawn(move || {
+                supervise_http_worker(
+                    "neural_tts",
+                    "http://127.0.0.1:5000/health",
+                    &ACTIVE_TTS_SERVICE_PID,
+                    start_tts_service_worker,
+                    tts_app_handle,
                 );
             });
 

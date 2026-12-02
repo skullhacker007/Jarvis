@@ -69,7 +69,24 @@ if os.getenv("JARVIS_DISABLE_KOKORO", "0") != "1" and kokoro_model_path and koko
 
 piper_voice = None
 piper_available = False
+if os.getenv("JARVIS_DISABLE_PIPER", "0") != "1" and piper_model_path:
+    try:
+        from piper.voice import PiperVoice
+        piper_voice = PiperVoice.load(piper_model_path)
+        piper_available = True
+        print(f"[Neural TTS] Piper ONNX loaded from {piper_model_path}.", flush=True)
+    except Exception as e:
+        print(f"[Neural TTS Warning] Failed to load Piper ONNX ({e}).", file=sys.stderr, flush=True)
+
 _sapi_available = False
+_sapi_lock = threading.Lock()
+if os.getenv("JARVIS_DISABLE_SAPI", "0") != "1":
+    try:
+        import importlib.util as _ilu
+        if _ilu.find_spec("pyttsx3") is not None:
+            _sapi_available = True
+    except Exception:
+        _sapi_available = False
 
 # Short-phrase LRU audio cache
 _TTS_CACHE: OrderedDict[tuple, tuple[bytes, str, str]] = OrderedDict()

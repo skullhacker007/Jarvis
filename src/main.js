@@ -5355,6 +5355,10 @@ const voicePipeline = new VoicePipelineController({
   connectOutputNode: (source, ctx) => {
     AgentVoiceRing.connectOutputSource(source, ctx);
   },
+  onMicReady: (source, ctx) => {
+    AgentVoiceRing.attachMicSource(source, ctx);
+  },
+  onFallbackSpeak: (text, requestId) => speakClauseWithSpeechSynthesis(text, requestId),
   onPlaybackStart: () => {
     isSpeakingTTS = true;
     speechTargetAmp = 0.85;
@@ -5391,7 +5395,7 @@ async function classifyVoiceMode(transcript) {
   } catch (e) {}
   // Fast local JS fallback if port 5008 is unreachable
   const lower = (transcript || "").toLowerCase().trim();
-  const isCmd = /^(?:open|launch|start|run|close|quit|minimize|maximize|mute|unmute|volume|screenshot|call|dial|remember|recall|undo|git\s+|find\s+file)/i.test(lower);
+  const isCmd = /^(?:please\s+)?(?:open|launch|start|run|close|quit|exit|kill|terminate|minimize|maximize|restore|snap|play|pause|resume|skip|next|prev(?:ious)?|navigate|go\s+(?:to|back|forward)|refresh|reload|new\s+tab|close\s+tab|create|make|new\s+(?:file|folder|directory|document|tab|note)|delete|remove|modify|edit|update|rename|save|mute|unmute|volume|screenshot|click|type|write|press|scroll|call|dial|remember|recall|forget|undo|redo|copy|paste|select\s+all|git\s+|find\s+file|switch\s+to|focus\s+|lock\s+screen|sleep|shutdown|restart)/i.test(lower);
   return {
     mode: isCmd ? "command" : "discussion",
     reason: isCmd ? "js_fallback_command" : "js_fallback_discussion",
@@ -5439,7 +5443,7 @@ function isSentenceBoundaryAt(text, idx) {
   return true;
 }
 
-function extractSpeakableClause(buffer) {
+function extractSpeakableClause(buffer, minSentenceLen = 28, maxRunOnLen = 160) {
   // Split only at true sentence boundaries with enough length so prosody stays natural
   for (let i = 0; i < buffer.length; i++) {
     const ch = buffer[i];
@@ -5460,7 +5464,8 @@ function extractSpeakableClause(buffer) {
       continue;
     }
     const candidate = buffer.slice(0, end + 1).trim();
-    if (candidate.length >= 18 || (ch === "\n" && candidate.length >= 8)) {
+    const isSentenceEnd = /[.!?]$/.test(candidate);
+    if ((isSentenceEnd && candidate.length >= minSentenceLen) || (ch === "\n" && candidate.length >= 48)) {
       let restStart = end + 1;
       while (restStart < buffer.length && /\s/.test(buffer[restStart])) {
         restStart++;
@@ -5468,6 +5473,21 @@ function extractSpeakableClause(buffer) {
       return { clause: candidate, rest: buffer.slice(restStart) };
     }
     i = end;
+  }
+
+  // If a long run-on clause exceeds maxRunOnLen without a period, break cleanly at a comma/semicolon/colon
+  if (buffer.length >= maxRunOnLen) {
+    for (let i = maxRunOnLen - 20; i >= 60; i--) {
+      const ch = buffer[i];
+      if ((ch === "," || ch === ";" || ch === ":") && (i + 1 === buffer.length || /\s/.test(buffer[i + 1]))) {
+        const candidate = buffer.slice(0, i + 1).trim();
+        let restStart = i + 1;
+        while (restStart < buffer.length && /\s/.test(buffer[restStart])) {
+          restStart++;
+        }
+        return { clause: candidate, rest: buffer.slice(restStart) };
+      }
+    }
   }
   return null;
 }
@@ -5555,7 +5575,7 @@ async function streamDiscussionAndSpeak(promptText, source = "voice") {
 
   const activeUiModeLabel = currentJarvisMode === "agent" ? "Agent Mode (Red Workspace)" : "System Mode (Blue HUD)";
   const discussionSysPrompt =
-    "You are JARVIS, a sharp, warm, natural conversational AI assistant with full Windows System Administrator access. Always address the user as sir. Speak in smooth, natural spoken English with contractions and conversational phrasing—never like a robotic status readout, and without markdown or bullet lists—in 1 to 3 sentences, unless the user asks for a full breakdown or list (such as agents, departments, models, skills, plugins, or system specs), in which case answer accurately using the live context below. Current Active UI Mode: " +
+    "You are JARVIS, a sharp, warm, natural conversational AI assistant with full Windows System Administrator access. Always address the user as sir. Speak in smooth, natural, flowing spoken English—use contractions, natural transitions, and conversational cadence, never sounding like a robotic readout, status log, or bulleted list. Keep conversational replies concise (1 to 3 sentences) unless the user asks for a full breakdown or list (such as agents, departments, models, skills, plugins, or system specs), in which case answer accurately using the live context below. Current Active UI Mode: " +
     activeUiModeLabel +
     (liveSystemContext ? "\n\n" + liveSystemContext : "");
 
@@ -5701,7 +5721,12 @@ async function streamDiscussionAndSpeak(promptText, source = "voice") {
             }
             showJarvisFeedback(fullReply, "discussion", false);
 
-            const extracted = extractSpeakableClause(clauseBuffer);
+            const isFirstClause = firstSoundPlayedMs === null && audioPromiseQueue.length === 0;
+            const extracted = extractSpeakableClause(
+              clauseBuffer,
+              isFirstClause ? 24 : 90,
+              isFirstClause ? 150 : 220
+            );
             if (extracted) {
               clauseBuffer = extracted.rest;
               enqueueClauseTTS(extracted.clause);
@@ -5927,6 +5952,8 @@ async function speakResponse(text, _options = {}) {
 // -------------------------------------------------------------
 // EXECUTE USER DIRECTIVE (Queen Model as Brain + Admin Execution)
 // -------------------------------------------------------------
+let activeDirectiveSeq = 0;
+
 async function processDirective(prompt, shouldOpenInput = false, source = "text") {
   const clean = prompt.trim();
   if (!clean) return;
@@ -5935,6 +5962,8 @@ async function processDirective(prompt, shouldOpenInput = false, source = "text"
     console.log("[Boot Gate] Ignoring directive while systems are still initializing:", clean);
     return;
   }
+
+  const directiveSeq = ++activeDirectiveSeq;
 
   if (shouldOpenInput) {
     openInputBar();
@@ -5983,7 +6012,6 @@ async function processDirective(prompt, shouldOpenInput = false, source = "text"
       : `${tod}, sir. Standing by.`;
     showJarvisFeedback(replyMsg, "greeting");
     await speakResponse(replyMsg);
-    setSystemState("idle");
     return;
   }
 
@@ -5994,6 +6022,7 @@ async function processDirective(prompt, shouldOpenInput = false, source = "text"
     showJarvisFeedback(`Launching ${targetApp}...`, "open_app", true);
     try {
       const out = await invoke("run_direct_action", { action: "open_app", target: targetApp });
+      if (directiveSeq !== activeDirectiveSeq) return;
       const verified = typeof out === "string" && out.trim().length > 0 && !/error|failed|not\s+found|unable/i.test(out);
       const replyMsg = verified
         ? `${targetApp} is open, sir.`
@@ -6001,11 +6030,11 @@ async function processDirective(prompt, shouldOpenInput = false, source = "text"
       showJarvisFeedback(replyMsg, verified ? "open_app" : "error");
       await speakResponse(replyMsg, { fastCommand: true });
     } catch (err) {
+      if (directiveSeq !== activeDirectiveSeq) return;
       const errMsg = `Failed to launch ${targetApp}, sir.`;
       showJarvisFeedback(errMsg, "error");
       await speakResponse(errMsg, { fastCommand: true });
     }
-    setSystemState("idle");
     return;
   }
 
@@ -6018,8 +6047,7 @@ async function processDirective(prompt, shouldOpenInput = false, source = "text"
     const localTimeStr = now.toLocaleTimeString(undefined, { hour: "numeric", minute: "2-digit", hour12: true });
     const replyMsg = tz ? `The time is currently ${localTimeStr} (${tz}), sir.` : `The time is currently ${localTimeStr}, sir.`;
     showJarvisFeedback(replyMsg, "time");
-    speakResponse(replyMsg);
-    setSystemState("idle");
+    await speakResponse(replyMsg);
     return;
   }
 
@@ -6031,8 +6059,7 @@ async function processDirective(prompt, shouldOpenInput = false, source = "text"
     const localDateStr = now.toLocaleDateString(undefined, { weekday: "long", year: "numeric", month: "long", day: "numeric" });
     const replyMsg = `Today is ${localDateStr}, sir.`;
     showJarvisFeedback(replyMsg, "date");
-    speakResponse(replyMsg);
-    setSystemState("idle");
+    await speakResponse(replyMsg);
     return;
   }
 
@@ -6042,8 +6069,7 @@ async function processDirective(prompt, shouldOpenInput = false, source = "text"
       NaviVisionSensor.startWebcam();
       const replyMsg = "Optical camera sensor engaged, sir. Scanning items in visual range.";
       showJarvisFeedback(replyMsg, "camera");
-      speakResponse(replyMsg);
-      setSystemState("idle");
+      await speakResponse(replyMsg);
       return;
     }
     const detections = NaviVisionSensor.getActiveDetections();
@@ -7298,11 +7324,12 @@ async function runStartupReadinessAndGreeting() {
   const WELCOME_READY_SPEECH =
     "System diagnostics: Complete. AI agents: Online. Voice output: Active. Neural network: Connected. All systems: Operational. Everything is ready, sir. Jarvis is online. At your service, sir.";
 
+  let initSpeechPromise = Promise.resolve();
   if (!window.__jarvisWelcomeInitSpoken) {
     window.__jarvisWelcomeInitSpoken = true;
     showJarvisFeedback(WELCOME_INIT_DISPLAY, "greeting");
     if (!voiceMutedByUser) {
-      speakResponse(WELCOME_INIT_SPEECH).catch(() => {});
+      initSpeechPromise = speakResponse(WELCOME_INIT_SPEECH).catch(() => {});
     }
   }
 
@@ -7358,6 +7385,7 @@ async function runStartupReadinessAndGreeting() {
     llmProbePromise,
     swarmWarmupPromise,
     contextWarmupPromise,
+    initSpeechPromise,
   ]);
 
   if (readiness.llm) {

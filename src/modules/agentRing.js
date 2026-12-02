@@ -71,6 +71,25 @@ export const AgentVoiceRing = (() => {
     }
   }
 
+  function attachMicSource(sourceNode, audioCtx) {
+    if (!sourceNode || !audioCtx) return micAnalyser;
+    try {
+      if (micAnalyser && micAudioCtx === audioCtx) {
+        sourceNode.connect(micAnalyser);
+        return micAnalyser;
+      }
+      micAudioCtx = audioCtx;
+      micAnalyser = audioCtx.createAnalyser();
+      micAnalyser.fftSize = 256;
+      micAnalyser.smoothingTimeConstant = 0.78;
+      sourceNode.connect(micAnalyser);
+      return micAnalyser;
+    } catch (err) {
+      console.warn("[AgentVoiceRing] attachMicSource failed:", err?.message || err);
+      return null;
+    }
+  }
+
   async function ensureMicAnalyser() {
     if (micAnalyser) return micAnalyser;
     if (micInitPromise) return micInitPromise;
@@ -384,6 +403,7 @@ export const AgentVoiceRing = (() => {
     setState,
     getState: () => currentState,
     setModeActive,
+    attachMicSource,
     ensureMicAnalyser,
     getMicAnalyser: () => micAnalyser,
     connectOutputSource,

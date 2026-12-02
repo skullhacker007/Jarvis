@@ -543,8 +543,8 @@ async def serve_ai_router(port: int = 5008):
         dg_url = (
             "wss://api.deepgram.com/v1/listen"
             "?model=nova-2&language=en&encoding=linear16&sample_rate=16000&channels=1"
-            "&interim_results=true&endpointing=350&utterance_end_ms=1000"
-            "&vad_events=true&smart_format=true"
+            "&interim_results=true&endpointing=450&utterance_end_ms=1000"
+            "&vad_events=true&smart_format=true&punctuate=true"
         )
         session = router.selector._get_session()
         dg_ws = None
@@ -620,7 +620,7 @@ async def serve_ai_router(port: int = 5008):
             local_timeout = _aiohttp.ClientTimeout(total=15.0)
             async with session.post(
                 local_url,
-                json={"input": text, "voice": "bm_george", "speed": 0.98},
+                json={"input": text, "voice": "bm_george", "speed": 1.0},
                 timeout=local_timeout,
             ) as local_resp:
                 if local_resp.status == 200:

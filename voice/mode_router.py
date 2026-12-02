@@ -45,14 +45,18 @@ _SIMPLE_LAUNCH_RE = re.compile(
 # Broader deterministic Command Mode patterns
 _COMMAND_VERBS_RE = re.compile(
     r"^(?:please\s+)?(?:"
-    r"open|launch|start|run|close|quit|exit|kill|minimize|maximize|restore|snap|"
+    r"open|launch|start|run|close|quit|exit|kill|terminate|minimize|maximize|restore|snap|"
+    r"play|pause|resume|skip|next\s+(?:track|song|tab|window)|prev(?:ious)?\s+(?:track|song|tab|window)|"
+    r"navigate|go\s+(?:to|back|forward)|refresh|reload|new\s+tab|close\s+tab|"
+    r"create|make|new\s+(?:file|folder|directory|document|tab|note)|"
+    r"delete|remove|modify|edit|update|rename|save|"
     r"mute|unmute|volume|set\s+volume|turn\s+(?:up|down|on|off)|"
-    r"screenshot|capture\s+screen|click|double\s+click|right\s+click|type|press|scroll|"
+    r"screenshot|capture\s+screen|click|double\s+click|right\s+click|type|write|press|scroll|"
     r"call|dial|phone|ring|hang\s+up|end\s+call|"
-    r"remember|recall|forget|undo|revert|copy|paste|clipboard|"
+    r"remember|recall|forget|undo|revert|redo|copy|paste|select\s+all|clipboard|"
     r"git\s+(?:status|commit|push|pull|branch|log)|"
     r"find\s+file|search\s+files?|lock\s+screen|sleep|shutdown|restart|"
-    r"switch\s+to|focus\s+window|show\s+desktop"
+    r"switch\s+to|focus\s+(?:window|app)?|show\s+desktop"
     r")\b",
     re.IGNORECASE,
 )

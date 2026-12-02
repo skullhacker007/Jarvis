@@ -220,6 +220,37 @@ async function runTests() {
   assert.equal(ctrl.isPlaying, false, "Mute must immediately stop active playback");
   ctrl.setMuted(false);
 
+  // Scenario 10: Anti-aliased 48kHz->16kHz downsampling & echo rejection + fallback speak
+  const downsampled = float32ToPcm16(new Float32Array([0.3, 0.3, 0.3, -0.6, -0.6, -0.6]), 48000);
+  assert.equal(downsampled.length, 2, "48kHz to 16kHz must downsample 3:1");
+  assert.ok(downsampled[0] > 9000 && downsampled[1] < -18000, "Downsampled values must preserve averaged amplitude");
+
+  const echoFinals = [];
+  let fallbackSpoken = "";
+  const ctrl2 = new VoicePipelineController({
+    onFinalTranscript: (t) => echoFinals.push(t),
+    onFallbackSpeak: async (text) => { fallbackSpoken = text; },
+  });
+  const reqEcho = ctrl2.beginNewRequest();
+  await ctrl2.playPreparedAudio({ audioBuffer: { duration: 0.2 }, text: "All systems are nominal, sir." }, reqEcho);
+  // Simulate speaker echo picked up right after playback
+  ctrl2._handleDeepgramMessage(JSON.stringify({
+    type: "Results",
+    is_final: true,
+    speech_final: true,
+    channel: { alternatives: [{ transcript: "all systems are nominal" }] },
+  }));
+  assert.equal(echoFinals.length, 0, "Echo of JARVIS speech must be ignored");
+
+  // Simulate TTS HTTP failure triggering onFallbackSpeak
+  globalThis.fetch = async () => ({ ok: false, arrayBuffer: async () => new ArrayBuffer(0) });
+  const reqFb = ctrl2.beginNewRequest();
+  const prepFb = await ctrl2.prefetchSentenceAudio("Fallback voice check.", reqFb);
+  assert.equal(prepFb?.fallbackText, "Fallback voice check.");
+  await ctrl2.playPreparedAudio(prepFb, reqFb);
+  assert.equal(fallbackSpoken, "Fallback voice check.");
+  ctrl2.destroy();
+
   // Scenario 8: Browser refresh / component unmount cleanup
   await ctrl.startListening();
   ctrl.destroy();
