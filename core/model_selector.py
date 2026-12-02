@@ -153,6 +153,21 @@ class DynamicModelSelector:
         self._refresh_lock = asyncio.Lock()
         self._benchmark_lock = asyncio.Lock()
         self._probe_lock = asyncio.Semaphore(1)
+        self._session: aiohttp.ClientSession | None = None
+        self._session_loop: asyncio.AbstractEventLoop | None = None
+
+    def _get_session(self, timeout_s: float = 30.0) -> aiohttp.ClientSession:
+        """Return a pooled ClientSession bound to the current running event loop."""
+        loop = asyncio.get_running_loop()
+        if (
+            self._session is None
+            or self._session.closed
+            or self._session_loop is not loop
+        ):
+            connector = aiohttp.TCPConnector(limit=24, keepalive_timeout=60)
+            self._session = aiohttp.ClientSession(connector=connector)
+            self._session_loop = loop
+        return self._session
 
     @staticmethod
     def _provider_specs() -> list[dict[str, str]]:
@@ -563,7 +578,7 @@ class DynamicModelSelector:
                 "completion_tokens": _positive_int(payload.get("eval_count")),
             }
 
-    async def generate(
+    async def _build_candidates(
         self,
         prompt: str,
         *,
@@ -572,12 +587,9 @@ class DynamicModelSelector:
         task: str = "chat",
         context_tokens: int = 0,
         max_tokens: int = 220,
-        temperature: float = 0.35,
-        image_b64: str | None = None,
-        image_mime_type: str = "image/jpeg",
         allowed_providers: set[str] | None = None,
-    ) -> dict[str, Any]:
-        messages = []
+    ) -> tuple[list[dict[str, Any]], list[ModelCandidate]]:
+        messages: list[dict[str, Any]] = []
         if system_prompt:
             messages.append({"role": "system", "content": system_prompt})
         messages.extend(history or [])
@@ -604,6 +616,204 @@ class DynamicModelSelector:
         )
         if not candidates:
             raise RuntimeError("No available discovered model satisfies this request")
+        return messages, candidates
+
+    async def stream_generate(
+        self,
+        prompt: str,
+        *,
+        history: list[dict[str, Any]] | None = None,
+        system_prompt: str = "",
+        task: str = "voice",
+        context_tokens: int = 0,
+        max_tokens: int = 220,
+        temperature: float = 0.35,
+        image_b64: str | None = None,
+        image_mime_type: str = "image/jpeg",
+        allowed_providers: set[str] | None = None,
+    ):
+        """True async-generator token streaming from Groq/OpenAI-compatible endpoints."""
+        if image_b64:
+            result = await self.generate(
+                prompt,
+                history=history,
+                system_prompt=system_prompt,
+                task=task,
+                context_tokens=context_tokens,
+                max_tokens=max_tokens,
+                temperature=temperature,
+                image_b64=image_b64,
+                image_mime_type=image_mime_type,
+                allowed_providers=allowed_providers,
+            )
+            text = result.get("text", "")
+            for match in re.finditer(r"\S+\s*", text):
+                yield {"token": match.group(0)}
+            yield {"done": True, **result}
+            return
+
+        messages, candidates = await self._build_candidates(
+            prompt,
+            history=history,
+            system_prompt=system_prompt,
+            task=task,
+            context_tokens=context_tokens,
+            max_tokens=max_tokens,
+            allowed_providers=allowed_providers,
+        )
+
+        errors = []
+        session = self._get_session()
+        for candidate in candidates:
+            if not await self._probe(candidate):
+                errors.append(f"{candidate.provider}: capability probe failed")
+                continue
+
+            headers: dict[str, str] = {}
+            if candidate.auth_header == "Authorization":
+                headers["Authorization"] = f"Bearer {candidate.api_key}"
+            elif candidate.auth_header:
+                headers[candidate.auth_header] = candidate.api_key
+
+            started = time.perf_counter()
+            first_token_at: float | None = None
+            chunks: list[str] = []
+            prompt_tokens = 0
+            completion_tokens = 0
+            timeout = aiohttp.ClientTimeout(total=30.0)
+
+            try:
+                if candidate.transport == "openai":
+                    async with session.post(
+                        f"{candidate.base_url}/chat/completions",
+                        headers=headers,
+                        timeout=timeout,
+                        json={
+                            "model": candidate.id,
+                            "messages": messages,
+                            "max_tokens": max_tokens,
+                            "temperature": temperature,
+                            "stream": True,
+                            "stream_options": {"include_usage": True},
+                        },
+                    ) as response:
+                        if response.status >= 400:
+                            payload = await response.text()
+                            raise RuntimeError(f"HTTP {response.status}: {payload[:300]}")
+                        ctype = response.headers.get("Content-Type", "")
+                        if "text/event-stream" not in ctype.lower():
+                            payload = await response.json()
+                            text = payload.get("choices", [{}])[0].get("message", {}).get("content", "") or ""
+                            usage = payload.get("usage", {})
+                            prompt_tokens = _positive_int(usage.get("prompt_tokens"))
+                            completion_tokens = _positive_int(usage.get("completion_tokens"))
+                            if text:
+                                first_token_at = time.perf_counter()
+                                chunks.append(text)
+                                yield {"token": text}
+                        else:
+                            async for raw_line in response.content:
+                                line = raw_line.decode("utf-8", errors="ignore").strip()
+                                if not line.startswith("data:"):
+                                    continue
+                                data_str = line[5:].strip()
+                                if data_str == "[DONE]":
+                                    break
+                                try:
+                                    pkt = json.loads(data_str)
+                                except Exception:
+                                    continue
+                                usage = pkt.get("usage")
+                                if isinstance(usage, dict):
+                                    prompt_tokens = _positive_int(usage.get("prompt_tokens"), prompt_tokens)
+                                    completion_tokens = _positive_int(usage.get("completion_tokens"), completion_tokens)
+                                delta = (pkt.get("choices") or [{}])[0].get("delta", {})
+                                tok = delta.get("content") or delta.get("reasoning_content") or ""
+                                if tok:
+                                    if first_token_at is None:
+                                        first_token_at = time.perf_counter()
+                                    chunks.append(tok)
+                                    yield {"token": tok}
+                else:
+                    result = await self._generate(
+                        candidate,
+                        messages,
+                        max_tokens=max_tokens,
+                        temperature=temperature,
+                    )
+                    text = result.get("text", "")
+                    prompt_tokens = _positive_int(result.get("prompt_tokens"))
+                    completion_tokens = _positive_int(result.get("completion_tokens"))
+                    if text:
+                        first_token_at = time.perf_counter()
+                        chunks.append(text)
+                        yield {"token": text}
+
+                full_text = "".join(chunks).strip()
+                if not full_text:
+                    raise RuntimeError("Model returned empty stream output")
+
+                elapsed = max(time.perf_counter() - started, 0.001)
+                p_tok = prompt_tokens or self._estimated_tokens(
+                    "\n".join(str(m.get("content", "")) for m in messages)
+                )
+                c_tok = completion_tokens or self._estimated_tokens(full_text)
+                candidate.tokens_used += p_tok + c_tok
+                if c_tok >= 6 or candidate.measured_speed <= 0:
+                    candidate.measured_speed = c_tok / elapsed
+                if candidate.probe_latency_ms <= 0:
+                    candidate.probe_latency_ms = elapsed * 1000
+                candidate.failures = 0
+                candidate.available = True
+                self._catalog_at = 0
+
+                yield {
+                    "done": True,
+                    "text": full_text,
+                    "model": candidate.id,
+                    "provider": candidate.provider,
+                    "prompt_tokens": p_tok,
+                    "completion_tokens": c_tok,
+                    "ttft_ms": round(((first_token_at or time.perf_counter()) - started) * 1000, 1),
+                    "latency_ms": round(elapsed * 1000, 1),
+                    "speed_tok_s": round(candidate.measured_speed, 2),
+                }
+                return
+            except Exception as exc:
+                if chunks:
+                    # Already streamed partial tokens to caller; do not mix another model's output.
+                    raise RuntimeError(f"Stream interrupted mid-response ({candidate.provider}): {exc}") from exc
+                candidate.failures += 1
+                candidate.available = False
+                candidate.last_tested = time.monotonic()
+                errors.append(f"{candidate.provider}: {exc}")
+                logger.warning("Selected stream model failed; attempting next suitable candidate: %s", exc)
+
+        raise RuntimeError("All suitable discovered models failed: " + "; ".join(errors))
+
+    async def generate(
+        self,
+        prompt: str,
+        *,
+        history: list[dict[str, Any]] | None = None,
+        system_prompt: str = "",
+        task: str = "chat",
+        context_tokens: int = 0,
+        max_tokens: int = 220,
+        temperature: float = 0.35,
+        image_b64: str | None = None,
+        image_mime_type: str = "image/jpeg",
+        allowed_providers: set[str] | None = None,
+    ) -> dict[str, Any]:
+        messages, candidates = await self._build_candidates(
+            prompt,
+            history=history,
+            system_prompt=system_prompt,
+            task=task,
+            context_tokens=context_tokens,
+            max_tokens=max_tokens,
+            allowed_providers=allowed_providers,
+        )
 
         errors = []
         for candidate in candidates:

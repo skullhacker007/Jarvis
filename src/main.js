@@ -10,6 +10,7 @@ import { JarvisNeuralClient } from "./modules/ai.js";
 import { JarvisTaskPlanner } from "./modules/planner.js";
 import { AgentVoiceRing } from "./modules/agentRing.js";
 import { AgentSwarmUI } from "./modules/agentSwarm.js";
+import { VoicePipelineController, VOICE_STATES } from "./modules/voicePipeline.js";
 
 function getTauriInvoke() {
   if (typeof window !== "undefined") {
@@ -134,6 +135,7 @@ const btnDockSearch = document.getElementById("btn-dock-search");
 const visorContainer = document.getElementById("holographic-visor-container");
 const visorCommandForm = document.getElementById("visor-command-form");
 const visorCmdInput = document.getElementById("visor-cmd-input");
+const visorSttBtn = document.getElementById("visor-stt-btn");
 const visorMicBtn = document.getElementById("visor-mic-btn");
 const visorExecBtn = document.getElementById("visor-exec-btn");
 const visorResponseBanner = document.getElementById("visor-response-banner");
@@ -5139,19 +5141,26 @@ btnSyncPair?.addEventListener("click", async () => {
 // -------------------------------------------------------------
 // SYSTEM STATE MANAGER (HUD, VISOR & NEURAL OVERDRIVE)
 // -------------------------------------------------------------
-function setSystemState(state) {
+function setSystemState(rawState, detail = "") {
+  const state = rawState === "thinking" ? "processing" : (rawState || "idle");
   currentState = state;
 
   if (stopCondition) {
     if (state === "listening") {
       stopCondition.textContent = "Listening";
       stopCondition.className = "ref-cell-val yellow";
-    } else if (state === "thinking") {
-      stopCondition.textContent = "Generating...";
+    } else if (state === "processing") {
+      stopCondition.textContent = "Processing...";
       stopCondition.className = "ref-cell-val yellow";
     } else if (state === "speaking") {
-      stopCondition.textContent = "Transmitting";
+      stopCondition.textContent = "Speaking";
       stopCondition.className = "ref-cell-val cyan";
+    } else if (state === "interrupted") {
+      stopCondition.textContent = "Interrupted";
+      stopCondition.className = "ref-cell-val yellow";
+    } else if (state === "error") {
+      stopCondition.textContent = "Error";
+      stopCondition.className = "ref-cell-val red";
     } else {
       stopCondition.textContent = "Standby";
       stopCondition.className = "ref-cell-val cyan";
@@ -5160,7 +5169,7 @@ function setSystemState(state) {
 
   // Update Visor Beacon and Status Bar
   if (visorBeaconDot) {
-    if (state === "thinking") {
+    if (state === "processing") {
       visorBeaconDot.className = "visor-jarvis-dot thinking";
     } else if (state === "speaking") {
       visorBeaconDot.className = "visor-jarvis-dot speaking";
@@ -5172,10 +5181,14 @@ function setSystemState(state) {
   if (visorStatusLabel) {
     if (state === "listening") {
       visorStatusLabel.textContent = "LISTENING FOR DIRECTIVE...";
-    } else if (state === "thinking") {
-      visorStatusLabel.textContent = `INFERENCE // ${currentActiveModelName}`;
+    } else if (state === "processing") {
+      visorStatusLabel.textContent = `PROCESSING // ${currentActiveModelName}`;
     } else if (state === "speaking") {
-      visorStatusLabel.textContent = "TRANSMITTING VOCAL SYNTHESIS";
+      visorStatusLabel.textContent = "SPEAKING // CARTESIA VOICE";
+    } else if (state === "interrupted") {
+      visorStatusLabel.textContent = "INTERRUPTED // LISTENING...";
+    } else if (state === "error") {
+      visorStatusLabel.textContent = detail ? `ERROR // ${detail}` : "ERROR // VOICE PIPELINE";
     } else {
       visorStatusLabel.textContent = `${currentActiveModelName} // ONLINE`;
     }
@@ -5187,6 +5200,12 @@ function setSystemState(state) {
     } else {
       visorMicIndicator.classList.remove("active");
     }
+  }
+
+  if (visorSttBtn) {
+    const micActive = typeof voicePipeline !== "undefined" && voicePipeline.isListening();
+    visorSttBtn.classList.toggle("listening", micActive);
+    visorSttBtn.title = micActive ? "Listening Active (Click to Stop)" : "Start Voice Listening (Deepgram STT)";
   }
 
   if (visorMicBtn) {
@@ -5207,21 +5226,36 @@ function setSystemState(state) {
     } else if (state === "speaking") {
       visorMicText.textContent = "SPEAKING";
       visorMicText.classList.add("speaking");
-    } else if (state === "thinking") {
-      visorMicText.textContent = "THINKING";
+    } else if (state === "processing") {
+      visorMicText.textContent = "PROCESSING";
       visorMicText.classList.add("thinking");
+    } else if (state === "listening") {
+      visorMicText.textContent = "LISTENING";
+      visorMicText.classList.add("listening");
+    } else if (state === "interrupted") {
+      visorMicText.textContent = "INTERRUPTED";
+      visorMicText.classList.add("thinking");
+    } else if (state === "error") {
+      visorMicText.textContent = "ERROR";
+      visorMicText.classList.add("muted");
     } else {
-      visorMicText.textContent = "VOICE READY";
+      visorMicText.textContent = "IDLE";
     }
   }
 
   if (neuralEngineState) {
-    if (state === "thinking") {
-      neuralEngineState.textContent = "INFERENCE";
+    if (state === "processing") {
+      neuralEngineState.textContent = "PROCESSING";
       neuralEngineState.className = "neural-status-badge active";
     } else if (state === "speaking") {
       neuralEngineState.textContent = "VOCAL SYNTH";
       neuralEngineState.className = "neural-status-badge active";
+    } else if (state === "listening") {
+      neuralEngineState.textContent = "LISTENING";
+      neuralEngineState.className = "neural-status-badge active";
+    } else if (state === "error") {
+      neuralEngineState.textContent = "ERROR";
+      neuralEngineState.className = "neural-status-badge";
     } else {
       neuralEngineState.textContent = "ONLINE";
       neuralEngineState.className = "neural-status-badge";
@@ -5230,9 +5264,18 @@ function setSystemState(state) {
 
   const arcReactorEl = document.getElementById("navi-arc-reactor");
   if (arcReactorEl) {
-    arcReactorEl.classList.remove("state-idle", "state-listening", "state-thinking", "state-speaking", "overdrive");
+    arcReactorEl.classList.remove(
+      "state-idle",
+      "state-listening",
+      "state-thinking",
+      "state-processing",
+      "state-speaking",
+      "state-interrupted",
+      "state-error",
+      "overdrive"
+    );
     arcReactorEl.classList.add(`state-${state}`);
-    if (state === "thinking" || state === "speaking") {
+    if (state === "processing" || state === "speaking") {
       arcReactorEl.classList.add("overdrive");
     }
   }
@@ -5243,7 +5286,7 @@ function setSystemState(state) {
   const islandDot = document.getElementById("island-reactor-dot");
   const islandStatus = document.getElementById("island-status-text");
   if (islandDot) {
-    if (state === "listening" || state === "thinking" || state === "speaking") {
+    if (state === "listening" || state === "processing" || state === "speaking") {
       islandDot.classList.add("active");
     } else {
       islandDot.classList.remove("active");
@@ -5251,63 +5294,88 @@ function setSystemState(state) {
   }
   if (islandStatus) {
     if (state === "listening") islandStatus.textContent = "LISTENING...";
-    else if (state === "thinking") islandStatus.textContent = "PROCESSING...";
-    else if (state === "speaking") islandStatus.textContent = "TRANSMITTING...";
+    else if (state === "processing") islandStatus.textContent = "PROCESSING...";
+    else if (state === "speaking") islandStatus.textContent = "SPEAKING...";
+    else if (state === "interrupted") islandStatus.textContent = "INTERRUPTED";
+    else if (state === "error") islandStatus.textContent = "ERROR";
+    else islandStatus.textContent = "IDLE";
   }
 
   // Center Hologram Stage State Synchronization
   const centerStateVal = document.getElementById("center-state-val");
   if (centerStateVal) {
     if (state === "listening") centerStateVal.textContent = "LISTENING";
-    else if (state === "thinking") centerStateVal.textContent = "PROCESSING";
-    else if (state === "speaking") centerStateVal.textContent = "TRANSMITTING";
-    else centerStateVal.textContent = "DEPLOYED";
+    else if (state === "processing") centerStateVal.textContent = "PROCESSING";
+    else if (state === "speaking") centerStateVal.textContent = "SPEAKING";
+    else if (state === "interrupted") centerStateVal.textContent = "INTERRUPTED";
+    else if (state === "error") centerStateVal.textContent = "ERROR";
+    else centerStateVal.textContent = "IDLE";
   }
 }
 
 // -------------------------------------------------------------
 // NEURAL JARVIS VOICE & UNIFIED ANTI-COLLISION VOCAL MATRIX
 // -------------------------------------------------------------
-let currentActiveAudioSource = null;
-let currentNeuralAbortCtrl = null;
-let currentLlmAbortCtrl = null;
-let activeTtsAbortCtrls = new Set();
-let currentSpeechTurnId = 0;
 let lastSpeechEndTime = 0;
 let lastAckKey = null;
 let discussionHistory = [];
+let lastProcessedVoice = "";
+let lastProcessedTime = 0;
+
+const voicePipeline = new VoicePipelineController({
+  onStateChange: (state, detail) => {
+    setSystemState(state, detail);
+  },
+  onInterimTranscript: (interimText) => {
+    if (visorStatusLabel && interimText) {
+      visorStatusLabel.textContent = `LISTENING // "${interimText.slice(0, 64)}"`;
+    }
+  },
+  onFinalTranscript: (finalText) => {
+    const normalized = normalizeVoiceTranscription(finalText);
+    if (!normalized) return;
+    const now = Date.now();
+    if (now - lastProcessedTime < 2500 && isDuplicateOrSimilarVoice(normalized, lastProcessedVoice)) {
+      return;
+    }
+    lastProcessedVoice = normalized;
+    lastProcessedTime = now;
+    processDirective(normalized, false, "voice");
+  },
+  onInterrupt: () => {
+    isProcessingDirective = false;
+    isSpeakingTTS = false;
+    speechTargetAmp = 0.0;
+    speechVocalAmp = 0.0;
+    showJarvisFeedback("Listening...", "listening");
+  },
+  onError: (errMsg) => {
+    showJarvisFeedback(errMsg || "Voice pipeline error", "error");
+  },
+  connectOutputNode: (source, ctx) => {
+    AgentVoiceRing.connectOutputSource(source, ctx);
+  },
+  onFallbackSpeak: (text, reqId) => speakClauseWithSpeechSynthesis(text, reqId),
+  onPlaybackStart: () => {
+    isSpeakingTTS = true;
+    speechTargetAmp = 0.85;
+    speechVocalAmp = 0.85;
+    setSystemState("speaking");
+    try { invoke("set_system_ducking", { duck: true }).catch(() => {}); } catch (e) {}
+  },
+  onPlaybackEnd: () => {
+    isSpeakingTTS = false;
+    speechTargetAmp = 0.0;
+    speechVocalAmp = 0.0;
+    try { invoke("set_system_ducking", { duck: false }).catch(() => {}); } catch (e) {}
+  },
+});
 
 function stopAllSpokenAudio() {
-  currentSpeechTurnId++;
-  if (currentLlmAbortCtrl) {
-    try { currentLlmAbortCtrl.abort(); } catch (e) {}
-    currentLlmAbortCtrl = null;
-  }
-  if (currentNeuralAbortCtrl) {
-    try { currentNeuralAbortCtrl.abort(); } catch (e) {}
-    currentNeuralAbortCtrl = null;
-  }
-  if (activeTtsAbortCtrls.size > 0) {
-    for (const ctrl of activeTtsAbortCtrls) {
-      try { ctrl.abort(); } catch (e) {}
-    }
-    activeTtsAbortCtrls.clear();
-  }
-  if (currentActiveAudioSource) {
-    try {
-      currentActiveAudioSource.onended = null;
-      currentActiveAudioSource.stop();
-      currentActiveAudioSource.disconnect();
-    } catch (e) {}
-    currentActiveAudioSource = null;
-  }
-  if ("speechSynthesis" in window) {
-    try { window.speechSynthesis.cancel(); } catch (e) {}
-  }
+  voicePipeline.stopAllAudio("stopped");
   isSpeakingTTS = false;
   speechTargetAmp = 0.0;
   speechVocalAmp = 0.0;
-  // Restore background audio ducking if ducked
   try { invoke("set_system_ducking", { duck: false }).catch(() => {}); } catch (e) {}
 }
 
@@ -5349,8 +5417,7 @@ function extractSpeakableClause(buffer) {
 }
 
 async function streamDiscussionAndSpeak(promptText, source = "voice") {
-  stopAllSpokenAudio();
-  const turnId = ++currentSpeechTurnId;
+  const turnId = voicePipeline.beginNewRequest();
   const tTurnStart = performance.now();
 
   const isContinue = /^(?:continue|go\s+on|tell\s+me\s+more|more\s+detail|elaborate)[.!?]*$/i.test(promptText.trim());
@@ -5359,15 +5426,15 @@ async function streamDiscussionAndSpeak(promptText, source = "voice") {
     : promptText;
 
   const llmCtrl = new AbortController();
-  currentLlmAbortCtrl = llmCtrl;
+  voicePipeline.registerLlmController(llmCtrl);
+  setSystemState("processing");
 
   let fullReply = "";
   let clauseBuffer = "";
   let firstTokenMs = null;
-  let firstAudioReadyMs = null;
   let firstSoundPlayedMs = null;
 
-  // Sequential audio playback queue fed in parallel by TTS fetch promises
+  // Sequential audio playback queue fed in parallel by Cartesia TTS prefetch promises
   const audioPromiseQueue = [];
   let streamDone = false;
   let queueNotifier = null;
@@ -5381,35 +5448,34 @@ async function streamDiscussionAndSpeak(promptText, source = "voice") {
 
   const enqueueClauseTTS = (clauseText) => {
     const cleanClause = clauseText.replace(/[*#_`]/g, "").trim();
-    if (!cleanClause || voiceMutedByUser || turnId !== currentSpeechTurnId) return;
-    audioPromiseQueue.push({ text: cleanClause });
+    if (!cleanClause || voiceMutedByUser || !voicePipeline.isRequestActive(turnId)) return;
+    // Immediately start Cartesia TTS fetch in parallel so audio is ready before previous sentence ends
+    const audioPromise = voicePipeline.prefetchSentenceAudio(cleanClause, turnId);
+    audioPromiseQueue.push({ text: cleanClause, audioPromise });
     notifyQueue();
   };
 
-  // Start playback consumer in parallel with LLM token streaming (Browser speechSynthesis)
+  // Start playback consumer in parallel with Groq token streaming
   const playbackTask = (async () => {
-    if (voiceMutedByUser) return;
-    isSpeakingTTS = true;
-    setSystemState("speaking");
-    try { invoke("set_system_ducking", { duck: true }).catch(() => {}); } catch (e) {}
-
-    while (turnId === currentSpeechTurnId && !voiceMutedByUser) {
+    while (voicePipeline.isRequestActive(turnId) && !voiceMutedByUser) {
       if (audioPromiseQueue.length === 0) {
         if (streamDone) break;
         await new Promise((res) => { queueNotifier = res; });
         continue;
       }
       const item = audioPromiseQueue.shift();
-      if (turnId !== currentSpeechTurnId || voiceMutedByUser) break;
-      if (firstSoundPlayedMs === null) {
+      if (!voicePipeline.isRequestActive(turnId) || voiceMutedByUser) break;
+      const prepared = await item.audioPromise;
+      if (!voicePipeline.isRequestActive(turnId) || voiceMutedByUser) break;
+      if (prepared && firstSoundPlayedMs === null) {
         firstSoundPlayedMs = Math.round(performance.now() - tTurnStart);
         console.log(
           `[Voice Latency] llm_first_token_ms=${firstTokenMs} total_time_to_first_sound_ms=${firstSoundPlayedMs}`
         );
       }
-      await speakClauseWithSpeechSynthesis(item.text, turnId);
+      await voicePipeline.playPreparedAudio(prepared, turnId);
     }
-    if (turnId === currentSpeechTurnId) {
+    if (voicePipeline.isRequestActive(turnId)) {
       finishSpeechTurn(turnId);
     }
   })();
@@ -5481,7 +5547,7 @@ async function streamDiscussionAndSpeak(promptText, source = "voice") {
     const streamResult = await openDiscussionStreamResponse();
 
     if (streamResult.format === "rust_fallback") {
-      if (turnId === currentSpeechTurnId && streamResult.replyText) {
+      if (voicePipeline.isRequestActive(turnId) && streamResult.replyText) {
         firstTokenMs = Math.round(performance.now() - tTurnStart);
         fullReply = streamResult.replyText;
         const promptWords = effectivePrompt.split(/\s+/).filter(Boolean);
@@ -5503,7 +5569,7 @@ async function streamDiscussionAndSpeak(promptText, source = "voice") {
         }
         showJarvisFeedback(fullReply, "discussion", false);
         for (const clause of splitTextIntoSentences(fullReply)) {
-          if (turnId !== currentSpeechTurnId) break;
+          if (!voicePipeline.isRequestActive(turnId)) break;
           enqueueClauseTTS(clause);
         }
       }
@@ -5521,7 +5587,7 @@ async function streamDiscussionAndSpeak(promptText, source = "voice") {
         stopCondition.className = "ref-cell-val yellow";
       }
 
-      while (turnId === currentSpeechTurnId) {
+      while (voicePipeline.isRequestActive(turnId)) {
         const { value, done } = await reader.read();
         if (done) break;
         ndjsonBuf += decoder.decode(value, { stream: true });
@@ -5590,10 +5656,10 @@ async function streamDiscussionAndSpeak(promptText, source = "voice") {
       liveStreamActive = false;
     }
 
-    if (clauseBuffer.trim() && turnId === currentSpeechTurnId) {
+    if (clauseBuffer.trim() && voicePipeline.isRequestActive(turnId)) {
       enqueueClauseTTS(clauseBuffer.trim());
     }
-    if (fullReply.trim() && turnId === currentSpeechTurnId) {
+    if (fullReply.trim() && voicePipeline.isRequestActive(turnId)) {
       discussionHistory.push({ role: "user", content: effectivePrompt });
       discussionHistory.push({ role: "assistant", content: fullReply.trim() });
       if (discussionHistory.length > 16) {
@@ -5605,12 +5671,11 @@ async function streamDiscussionAndSpeak(promptText, source = "voice") {
       console.warn("[Discussion Stream Error]:", err);
       const fallbackMsg = "No language provider is currently available, sir. Reconnecting to the ranked cloud and fallback engines.";
       showJarvisFeedback(fallbackMsg, "error");
+      setSystemState("error", "AI provider unavailable");
       enqueueClauseTTS(fallbackMsg);
     }
   } finally {
-    if (currentLlmAbortCtrl === llmCtrl) {
-      currentLlmAbortCtrl = null;
-    }
+    voicePipeline.clearLlmController(llmCtrl);
     streamDone = true;
     notifyQueue();
     await playbackTask;
@@ -5625,12 +5690,12 @@ function splitTextIntoSentences(text) {
 }
 
 function finishSpeechTurn(turnId) {
-  if (turnId === currentSpeechTurnId) {
+  if (voicePipeline.isRequestActive(turnId)) {
     isSpeakingTTS = false;
     lastSpeechEndTime = Date.now();
     speechTargetAmp = 0.0;
     speechVocalAmp = 0.0;
-    setSystemState("idle");
+    setSystemState(voicePipeline.isListening() ? "listening" : "idle");
 
     // Restore background media after speech completes
     try { invoke("set_system_ducking", { duck: false }).catch(() => {}); } catch (e) {}
@@ -5673,7 +5738,7 @@ function speakClauseWithSpeechSynthesis(clean, turnId) {
   if (
     voiceMutedByUser ||
     !clean ||
-    turnId !== currentSpeechTurnId ||
+    !voicePipeline.isRequestActive(turnId) ||
     !("speechSynthesis" in window)
   ) {
     return Promise.resolve();
@@ -5694,7 +5759,7 @@ function speakClauseWithSpeechSynthesis(clean, turnId) {
     };
 
     utterance.onstart = () => {
-      if (turnId !== currentSpeechTurnId || voiceMutedByUser) {
+      if (!voicePipeline.isRequestActive(turnId) || voiceMutedByUser) {
         try { window.speechSynthesis.cancel(); } catch (e) {}
         finish();
         return;
@@ -5743,30 +5808,23 @@ async function speakResponse(text, _options = {}) {
   }
   const clean = (text || "").replace(/[*#_`]/g, "").trim();
   if (!clean) {
-    setSystemState("idle");
+    setSystemState(voicePipeline.isListening() ? "listening" : "idle");
     return;
   }
 
   // 1. Immediately cancel all previous speech to prevent overlapping audio
-  stopAllSpokenAudio();
-  const turnId = ++currentSpeechTurnId;
+  const turnId = voicePipeline.beginNewRequest();
 
-  // 2. Lock system state to speaking
-  isSpeakingTTS = true;
-  speechTargetAmp = 0.85;
-  speechVocalAmp = 0.85;
-  setSystemState("speaking");
-  try { invoke("set_system_ducking", { duck: true }).catch(() => {}); } catch (e) {}
-
-  // 3. Speak via free local browser speechSynthesis
-  if (!("speechSynthesis" in window)) {
-    finishSpeechTurn(turnId);
-    return;
+  // 2. Synthesize & stream via Cartesia TTS (with automatic fallback if offline)
+  const sentences = splitTextIntoSentences(clean);
+  const prefetched = sentences.map((s) => voicePipeline.prefetchSentenceAudio(s, turnId));
+  for (const audioPromise of prefetched) {
+    if (!voicePipeline.isRequestActive(turnId) || voiceMutedByUser) break;
+    const prepared = await audioPromise;
+    if (!voicePipeline.isRequestActive(turnId) || voiceMutedByUser) break;
+    await voicePipeline.playPreparedAudio(prepared, turnId);
   }
-
-  window.speechSynthesis.cancel();
-  await speakClauseWithSpeechSynthesis(clean, turnId);
-  if (turnId === currentSpeechTurnId) {
+  if (voicePipeline.isRequestActive(turnId)) {
     finishSpeechTurn(turnId);
   }
 }
@@ -6822,6 +6880,29 @@ visorCmdInput?.addEventListener("keydown", (e) => {
   }
 });
 
+visorSttBtn?.addEventListener("click", async (e) => {
+  e.preventDefault();
+  e.stopPropagation();
+  if (visorSttBtn.disabled) return;
+  visorSttBtn.disabled = true;
+  try {
+    if (voicePipeline.isListening()) {
+      voicePipeline.stopListening();
+      setSystemState("idle");
+      showJarvisFeedback("Microphone listening stopped.", "idle");
+    } else {
+      const started = await voicePipeline.startListening();
+      if (started) {
+        setSystemState("listening");
+        showJarvisFeedback("Listening via Deepgram STT...", "listening");
+      }
+    }
+  } finally {
+    visorSttBtn.disabled = false;
+    setSystemState(currentState);
+  }
+});
+
 visorMicBtn?.addEventListener("click", (e) => {
   e.preventDefault();
   e.stopPropagation();
@@ -6960,8 +7041,6 @@ function normalizeVoiceTranscription(raw) {
 // -------------------------------------------------------------
 let isTauriListeningStarted = false;
 let isListenLoopRunning = false;
-let lastProcessedVoice = "";
-let lastProcessedTime = 0;
 
 // Unified similarity check between consecutive voice transcriptions
 function isDuplicateOrSimilarVoice(textA, textB) {
@@ -7001,16 +7080,18 @@ async function initPermissionListener() {
 function toggleSpeakerMute() {
   if (voiceMutedByUser) {
     voiceMutedByUser = false;
+    voicePipeline.setMuted(false);
     updateSpeakerUI();
-    setSystemState("idle");
+    setSystemState(voicePipeline.isListening() ? "listening" : "idle");
     const msg = "Voice output unmuted, sir.";
     showJarvisFeedback(msg, "unmute");
     speakResponse(msg);
   } else {
     voiceMutedByUser = true;
+    voicePipeline.setMuted(true);
     stopAllSpokenAudio();
     updateSpeakerUI();
-    setSystemState("idle");
+    setSystemState(voicePipeline.isListening() ? "listening" : "idle");
     showJarvisFeedback("Voice output muted, sir. Click speaker to unmute.", "mute");
   }
 }

@@ -84,6 +84,11 @@ class Config:
     # Tavily Search
     TAVILY_API_KEY = LOCAL_ENV.get("TAVILY_API_KEY", os.getenv("TAVILY_API_KEY", ""))
 
+    # Deepgram STT & Cartesia TTS
+    DEEPGRAM_API_KEY = LOCAL_ENV.get("DEEPGRAM_API_KEY", os.getenv("DEEPGRAM_API_KEY", ""))
+    CARTESIA_API_KEY = LOCAL_ENV.get("CARTESIA_API_KEY", os.getenv("CARTESIA_API_KEY", ""))
+    CARTESIA_VOICE_ID = LOCAL_ENV.get("CARTESIA_VOICE_ID", os.getenv("CARTESIA_VOICE_ID", ""))
+
     # Optional PostgreSQL sync; no remote database is assumed.
     PG_HOST = LOCAL_ENV.get("PG_HOST", "")
     PG_PORT = int(LOCAL_ENV.get("PG_PORT", "5432"))

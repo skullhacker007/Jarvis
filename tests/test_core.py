@@ -168,6 +168,14 @@ class TestCoreModules(unittest.TestCase):
             self.assertIsNotNone(matched)
             self.assertEqual(matched.skill_id, "standup_macro")
 
+    def test_tavily_web_search_gating(self):
+        from core.llm_client import needs_web_search
+        self.assertFalse(needs_web_search("What is 25 * 4?"))
+        self.assertFalse(needs_web_search("Calculate 15 percent of 200"))
+        self.assertFalse(needs_web_search("Explain how TCP works"))
+        self.assertTrue(needs_web_search("What is the latest news on SpaceX today?"))
+        self.assertTrue(needs_web_search("What is the current Bitcoin price?"))
+
 
 if __name__ == "__main__":
     unittest.main()

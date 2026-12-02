@@ -573,8 +573,6 @@ pub mod conversation_memory {
 // =============================================================
 // PHASE 2: CLOUDFLARE TUNNEL AUTO-WATCHDOG
 // =============================================================
-static TUNNEL_CACHE_STATUS: Mutex<Option<(String, Instant)>> = Mutex::new(None);
-
 pub fn get_cached_tunnel_status() -> String {
     if get_local_env_key("GROQ_API_KEY").is_some() {
         "GROQ CLOUD API".to_string()
@@ -1025,27 +1023,6 @@ async fn route_discussion_model(messages: Vec<serde_json::Value>) -> Result<Stri
     payload["reply"].as_str().map(str::to_string)
         .filter(|reply| !reply.trim().is_empty())
         .ok_or_else(|| "Central model router returned an empty reply".to_string())
-}
-
-fn get_navi_api_token() -> Option<String> {
-    get_env_or_file_key("NAVI_API_TOKEN")
-}
-
-fn get_kaggle_api_token() -> Option<String> {
-    get_env_or_file_key("KAGGLE_API_TOKEN")
-}
-
-fn add_navi_headers(mut req: reqwest::RequestBuilder) -> reqwest::RequestBuilder {
-    req = req.header("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130.0.0.0 Safari/537.36 JARVIS/1.0");
-    if let Some(token) = get_navi_api_token() {
-        req = req.header("Authorization", format!("Bearer {}", token))
-                 .header("X-NAVI-TOKEN", &token)
-                 .header("X-API-KEY", &token);
-    }
-    if let Some(ktoken) = get_kaggle_api_token() {
-        req = req.header("X-Kaggle-Token", &ktoken);
-    }
-    req
 }
 
 static GPU_UTIL_CACHE: AtomicU32 = AtomicU32::new(0);
@@ -2368,26 +2345,6 @@ fn get_shared_discovery_client() -> &'static reqwest::Client {
 
 fn get_catalog_cache() -> &'static tokio::sync::Mutex<CachedModelCatalog> {
     MODEL_CATALOG_CACHE.get_or_init(|| tokio::sync::Mutex::new(CachedModelCatalog::default()))
-}
-
-async fn invalidate_model_catalog_cache() {
-    let mut guard = get_catalog_cache().lock().await;
-    guard.last_fetched = None;
-}
-
-fn infer_param_size(id: &str) -> String {
-    for part in id.split(|c: char| !c.is_ascii_alphanumeric() && c != '.') {
-        let lower = part.to_ascii_lowercase();
-        if let Some(num) = lower.strip_suffix('b') {
-            if !num.is_empty()
-                && num.chars().all(|ch| ch.is_ascii_digit() || ch == '.' || ch == 'x')
-                && num.chars().any(|ch| ch.is_ascii_digit())
-            {
-                return format!("{}B", num.to_ascii_uppercase());
-            }
-        }
-    }
-    "--".to_string()
 }
 
 async fn discover_models_dynamic(force_refresh: bool) -> Vec<DiscoveredModelEntry> {

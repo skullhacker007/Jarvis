@@ -3,9 +3,9 @@
 // =============================================================
 // Renders dynamic, sound-reactive outer harmonic waves around
 // the central CSS glowing circular ring in Agent Mode.
-// States: "idle" | "listening" | "processing" | "speaking"
+// States: "idle" | "listening" | "processing" | "speaking" | "interrupted" | "error"
 
-const VALID_STATES = new Set(["idle", "listening", "processing", "speaking"]);
+const VALID_STATES = new Set(["idle", "listening", "processing", "speaking", "interrupted", "error"]);
 
 const WAVE_LAYERS = [
   { radiusOffset: 5, ampScale: 0.55, harmonics: 6, speed: 0.85, alpha: 0.62, lineWidth: 1.4, color: "rgba(186, 230, 253, ", band: "high" },

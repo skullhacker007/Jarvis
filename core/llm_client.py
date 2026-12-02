@@ -15,8 +15,32 @@ from config import Config
 from core.persona import build_system_prompt
 from core.context import ContextCompressor
 from core.model_selector import DynamicModelSelector
+from tools.web_search import WebSearchTool
 
 logger = logging.getLogger("NAVI_LLM")
+
+_CALC_OR_SIMPLE_RE = re.compile(
+    r"^\s*(?:what\s+is\s+|calculate\s+|compute\s+)?[\d\s+\-*/().%^=]+\??\s*$"
+    r"|\b(?:calculate|compute|square\s+root|percent\s+of|factorial)\b",
+    re.IGNORECASE,
+)
+_LIVE_WEB_RE = re.compile(
+    r"\b(?:latest|today'?s?|tonight|this\s+(?:week|month|year)|current(?:ly)?|news|breaking|headlines?|"
+    r"stock\s+price|share\s+price|bitcoin|crypto|ethereum|weather\s+in|forecast|who\s+won|score\s+of|"
+    r"election|release\s+date|search\s+(?:the\s+web|online|for)|look\s+up\s+online|recent(?:ly)?|"
+    r"trending|live\s+updates?|2025|2026)\b",
+    re.IGNORECASE,
+)
+
+
+def needs_web_search(prompt: str) -> bool:
+    """Return True only when current/live web information is required."""
+    text = (prompt or "").strip()
+    if not text or len(text) < 6:
+        return False
+    if _CALC_OR_SIMPLE_RE.search(text):
+        return False
+    return bool(_LIVE_WEB_RE.search(text))
 
 class LLMRouter:
     """Single dynamic model route shared by chat, tools, voice, and swarm requests."""
@@ -75,7 +99,7 @@ class LLMRouter:
         allowed_providers = None
         self.provider_stats.setdefault("requests", 0)
         self.provider_stats["requests"] += 1
-        result = await self.selector.generate(
+        async for chunk in self.selector.stream_generate(
             sanitized_prompt,
             history=compressed_history,
             system_prompt=system_instruction,
@@ -86,13 +110,15 @@ class LLMRouter:
             image_b64=image_b64,
             image_mime_type=image_mime_type,
             allowed_providers=allowed_providers,
-        )
-        self.last_result = result
-        self.active_model_id = result["model"]
-        self.provider_stats["active_model"] = result["model"]
-        text = result["text"]
-        for match in re.finditer(r"\S+\s*", text):
-            yield match.group(0)
+        ):
+            if chunk.get("done"):
+                self.last_result = chunk
+                self.active_model_id = chunk.get("model")
+                self.provider_stats["active_model"] = chunk.get("model")
+            else:
+                tok = chunk.get("token") or ""
+                if tok:
+                    yield tok
 
     @staticmethod
     def validate_tool_call(raw_text: str, allowed_tools: list = None) -> tuple[bool, dict | None, str]:
@@ -187,6 +213,7 @@ async def serve_ai_router(port: int = 5008):
 
     router = LLMRouter()
     swarm = SwarmEngine()
+    web_search_tool = WebSearchTool()
 
     @web.middleware
     async def cors_middleware(request, handler):
@@ -392,6 +419,16 @@ async def serve_ai_router(port: int = 5008):
             mem_block = "Relevant Memory Context:\n" + "\n".join(mem_lines)
             effective_sys = f"{effective_sys}\n\n{mem_block}".strip()
 
+        # Conditional Tavily web search ONLY when current/live web info is required
+        if needs_web_search(prompt) and Config.TAVILY_API_KEY:
+            try:
+                search_summary = await asyncio.to_thread(web_search_tool.search, prompt, 3, False)
+                if search_summary and not search_summary.startswith("No results"):
+                    web_block = f"Live Web Search Results (Tavily):\n{search_summary[:1800]}"
+                    effective_sys = f"{effective_sys}\n\n{web_block}".strip()
+            except Exception as search_exc:
+                logger.warning("Tavily live search skipped due to error: %s", search_exc)
+
         try:
             async for tok in router.stream_reply(
                 prompt,
@@ -454,9 +491,158 @@ async def serve_ai_router(port: int = 5008):
                 "latency_ms": round((time.perf_counter() - t0) * 1000, 1),
             }, status=503)
 
+    async def handle_voice_capabilities(_req):
+        return web.json_response({
+            "ok": True,
+            "deepgram": bool(Config.DEEPGRAM_API_KEY),
+            "cartesia": bool(Config.CARTESIA_API_KEY and Config.CARTESIA_VOICE_ID),
+            "groq": bool(Config.GROQ_API_KEY),
+            "tavily": bool(Config.TAVILY_API_KEY),
+            "interruption_supported": True,
+        })
+
+    async def handle_stt_ws(req):
+        import json as _json
+        import aiohttp as _aiohttp
+
+        client_ws = web.WebSocketResponse(heartbeat=20.0)
+        await client_ws.prepare(req)
+
+        if not Config.DEEPGRAM_API_KEY:
+            await client_ws.send_json({"type": "error", "error": "DEEPGRAM_API_KEY not configured"})
+            await client_ws.close()
+            return client_ws
+
+        dg_url = (
+            "wss://api.deepgram.com/v1/listen"
+            "?model=nova-2&language=en&encoding=linear16&sample_rate=16000&channels=1"
+            "&interim_results=true&endpointing=350&utterance_end_ms=1000"
+            "&vad_events=true&smart_format=true"
+        )
+        session = router.selector._get_session()
+        dg_ws = None
+        try:
+            dg_ws = await session.ws_connect(
+                dg_url,
+                headers={"Authorization": f"Token {Config.DEEPGRAM_API_KEY}"},
+                heartbeat=15.0,
+            )
+            await client_ws.send_json({"type": "ready"})
+
+            async def forward_client_to_dg():
+                async for msg in client_ws:
+                    if msg.type == _aiohttp.WSMsgType.BINARY:
+                        await dg_ws.send_bytes(msg.data)
+                    elif msg.type == _aiohttp.WSMsgType.TEXT:
+                        # Allow KeepAlive / CloseStream / Finalize control JSON
+                        await dg_ws.send_str(msg.data)
+                    elif msg.type in (_aiohttp.WSMsgType.CLOSE, _aiohttp.WSMsgType.ERROR):
+                        break
+
+            async def forward_dg_to_client():
+                async for msg in dg_ws:
+                    if msg.type == _aiohttp.WSMsgType.TEXT:
+                        if not client_ws.closed:
+                            await client_ws.send_str(msg.data)
+                    elif msg.type in (_aiohttp.WSMsgType.CLOSE, _aiohttp.WSMsgType.CLOSED, _aiohttp.WSMsgType.ERROR):
+                        break
+
+            t1 = asyncio.create_task(forward_client_to_dg())
+            t2 = asyncio.create_task(forward_dg_to_client())
+            done, pending = await asyncio.wait({t1, t2}, return_when=asyncio.FIRST_COMPLETED)
+            for task in pending:
+                task.cancel()
+            await asyncio.gather(*pending, return_exceptions=True)
+            for task in done:
+                if not task.cancelled() and task.exception():
+                    logger.warning("STT WS task ended with error: %s", task.exception())
+        except Exception as exc:
+            logger.warning("Deepgram STT WebSocket proxy error: %s", exc)
+            if not client_ws.closed:
+                try:
+                    await client_ws.send_json({"type": "error", "error": str(exc)})
+                except Exception:
+                    pass
+        finally:
+            if dg_ws is not None and not dg_ws.closed:
+                try:
+                    await dg_ws.send_str(_json.dumps({"type": "CloseStream"}))
+                except Exception:
+                    pass
+                await dg_ws.close()
+            if not client_ws.closed:
+                await client_ws.close()
+        return client_ws
+
+    async def handle_tts_stream(req):
+        import aiohttp as _aiohttp
+
+        if not Config.CARTESIA_API_KEY or not Config.CARTESIA_VOICE_ID:
+            return web.json_response({"ok": False, "error": "Cartesia TTS not configured"}, status=503)
+
+        data = await req.json()
+        text = str(data.get("text", "")).strip()
+        if not text:
+            return web.json_response({"ok": False, "error": "Empty TTS text"}, status=400)
+        voice_id = str(data.get("voice_id") or Config.CARTESIA_VOICE_ID).strip()
+
+        session = router.selector._get_session()
+        timeout = _aiohttp.ClientTimeout(total=20.0)
+        payload = {
+            "model_id": "sonic-2",
+            "transcript": text,
+            "voice": {"mode": "id", "id": voice_id},
+            "output_format": {
+                "container": "wav",
+                "encoding": "pcm_s16le",
+                "sample_rate": 24000,
+            },
+            "language": "en",
+        }
+        headers = {
+            "X-API-Key": Config.CARTESIA_API_KEY,
+            "Cartesia-Version": "2024-06-10",
+            "Content-Type": "application/json",
+        }
+
+        try:
+            async with session.post(
+                "https://api.cartesia.ai/tts/bytes",
+                headers=headers,
+                json=payload,
+                timeout=timeout,
+            ) as upstream:
+                if upstream.status >= 400:
+                    err_body = await upstream.text()
+                    return web.json_response(
+                        {"ok": False, "error": f"Cartesia HTTP {upstream.status}: {err_body[:200]}"},
+                        status=upstream.status,
+                    )
+                resp = web.StreamResponse(
+                    status=200,
+                    headers={
+                        "Content-Type": "audio/wav",
+                        "Cache-Control": "no-store",
+                    },
+                )
+                await resp.prepare(req)
+                async for chunk in upstream.content.iter_chunked(8192):
+                    if chunk:
+                        await resp.write(chunk)
+                await resp.write_eof()
+                return resp
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:
+            logger.warning("Cartesia TTS stream error: %s", exc)
+            return web.json_response({"ok": False, "error": str(exc)}, status=502)
+
     app = web.Application(middlewares=[cors_middleware])
     app.router.add_get("/health", handle_health)
     app.router.add_get("/probe", handle_llm_probe)
+    app.router.add_get("/voice/capabilities", handle_voice_capabilities)
+    app.router.add_get("/stt/ws", handle_stt_ws)
+    app.router.add_post("/tts/stream", handle_tts_stream)
     app.router.add_get("/memory/health", handle_memory_health)
     app.router.add_post("/memory/store", handle_memory_store)
     app.router.add_post("/memory/recall", handle_memory_recall)
