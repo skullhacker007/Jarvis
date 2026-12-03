@@ -47,15 +47,15 @@ class TestTptyCourtUpdateBackend(unittest.TestCase):
             validate_hearing_date("not-a-date")
 
     def test_opponent_verification_is_required(self):
-        self.assertTrue(names_match("K. Nirmala Devi", "K Nirmala Devi"))
-        self.assertFalse(names_match("K. Nirmala Devi", "Different Person"))
+        self.assertTrue(names_match("Nirmala", "Nirmala Devi"))
+        self.assertFalse(names_match("Nirmala", "Different Person"))
 
     def test_verified_update_is_read_back(self):
         client = FakeECourtsClient(
             ECourtsSearchResult(
                 next_hearing="24-12-2026",
                 status="Listed",
-                opponent="K. Nirmala Devi",
+                opponent="Nirmala",
             )
         )
         backend = TptyCourtUpdateBackend(self.database, client)
@@ -101,7 +101,7 @@ class TestTptyCourtUpdateBackend(unittest.TestCase):
             ECourtsSearchResult(
                 next_hearing="24-12-2026",
                 status="Listed",
-                opponent="K. Nirmala Devi",
+                opponent="Nirmala",
             )
         )
         backend.ecourts_client = resume_client

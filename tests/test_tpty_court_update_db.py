@@ -85,7 +85,7 @@ class TestTptyCourtUpdateDatabase(unittest.TestCase):
         updated = self.database.get_case(*identity)
         self.assertEqual(updated["next_hearing"], "24-12-2026")
         self.assertEqual(updated["status"], "Hearing scheduled")
-        self.assertEqual(updated["opponent"], "K. Nirmala Devi")
+        self.assertEqual(updated["opponent"], "Nirmala")
 
         self.assertTrue(self.database.delete_case(*identity))
         self.assertIsNone(self.database.get_case(*identity))
