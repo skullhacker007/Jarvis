@@ -33,26 +33,50 @@ class EventSocket:
         self.events.append(event)
 
 
-class BlockedAgent:
-    def prepare_hearing_monitor(self):
-        return {
-            "status": "blocked",
-            "response": "Sheets integration unavailable in this test.",
-            "data": {"reason": "google_sheets_not_configured"},
-        }
+class FakeCourtBackend:
+    def open_ecourts(self):
+        return {"ok": True, "url": "https://example.test/court"}
 
 
 class ReadyAgent:
-    def prepare_hearing_monitor(self):
+    def __init__(self, case=None):
+        self.case = case or {
+            "id": 7,
+            "case_type": "CC",
+            "case_number": "123",
+            "year": "2026",
+            "opponent": "Test Opponent",
+        }
+        self.court_backend = FakeCourtBackend()
+        self.processed_case_ids = []
+
+    def get_court_case(self, case_id):
+        return self.case if case_id == self.case["id"] else None
+
+    def process_court_update(self, case_id, on_progress=None):
+        self.processed_case_ids.append(case_id)
+        for stage_id, message in (
+            ("05", "Court portal opened"),
+            ("06", "Court search returned a result"),
+            ("07", "No CAPTCHA pause was required"),
+            ("08", "Opponent identity verified"),
+            ("09", "Next hearing date extracted"),
+            ("10", "Hearing date and case status validated"),
+            ("11", "Court record update step completed"),
+            ("12", "Court record read-back verified"),
+        ):
+            on_progress(stage_id, "Running", message)
+            on_progress(stage_id, "Success", message)
         return {
-            "status": "ok",
-            "response": "Google Sheets access and required headers were verified.",
-            "data": {
-                "records_discovered": 3,
-                "eligible_records": 1,
-                "manual_review_records": 1,
-                "skipped_records": 1,
+            "summary": {
+                "processed_records": 1,
+                "verified_cases": 1,
+                "updated_records": 1,
+                "no_change_records": 0,
+                "failed_records": 0,
+                "paused_records": 0,
             },
+            "results": [{"id": case_id, "status": "updated"}],
         }
 
 
@@ -113,14 +137,14 @@ class MockSheetsAPI:
 
 class TestTirupatiWorkflowMonitor(unittest.TestCase):
     def create_monitor(self, log_path):
-        return TirupatiWorkflowMonitor(agent=BlockedAgent(), log_path=log_path)
+        return TirupatiWorkflowMonitor(agent=ReadyAgent(), log_path=log_path)
 
     def test_pipeline_definitions_follow_requested_order(self):
         self.assertEqual(
             [stage[1] for stage in WORKFLOW_STAGES],
             [
                 "Start",
-                "Google Sheets Input",
+                "Case Selection",
                 "Data Validation",
                 "Court Identification",
                 "eCourts Access",
@@ -129,63 +153,79 @@ class TestTirupatiWorkflowMonitor(unittest.TestCase):
                 "Case Verification",
                 "Hearing Date Extraction",
                 "Date Validation",
-                "Google Sheets Update",
+                "Court Record Update",
                 "Update Verification",
                 "Final Report",
                 "Complete",
             ],
         )
 
-    def test_monitor_reports_real_missing_sheets_blocker_and_does_not_fake_progress(self):
+    def test_run_processes_only_the_selected_case_and_publishes_all_actual_stages(self):
         with tempfile.TemporaryDirectory() as temp_dir:
             log_path = Path(temp_dir) / "workflow.jsonl"
-            monitor = self.create_monitor(log_path)
-            workflow = asyncio.run(monitor.start())
+            agent = ReadyAgent()
+            monitor = TirupatiWorkflowMonitor(agent=agent, log_path=log_path)
+            workflow = asyncio.run(monitor.start(7))
 
-            self.assertEqual(workflow["status"], "Blocked")
-            self.assertEqual(workflow["stages"][0]["status"], "Success")
-            self.assertEqual(workflow["stages"][1]["status"], "Blocked")
-            self.assertTrue(all(stage["status"] == "Pending" for stage in workflow["stages"][2:]))
-            self.assertEqual(workflow["stages"][1]["error_message"], "google_sheets_not_configured")
-            self.assertFalse(workflow["stages"][1]["details"]["production_writes"])
-            self.assertTrue(all(value is None for value in workflow["summary"].values()))
+            self.assertEqual(agent.processed_case_ids, [7])
+            self.assertEqual(workflow["case"]["id"], 7)
+            self.assertEqual(workflow["case_reference"], "S.No 7 · Case No. 123")
+            self.assertEqual(workflow["status"], "Complete")
+            self.assertTrue(all(stage["status"] == "Success" for stage in workflow["stages"]))
 
             entries = [json.loads(line) for line in log_path.read_text(encoding="utf-8").splitlines()]
             self.assertTrue(entries)
             self.assertTrue(all(entry["timestamp"].endswith("+05:30") for entry in entries))
 
-    def test_websocket_receives_backend_stage_events_with_timing_fields(self):
+    def test_websocket_receives_live_stage_events_for_selected_case(self):
         async def run():
             with tempfile.TemporaryDirectory() as temp_dir:
-                monitor = self.create_monitor(Path(temp_dir) / "workflow.jsonl")
+                monitor = TirupatiWorkflowMonitor(
+                    agent=ReadyAgent(),
+                    log_path=Path(temp_dir) / "workflow.jsonl",
+                )
                 socket = EventSocket()
                 await monitor.subscribe(socket)
-                workflow = await monitor.start()
+                workflow = await monitor.start(7)
                 return socket.events, workflow
 
         events, workflow = asyncio.run(run())
         stage_events = [event for event in events if event["type"] == "workflow.stage"]
-        self.assertEqual([event["stage_id"] for event in stage_events], ["01", "01", "02", "02"])
+        self.assertTrue(stage_events)
+        self.assertEqual(stage_events[-1]["stage_id"], "14")
+        self.assertEqual(stage_events[-1]["status"], "Success")
         for event in stage_events:
             self.assertIn("workflow_id", event)
             self.assertIn("start_timestamp", event)
             self.assertIn("end_timestamp", event)
             self.assertIn("duration_ms", event)
             self.assertIn("error_message", event)
-        self.assertEqual(stage_events[-1]["status"], "Blocked")
         self.assertEqual(stage_events[-1]["workflow_id"], workflow["workflow_id"])
 
-    def test_sheets_health_advances_only_through_real_validated_stages(self):
+    def test_missing_selected_case_is_rejected_without_processing_any_case(self):
         with tempfile.TemporaryDirectory() as temp_dir:
-            workflow = asyncio.run(
-                TirupatiWorkflowMonitor(agent=ReadyAgent(), log_path=Path(temp_dir) / "workflow.jsonl").start()
-            )
-        self.assertEqual(workflow["stages"][1]["status"], "Success")
-        self.assertEqual(workflow["stages"][2]["status"], "Success")
-        self.assertEqual(workflow["stages"][3]["status"], "Blocked")
-        self.assertEqual(workflow["stages"][3]["error_message"], "missing_ecourts_workflow_integration")
-        self.assertEqual(workflow["summary"]["records_discovered"], 3)
-        self.assertTrue(all(stage["status"] == "Pending" for stage in workflow["stages"][4:]))
+            agent = ReadyAgent()
+            monitor = TirupatiWorkflowMonitor(agent=agent, log_path=Path(temp_dir) / "workflow.jsonl")
+            with self.assertRaises(LookupError):
+                asyncio.run(monitor.start(999))
+        self.assertEqual(agent.processed_case_ids, [])
+        self.assertEqual(monitor.snapshot()["workflows"], [])
+
+    def test_invalid_selected_case_stops_before_portal_or_search(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            agent = ReadyAgent(case={
+                "id": 7,
+                "case_type": "CC",
+                "case_number": "123",
+                "year": "2026",
+                "opponent": "",
+            })
+            monitor = TirupatiWorkflowMonitor(agent=agent, log_path=Path(temp_dir) / "workflow.jsonl")
+            workflow = asyncio.run(monitor.start(7))
+        self.assertEqual(workflow["status"], "Failed")
+        self.assertEqual(workflow["stages"][2]["status"], "Failed")
+        self.assertTrue(all(stage["status"] == "Pending" for stage in workflow["stages"][3:12]))
+        self.assertEqual(agent.processed_case_ids, [])
 
     def test_initial_snapshot_marks_only_unstarted_stages_pending(self):
         with tempfile.TemporaryDirectory() as temp_dir:

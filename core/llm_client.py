@@ -360,10 +360,23 @@ async def serve_ai_router(port: int = 5008):
     async def handle_tirupati_workflow_state(_req):
         return web.json_response(tirupati_workflow.snapshot())
 
-    async def handle_tirupati_workflow_start(_req):
+    async def handle_tirupati_workflow_start(req):
         try:
-            workflow = await tirupati_workflow.start()
+            data = await req.json()
+            if not isinstance(data, dict):
+                return web.json_response({"ok": False, "error": "Select a valid case before starting."}, status=400)
+            raw_case_id = data.get("case_id")
+            if isinstance(raw_case_id, bool) or not str(raw_case_id or "").isdigit():
+                return web.json_response({"ok": False, "error": "Select a valid case before starting."}, status=400)
+            case_id = int(raw_case_id)
+            if case_id < 1:
+                return web.json_response({"ok": False, "error": "Select a valid case before starting."}, status=400)
+            workflow = await tirupati_workflow.start(case_id)
             return web.json_response({"ok": True, "workflow": workflow})
+        except LookupError as exc:
+            return web.json_response({"ok": False, "error": str(exc)}, status=404)
+        except ValueError as exc:
+            return web.json_response({"ok": False, "error": str(exc)}, status=400)
         except Exception as exc:
             logger.exception("Tirupati workflow monitor failed to start")
             return web.json_response({"ok": False, "error": str(exc)}, status=500)

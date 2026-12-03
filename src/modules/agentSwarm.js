@@ -538,7 +538,6 @@ export const AgentSwarmUI = (() => {
             </div>
             <button type="button" class="swarm-drawer-close" id="swarm-drawer-close" aria-label="Close Tirupati Court Case">×</button>
           </div>
-          <button type="button" class="tpty-court-back" id="tpty-court-back">← Back to Legal agents</button>
           <section class="tpty-court-table-panel" id="tpty-court-table-panel" aria-label="Tpty court case records"></section>
         </aside>
       `;
@@ -681,14 +680,6 @@ export const AgentSwarmUI = (() => {
 
     rootEl.querySelector("#swarm-drawer-close")?.addEventListener("click", () => {
       drawerOpen = false;
-      render();
-    });
-
-    rootEl.querySelector("#tpty-court-back")?.addEventListener("click", () => {
-      selectedAgentId = null;
-      selectedDeptId = "legal";
-      activeCategory = "agents";
-      drawerSubView = "catalog";
       render();
     });
 

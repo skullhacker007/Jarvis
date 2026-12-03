@@ -12,7 +12,7 @@ from config import Config
 from memory.rag_engine import HybridRAGEngine
 from .base import LegalAgent
 from .tpty_court_update import (
-    ECourtsPlaywrightClient,
+    ChittoorCourtClient,
     TptyCourtUpdateBackend,
 )
 from .tpty_court_update_db import TptyCourtDatabase
@@ -20,20 +20,20 @@ from .tpty_court_update_db import TptyCourtDatabase
 
 logger = logging.getLogger("NAVI_TirupatiWorkflow")
 WORKFLOW_STAGES = (
-    ("01", "Start", "Initialize workflow execution"),
-    ("02", "Google Sheets Input", "Open spreadsheet and read all populated records"),
-    ("03", "Data Validation", "Validate headers, required fields and duplicate records"),
-    ("04", "Court Identification", "Identify the correct court from the spreadsheet"),
+    ("01", "Start", "Initialize selected-case execution"),
+    ("02", "Case Selection", "Load the selected court record"),
+    ("03", "Data Validation", "Validate required case details"),
+    ("04", "Court Identification", "Confirm the configured court portal"),
     ("05", "eCourts Access", "Open the official eCourts portal"),
-    ("06", "Case Search", "Search using Case Type, Case Number and Year"),
-    ("07", "CAPTCHA Verification", "Pause for manual CAPTCHA input when required"),
-    ("08", "Case Verification", "Verify case details and petitioner/respondent"),
+    ("06", "Case Search", "Search the selected case by type, number and year"),
+    ("07", "CAPTCHA Verification", "Pause when manual CAPTCHA verification is required"),
+    ("08", "Case Verification", "Verify the court result against the selected case"),
     ("09", "Hearing Date Extraction", "Extract the actual next hearing date"),
     ("10", "Date Validation", "Validate the extracted hearing date"),
-    ("11", "Google Sheets Update", "Update Next Hearing and Status"),
-    ("12", "Update Verification", "Read back and verify spreadsheet changes"),
-    ("13", "Final Report", "Generate the execution report"),
-    ("14", "Complete", "Mark workflow as completed"),
+    ("11", "Court Record Update", "Update only the selected record's hearing and status"),
+    ("12", "Update Verification", "Read back and verify the selected record"),
+    ("13", "Final Report", "Record the selected-case execution outcome"),
+    ("14", "Complete", "Finish the selected-case workflow"),
 )
 
 IST = timezone(timedelta(hours=5, minutes=30), name="IST")
@@ -383,7 +383,7 @@ class TirupatiCourtCaseAgent(LegalAgent):
         self.sheet_config = sheet_config
         self.sheet_client = sheet_config or GoogleSheetsClient()
         self.court_database = court_database or TptyCourtDatabase()
-        self.ecourts_client = ecourts_client or ECourtsPlaywrightClient()
+        self.ecourts_client = ecourts_client or ChittoorCourtClient()
         self.court_backend = TptyCourtUpdateBackend(
             database=self.court_database,
             ecourts_client=self.ecourts_client,
@@ -391,6 +391,12 @@ class TirupatiCourtCaseAgent(LegalAgent):
 
     def process_court_updates(self) -> dict:
         return self.court_backend.process_all_cases()
+
+    def get_court_case(self, case_id: int) -> dict | None:
+        return self.court_database.get_case_by_id(case_id)
+
+    def process_court_update(self, case_id: int, on_progress=None) -> dict:
+        return self.court_backend.process_case_by_id(case_id, on_progress=on_progress)
 
     def resume_court_updates(self) -> dict:
         return self.court_backend.resume_pending_cases()
@@ -550,16 +556,26 @@ class TirupatiWorkflowMonitor:
         await self._publish(event)
         await self._log(workflow, message, {"stage_id": stage_id, "status": status, **(details or {})})
 
-    async def start(self) -> dict:
+    async def start(self, case_id: int) -> dict:
         async with self._lock:
+            case = await asyncio.to_thread(self.agent.get_court_case, case_id)
+            if case is None:
+                raise LookupError(f"No court case found with S.No {case_id}.")
+
             workflow = {
                 "workflow_id": str(uuid.uuid4()),
-                "case_reference": None,
+                "case_reference": f"S.No {case_id} · Case No. {case['case_number']}",
                 "started_at": _ist_now(),
                 "updated_at": _ist_now(),
                 "status": "Running",
                 "current_stage_id": None,
-                "case": None,
+                "case": {
+                    "id": case["id"],
+                    "case_type": case["case_type"],
+                    "case_number": case["case_number"],
+                    "year": case["year"],
+                    "opponent": case["opponent"],
+                },
                 "stages": [
                     {
                         "stage_id": stage_id,
@@ -577,8 +593,8 @@ class TirupatiWorkflowMonitor:
                 ],
                 "logs": [],
                 "summary": {
-                    "records_discovered": None,
-                    "eligible_records": None,
+                    "records_discovered": 1,
+                    "eligible_records": 1,
                     "processed_records": None,
                     "verified_cases": None,
                     "updated_records": None,
@@ -592,189 +608,96 @@ class TirupatiWorkflowMonitor:
             await self._publish({"type": "workflow.started", **copy.deepcopy(workflow)})
             await self._transition(workflow, "01", "Running", "Workflow execution initialized")
             await self._transition(workflow, "01", "Success", "Workflow execution initialized")
-            await self._transition(workflow, "02", "Running", "Checking Google Sheets integration")
-            readiness = await asyncio.to_thread(self.agent.prepare_hearing_monitor)
-            health = readiness.get("data") or {}
-            if readiness.get("status") == "failed":
-                workflow["summary"]["records_discovered"] = health.get("records_discovered")
-                await self._transition(
-                    workflow,
-                    "02",
-                    "Success",
-                    "Spreadsheet opened and populated rows read",
-                    details={"records_discovered": health.get("records_discovered")},
-                )
-                await self._transition(workflow, "03", "Running", "Validating spreadsheet headers")
+            await self._transition(
+                workflow,
+                "02",
+                "Running",
+                "Loading the selected court case",
+                details=workflow["case"],
+            )
+            await self._transition(
+                workflow,
+                "02",
+                "Success",
+                "Selected case loaded",
+                details=workflow["case"],
+            )
+
+            await self._transition(workflow, "03", "Running", "Validating required case details")
+            missing = [
+                key for key in ("case_type", "case_number", "year", "opponent")
+                if not str(case.get(key) or "").strip()
+            ]
+            if missing:
                 workflow["status"] = "Failed"
                 await self._transition(
                     workflow,
                     "03",
                     "Failed",
-                    readiness.get("response") or "Spreadsheet headers are invalid.",
-                    error_message=health.get("reason", "invalid_headers"),
-                    details={"records_discovered": health.get("records_discovered")},
+                    f"Selected case is missing required fields: {', '.join(missing)}",
+                    error_message="required_case_fields_missing",
+                    details={"missing_fields": missing},
                 )
+                await self._transition(workflow, "13", "Success", "Validation failure recorded")
+                await self._transition(workflow, "14", "Failed", "Selected case cannot be processed")
                 return copy.deepcopy(workflow)
+            await self._transition(workflow, "03", "Success", "Required case details are present")
 
-            if readiness.get("status") != "ok":
-                blocker = health.get("reason", "google_sheets_unavailable")
-                message = readiness.get("response") or "Google Sheets could not be accessed."
-                workflow["status"] = "Blocked"
-                await self._transition(
-                    workflow,
-                    "02",
-                    "Blocked",
-                    message,
-                    error_message=blocker,
-                    details={
-                        "required_action": "Check the service-account file, spreadsheet sharing, and Google Sheets API access.",
-                        "production_writes": False,
-                    },
-                )
-                return copy.deepcopy(workflow)
-
-            workflow["summary"].update({
-                key: health.get(key)
-                for key in workflow["summary"]
-                if key in health
-            })
-            await self._transition(
-                workflow,
-                "02",
-                "Success",
-                "Spreadsheet access verified and populated rows read",
-                details={"records_discovered": health.get("records_discovered")},
-            )
-            await self._transition(workflow, "03", "Running", "Validating headers, required fields and duplicates")
-            await self._transition(
-                workflow,
-                "03",
-                "Success",
-                "Headers validated; records classified",
-                details={
-                    key: health.get(key)
-                    for key in ("eligible_records", "manual_review_records", "skipped_records")
-                },
-            )
-            await self._transition(
-                workflow,
-                "04",
-                "Running",
-                "Checking court-identification workflow support",
-            )
-
-            if not hasattr(self.agent, "process_court_updates"):
+            await self._transition(workflow, "04", "Running", "Confirming the configured court portal")
+            try:
+                portal = await asyncio.to_thread(self.agent.court_backend.open_ecourts)
+            except Exception as exc:
                 workflow["status"] = "Blocked"
                 await self._transition(
                     workflow,
                     "04",
                     "Blocked",
-                    "Google Sheets is connected, but eCourts case-processing integration is not configured.",
-                    error_message="missing_ecourts_workflow_integration",
-                    details={
-                        "required_action": "Configure the existing eCourts processing integration before case searches.",
-                        "production_writes": False,
-                    },
+                    "The court website could not be prepared.",
+                    error_message="ecourts_portal_unavailable",
+                    details={"required_action": "Install the Playwright Chromium browser and confirm the court website is reachable.", "error": str(exc)},
                 )
+                await self._transition(workflow, "13", "Success", "Portal blocker recorded")
+                await self._transition(workflow, "14", "Blocked", "Court portal is unavailable")
                 return copy.deepcopy(workflow)
 
             await self._transition(
                 workflow,
                 "04",
                 "Success",
-                "Dedicated court database records identified.",
-                details={"records_discovered": health.get("records_discovered")},
+                "Court portal configuration confirmed",
+                details={"url": portal.get("url")},
             )
-            await self._transition(workflow, "05", "Running", "Opening the official eCourts portal")
-            try:
-                if hasattr(self.agent, "court_backend"):
-                    portal = await asyncio.to_thread(self.agent.court_backend.open_ecourts)
-                else:
-                    portal = {"ok": True}
-                await self._transition(
-                    workflow,
-                    "05",
-                    "Success",
-                    "Official eCourts portal opened.",
-                    details={"url": portal.get("url")},
-                )
-            except Exception as exc:
-                workflow["status"] = "Blocked"
-                await self._transition(
-                    workflow,
-                    "05",
-                    "Blocked",
-                    "The eCourts Playwright controller is unavailable.",
-                    error_message="ecourts_portal_unavailable",
-                    details={"required_action": "Start the JARVIS Playwright controller on port 5006.", "error": str(exc)},
-                )
-                return copy.deepcopy(workflow)
 
-            await self._transition(workflow, "06", "Running", "Searching dedicated court cases")
-            processing = await asyncio.to_thread(self.agent.process_court_updates)
+            loop = asyncio.get_running_loop()
+
+            def publish_progress(stage_id, status, message, error_message=None, details=None):
+                future = asyncio.run_coroutine_threadsafe(
+                    self._transition(workflow, stage_id, status, message, error_message, details),
+                    loop,
+                )
+                future.result()
+
+            processing = await asyncio.to_thread(
+                self.agent.process_court_update,
+                case_id,
+                publish_progress,
+            )
             summary = processing.get("summary") or {}
             workflow["summary"].update(summary)
             paused = int(summary.get("paused_records") or 0)
             failed = int(summary.get("failed_records") or 0)
             await self._transition(
                 workflow,
-                "06",
-                "Success",
-                "Case searches completed.",
-                details={"processed_records": summary.get("processed_records")},
-            )
-
-            await self._transition(
-                workflow,
-                "07",
-                "Paused" if paused else "Success",
-                "Manual CAPTCHA verification required." if paused else "No CAPTCHA is required for the processed cases.",
-                error_message="captcha_required" if paused else None,
-                details={"paused_records": paused},
-            )
-            await self._transition(
-                workflow,
-                "08",
-                "Success",
-                "Case verification and fixed identity checks completed.",
-                details={"verified_cases": summary.get("verified_cases")},
-            )
-            await self._transition(
-                workflow,
-                "09",
-                "Success",
-                "Extracted hearing dates were retained only after validation.",
-                details={"updated_records": summary.get("updated_records")},
-            )
-            await self._transition(
-                workflow,
-                "10",
-                "Success",
-                "Next-hearing values passed date validation.",
-                details={"failed_records": failed},
-            )
-            await self._transition(
-                workflow,
-                "11",
-                "Success",
-                "Dynamic SQLite hearing fields updated.",
-                details={"updated_records": summary.get("updated_records")},
-            )
-            await self._transition(
-                workflow,
-                "12",
-                "Success",
-                "Database updates were read back and verified.",
-                details={
-                    "verified_cases": summary.get("verified_cases"),
-                    "failed_records": failed,
-                },
+                "13",
+                "Running",
+                "Recording the selected-case outcome",
+                details={"results": processing.get("results", [])},
             )
             await self._transition(
                 workflow,
                 "13",
                 "Success",
-                "Final database and workflow report generated.",
+                "Selected-case execution report recorded",
                 details={"results": processing.get("results", [])},
             )
             if paused:
@@ -783,7 +706,7 @@ class TirupatiWorkflowMonitor:
                     workflow,
                     "14",
                     "Blocked",
-                    "Workflow paused until CAPTCHA verification resumes.",
+                    "Workflow paused for manual CAPTCHA verification.",
                     error_message="captcha_required",
                 )
             elif failed:
@@ -792,10 +715,11 @@ class TirupatiWorkflowMonitor:
                     workflow,
                     "14",
                     "Failed",
-                    "The workflow completed with case failures.",
+                    "Selected case could not be verified and updated.",
                     error_message="court_case_processing_failed",
                 )
             else:
                 workflow["status"] = "Complete"
-                await self._transition(workflow, "14", "Success", "Workflow completed successfully.")
+                await self._transition(workflow, "14", "Running", "Finalizing selected-case workflow")
+                await self._transition(workflow, "14", "Success", "Selected-case workflow completed")
             return copy.deepcopy(workflow)
