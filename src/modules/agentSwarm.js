@@ -7,6 +7,8 @@
 // approval gates, budgets, and real system discovery.
 // =============================================================
 
+import { TptyCourtTableUI } from "./tirupatiWorkflow.js";
+
 function getTauriInvoke() {
   if (typeof window !== "undefined") {
     if (window.__TAURI__?.core?.invoke) return window.__TAURI__.core.invoke;
@@ -372,7 +374,7 @@ export const AgentSwarmUI = (() => {
       const statusDotColor = isWorkingAgent ? "#10b981" : "#64748b";
       const statusDotShadow = isWorkingAgent ? "box-shadow: 0 0 6px rgba(16, 185, 129, 0.7);" : "";
       return `
-        <div class="swarm-item-card ${selectedAgentId === item.id ? "is-selected" : ""}" data-agent-id="${escapeHtml(item.id)}" data-dept-id="${escapeHtml(item.deptId)}" style="--item-accent: ${escapeHtml(item.color)};">
+        <div class="swarm-item-card ${selectedAgentId === item.id ? "is-selected" : ""}" data-agent-id="${escapeHtml(item.id)}" data-dept-id="${escapeHtml(item.deptId)}" role="button" tabindex="0" aria-pressed="${selectedAgentId === item.id}" style="--item-accent: ${escapeHtml(item.color)};">
           <div class="swarm-item-head">
             <span class="swarm-item-dot" style="background: ${statusDotColor}; ${statusDotShadow}"></span>
             <span class="swarm-item-title">${escapeHtml(item.name)}</span>
@@ -520,6 +522,27 @@ export const AgentSwarmUI = (() => {
     if (!drawerOpen) return "";
     const meta = CATEGORY_META.find((c) => c.key === activeCategory) || CATEGORY_META[0];
     const items = getFilteredItems();
+    const selectedAgent = state.agents.find((agent) => agent.id === selectedAgentId);
+    const showTptyCourtView = drawerSubView === "catalog"
+      && activeCategory === "agents"
+      && selectedDeptId === "legal"
+      && selectedAgent?.code === "LEG-02";
+
+    if (showTptyCourtView) {
+      return `
+        <aside class="agent-swarm-drawer tpty-court-detail-drawer" id="agent-swarm-drawer" aria-label="Tirupati Court Case">
+          <div class="swarm-drawer-header">
+            <div class="swarm-drawer-title-group">
+              <span class="swarm-drawer-title">Tirupati Court Case</span>
+              <span class="swarm-drawer-count">LEG-02</span>
+            </div>
+            <button type="button" class="swarm-drawer-close" id="swarm-drawer-close" aria-label="Close Tirupati Court Case">×</button>
+          </div>
+          <button type="button" class="tpty-court-back" id="tpty-court-back">← Back to Legal agents</button>
+          <section class="tpty-court-table-panel" id="tpty-court-table-panel" aria-label="Tpty court case records"></section>
+        </aside>
+      `;
+    }
 
     const tabsHtml = CATEGORY_META.map((cat) => `
       <button type="button" class="swarm-drawer-tab ${drawerSubView === "catalog" && cat.key === activeCategory ? "active" : ""}" data-category="${cat.key}">
@@ -590,6 +613,14 @@ export const AgentSwarmUI = (() => {
     `;
     bindEvents();
 
+    const courtTableRoot = rootEl.querySelector("#tpty-court-table-panel");
+    rootEl.closest(".agent-mode-stage")?.classList.toggle("tpty-court-active", Boolean(courtTableRoot));
+    if (courtTableRoot) {
+      TptyCourtTableUI.mount(courtTableRoot);
+    } else {
+      TptyCourtTableUI.unmount();
+    }
+
     if (activeId && (activeId === "swarm-drawer-search" || activeId === "swarm-brief-input")) {
       const el = rootEl.querySelector(`#${activeId}`);
       if (el) {
@@ -650,6 +681,14 @@ export const AgentSwarmUI = (() => {
 
     rootEl.querySelector("#swarm-drawer-close")?.addEventListener("click", () => {
       drawerOpen = false;
+      render();
+    });
+
+    rootEl.querySelector("#tpty-court-back")?.addEventListener("click", () => {
+      selectedAgentId = null;
+      selectedDeptId = "legal";
+      activeCategory = "agents";
+      drawerSubView = "catalog";
       render();
     });
 
@@ -722,6 +761,24 @@ export const AgentSwarmUI = (() => {
         drawerSubView = "catalog";
         drawerOpen = true;
         render();
+      });
+    });
+
+    rootEl.querySelectorAll(".swarm-item-card[data-agent-id]").forEach((el) => {
+      const selectAgent = () => {
+        selectedAgentId = el.getAttribute("data-agent-id");
+        selectedDeptId = el.getAttribute("data-dept-id");
+        activeCategory = "agents";
+        drawerSubView = "catalog";
+        drawerOpen = true;
+        render();
+      };
+      el.addEventListener("click", selectAgent);
+      el.addEventListener("keydown", (event) => {
+        if (event.key === "Enter" || event.key === " ") {
+          event.preventDefault();
+          selectAgent();
+        }
       });
     });
   }

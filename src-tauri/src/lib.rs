@@ -8965,6 +8965,47 @@ fn get_swarm_db_path(root: &std::path::Path) -> std::path::PathBuf {
 }
 
 #[tauri::command]
+fn get_tpty_court_cases() -> Result<Vec<serde_json::Value>, String> {
+    let root = swarm::resolve_project_root();
+    let db_path = root
+        .join("JarvisDB")
+        .join("AgentMode")
+        .join("agents")
+        .join("legal")
+        .join("Tpty Court Update")
+        .join("tpty_court.db");
+
+    let connection = rusqlite::Connection::open(&db_path)
+        .map_err(|error| format!("Could not open Tpty court database: {}", error))?;
+
+    let mut statement = connection
+        .prepare(
+            "SELECT id, case_type, case_number, year, opponent, next_hearing, status FROM court_cases ORDER BY id",
+        )
+        .map_err(|error| format!("Could not query court_cases: {}", error))?;
+
+    let rows = statement
+        .query_map([], |row| {
+            Ok(serde_json::json!({
+                "id": row.get::<_, i64>(0)?,
+                "case_type": row.get::<_, String>(1)?,
+                "case_number": row.get::<_, i64>(2)?,
+                "year": row.get::<_, i64>(3)?,
+                "opponent": row.get::<_, String>(4)?,
+                "next_hearing": row.get::<_, Option<String>>(5)?,
+                "status": row.get::<_, Option<String>>(6)?
+            }))
+        })
+        .map_err(|error| error.to_string())?;
+
+    let mut records = Vec::new();
+    for row in rows {
+        records.push(row.map_err(|error| error.to_string())?);
+    }
+    Ok(records)
+}
+
+#[tauri::command]
 async fn swarm_get_state(refresh: Option<bool>) -> Result<serde_json::Value, String> {
     let refresh_flag = refresh.unwrap_or(false);
     tokio::task::spawn_blocking(move || {
@@ -9132,6 +9173,7 @@ pub fn run() {
             sync_model_telemetry,
             run_direct_action,
             get_system_telemetry,
+            get_tpty_court_cases,
             get_bluetooth_watch_status,
             dial_phone_call,
             end_phone_call,

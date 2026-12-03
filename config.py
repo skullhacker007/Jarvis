@@ -101,6 +101,17 @@ class Config:
     # Tavily Search
     TAVILY_API_KEY = LOCAL_ENV.get("TAVILY_API_KEY", os.getenv("TAVILY_API_KEY", ""))
 
+    # Google Sheets (optional until explicitly configured)
+    GOOGLE_SHEETS_CREDENTIALS_FILE = LOCAL_ENV.get(
+        "GOOGLE_SHEETS_CREDENTIALS_FILE",
+        os.getenv("GOOGLE_SHEETS_CREDENTIALS_FILE", ""),
+    )
+    GOOGLE_SHEET_ID = LOCAL_ENV.get("GOOGLE_SHEET_ID", os.getenv("GOOGLE_SHEET_ID", ""))
+    GOOGLE_SHEETS_TEST_ID = LOCAL_ENV.get(
+        "GOOGLE_SHEETS_TEST_ID",
+        os.getenv("GOOGLE_SHEETS_TEST_ID", ""),
+    )
+
     # Deepgram STT & Cartesia TTS
     DEEPGRAM_API_KEY = LOCAL_ENV.get("DEEPGRAM_API_KEY", os.getenv("DEEPGRAM_API_KEY", ""))
     CARTESIA_API_KEY = LOCAL_ENV.get("CARTESIA_API_KEY", os.getenv("CARTESIA_API_KEY", ""))

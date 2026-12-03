@@ -240,6 +240,10 @@ async def serve_ai_router(port: int = 5008):
     router = LLMRouter()
     swarm = SwarmEngine()
     web_search_tool = WebSearchTool()
+    from agents.legal.tirupati_court_case import TirupatiWorkflowMonitor
+    tirupati_workflow = TirupatiWorkflowMonitor()
+    from agents.legal.tpty_court_update_db import TptyCourtDatabase
+    tpty_court_database = TptyCourtDatabase()
 
     @web.middleware
     async def cors_middleware(request, handler):
@@ -352,6 +356,36 @@ async def serve_ai_router(port: int = 5008):
         note = str(data.get("note", "")).strip()
         res = swarm.resolve_approval(approval_id=approval_id, decision=decision, note=note)
         return web.json_response(res, status=200 if res.get("ok") else 404)
+
+    async def handle_tirupati_workflow_state(_req):
+        return web.json_response(tirupati_workflow.snapshot())
+
+    async def handle_tirupati_workflow_start(_req):
+        try:
+            workflow = await tirupati_workflow.start()
+            return web.json_response({"ok": True, "workflow": workflow})
+        except Exception as exc:
+            logger.exception("Tirupati workflow monitor failed to start")
+            return web.json_response({"ok": False, "error": str(exc)}, status=500)
+
+    async def handle_tirupati_workflow_events(req):
+        websocket = web.WebSocketResponse(heartbeat=25.0)
+        await websocket.prepare(req)
+        await tirupati_workflow.subscribe(websocket)
+        try:
+            async for _message in websocket:
+                pass
+        finally:
+            tirupati_workflow.unsubscribe(websocket)
+        return websocket
+
+    async def handle_tpty_court_cases(_req):
+        try:
+            records = tpty_court_database.list_cases()
+            return web.json_response({"ok": True, "records": records})
+        except Exception as exc:
+            logger.exception("Failed to read Tpty court records")
+            return web.json_response({"ok": False, "error": str(exc)}, status=500)
 
     from dataclasses import asdict
     from voice.mode_router import LocalModeRouter
@@ -668,6 +702,10 @@ async def serve_ai_router(port: int = 5008):
     app.router.add_post("/swarm/heartbeat", handle_swarm_heartbeat)
     app.router.add_post("/swarm/tasks", handle_swarm_task)
     app.router.add_post("/swarm/approvals", handle_swarm_approval)
+    app.router.add_get("/tirupati/workflow/state", handle_tirupati_workflow_state)
+    app.router.add_post("/tirupati/workflow/start", handle_tirupati_workflow_start)
+    app.router.add_get("/tirupati/workflow/events", handle_tirupati_workflow_events)
+    app.router.add_get("/tpty/court-cases", handle_tpty_court_cases)
     runner = web.AppRunner(app)
     await runner.setup()
     site = web.TCPSite(runner, "127.0.0.1", port)

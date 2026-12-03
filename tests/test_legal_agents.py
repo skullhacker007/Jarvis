@@ -1,7 +1,7 @@
 import unittest
 
 from agents.legal.high_court_case import HighCourtCaseAgent
-from agents.legal.tirupati_court_case import TirupatiCourtCaseAgent
+from agents.legal.tirupati_court_case import GoogleSheetsConfigurationError, TirupatiCourtCaseAgent
 from agents.legal.company_policies import CompanyPoliciesAgent
 
 
@@ -19,6 +19,11 @@ class StubRouter:
         yield " with a disclaimer."
 
 
+class UnconfiguredSheetsClient:
+    def verify_access(self):
+        raise GoogleSheetsConfigurationError("Google Sheets is not configured in this test.")
+
+
 class TestLegalAgents(unittest.TestCase):
     def test_high_court_agent_returns_plan(self):
         result = HighCourtCaseAgent().execute("review filing deadlines and prepare an action plan")
@@ -33,9 +38,12 @@ class TestLegalAgents(unittest.TestCase):
         self.assertEqual(len(result["citations"]), 1)
 
     def test_tirupati_monitor_blocks_without_sheets_integration(self):
-        result = TirupatiCourtCaseAgent(rag_engine=StubRAG(), sheet_config=None).prepare_hearing_monitor()
+        result = TirupatiCourtCaseAgent(
+            rag_engine=StubRAG(),
+            sheet_config=UnconfiguredSheetsClient(),
+        ).prepare_hearing_monitor()
         self.assertEqual(result["status"], "blocked")
-        self.assertIn("missing_google_sheets_integration", result["data"]["reason"])
+        self.assertIn("google_sheets_not_configured", result["data"]["reason"])
         self.assertFalse(result["data"]["production_writes"])
 
     def test_company_policy_agent_returns_guidance(self):

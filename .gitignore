@@ -55,3 +55,5 @@ pnpm-lock.yaml
 # Executables & Binaries
 *.exe
 Jarvis.exe
+
+credentials/
