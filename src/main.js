@@ -136,7 +136,6 @@ const visorContainer = document.getElementById("holographic-visor-container");
 const visorCommandForm = document.getElementById("visor-command-form");
 const visorCmdInput = document.getElementById("visor-cmd-input");
 const visorSttBtn = document.getElementById("visor-stt-btn");
-const visorMicBtn = document.getElementById("visor-mic-btn");
 const visorExecBtn = document.getElementById("visor-exec-btn");
 const visorResponseBanner = document.getElementById("visor-response-banner");
 const visorJarvisText = document.getElementById("visor-jarvis-text");
@@ -3619,31 +3618,6 @@ let synthesisVoices = [];
 let currentState = "idle"; // "idle" | "thinking" | "speaking"
 let realTokenRegistry = [];
 
-function updateSpeakerUI() {
-  if (visorMicBtn) {
-    if (voiceMutedByUser) {
-      visorMicBtn.classList.add("muted");
-      visorMicBtn.classList.remove("listening");
-      visorMicBtn.title = "Voice Output Muted (Click to Unmute)";
-    } else {
-      visorMicBtn.classList.remove("muted");
-      visorMicBtn.title = "Voice Output Active (Click to Mute)";
-    }
-  }
-  if (visorMicText) {
-    visorMicText.className = "visor-mic-status";
-    if (voiceMutedByUser) {
-      visorMicText.textContent = "MUTED";
-      visorMicText.classList.add("muted");
-    } else if (isSpeakingTTS) {
-      visorMicText.textContent = "SPEAKING";
-      visorMicText.classList.add("speaking");
-    } else {
-      visorMicText.textContent = "VOICE READY";
-    }
-  }
-}
-
 // -------------------------------------------------------------
 // REAL TOKEN MATRIX GRID INITIALIZATION (8 Rows x 32 Cols = 256 Slots)
 // -------------------------------------------------------------
@@ -5205,18 +5179,10 @@ function setSystemState(rawState, detail = "") {
   if (visorSttBtn) {
     const micActive = typeof voicePipeline !== "undefined" && voicePipeline.isListening();
     visorSttBtn.classList.toggle("listening", micActive);
-    visorSttBtn.title = micActive ? "Listening Active (Click to Stop)" : "Start Voice Listening (Deepgram STT)";
-  }
-
-  if (visorMicBtn) {
-    visorMicBtn.classList.remove("listening");
-    if (voiceMutedByUser) {
-      visorMicBtn.classList.add("muted");
-      visorMicBtn.title = "Voice Output Muted (Click to Unmute)";
-    } else {
-      visorMicBtn.classList.remove("muted");
-      visorMicBtn.title = "Voice Output Active (Click to Mute)";
-    }
+    visorSttBtn.classList.toggle("muted", !micActive);
+    visorSttBtn.title = micActive ? "Microphone Listening (Click to Mute)" : "Microphone Muted (Click to Unmute)";
+    visorSttBtn.setAttribute("aria-label", micActive ? "Mute Microphone" : "Unmute Microphone");
+    visorSttBtn.setAttribute("aria-pressed", String(micActive));
   }
   if (visorMicText) {
     visorMicText.className = "visor-mic-status";
@@ -5985,16 +5951,14 @@ async function processDirective(prompt, shouldOpenInput = false, source = "text"
   if (/^(?:mute|mute\s+speaker|mute\s+voice|mute\s+audio|be\s+quiet|stop\s+talking|silence|shh|shut\s+up|cancel\s+speech)$/i.test(lowerDirective)) {
     voiceMutedByUser = true;
     stopAllSpokenAudio();
-    updateSpeakerUI();
     setSystemState("idle");
-    showJarvisFeedback("Voice output muted, sir. Click speaker or type 'unmute' to resume.", "mute");
+    showJarvisFeedback("Voice output muted, sir. Say or type 'unmute' to resume.", "mute");
     return;
   }
 
   // Fast-Path: Unmute Jarvis
   if (/^(?:unmute|unmute\s+speaker|unmute\s+voice|unmute\s+audio|resume\s+voice)$/i.test(lowerDirective)) {
     voiceMutedByUser = false;
-    updateSpeakerUI();
     const replyMsg = "Voice output activated, sir.";
     showJarvisFeedback(replyMsg, "unmute");
     speakResponse(replyMsg);
@@ -7001,33 +6965,34 @@ visorCmdInput?.addEventListener("keydown", (e) => {
   }
 });
 
-visorSttBtn?.addEventListener("click", async (e) => {
-  e.preventDefault();
-  e.stopPropagation();
-  if (visorSttBtn.disabled) return;
+async function setMicrophoneListening(shouldListen, announce = false) {
+  if (!visorSttBtn || visorSttBtn.disabled) return;
   visorSttBtn.disabled = true;
   try {
-    if (voicePipeline.isListening()) {
-      voicePipeline.stopListening();
-      setSystemState("idle");
-      showJarvisFeedback("Microphone listening stopped.", "idle");
-    } else {
+    if (shouldListen) {
       const started = await voicePipeline.startListening();
       if (started) {
         setSystemState("listening");
-        showJarvisFeedback("Listening via Deepgram STT...", "listening");
+        if (announce) showJarvisFeedback("Microphone listening started.", "listening");
       }
+    } else {
+      voicePipeline.stopListening();
+      setSystemState("idle");
+      if (announce) showJarvisFeedback("Microphone muted.", "mute");
     }
   } finally {
     visorSttBtn.disabled = false;
     setSystemState(currentState);
   }
-});
+}
 
-visorMicBtn?.addEventListener("click", (e) => {
+visorSttBtn?.addEventListener("click", (e) => {
   e.preventDefault();
   e.stopPropagation();
-  toggleSpeakerMute();
+  setMicrophoneListening(!voicePipeline.isListening(), true).catch((err) => {
+    console.error("[Voice] Microphone control failed:", err);
+    showJarvisFeedback(`Microphone error: ${err?.message || err}`, "error");
+  });
 });
 
 // -------------------------------------------------------------
@@ -7198,25 +7163,6 @@ async function initPermissionListener() {
   }
 }
 
-function toggleSpeakerMute() {
-  if (voiceMutedByUser) {
-    voiceMutedByUser = false;
-    voicePipeline.setMuted(false);
-    updateSpeakerUI();
-    setSystemState(voicePipeline.isListening() ? "listening" : "idle");
-    const msg = "Voice output unmuted, sir.";
-    showJarvisFeedback(msg, "unmute");
-    speakResponse(msg);
-  } else {
-    voiceMutedByUser = true;
-    voicePipeline.setMuted(true);
-    stopAllSpokenAudio();
-    updateSpeakerUI();
-    setSystemState(voicePipeline.isListening() ? "listening" : "idle");
-    showJarvisFeedback("Voice output muted, sir. Click speaker to unmute.", "mute");
-  }
-}
-
 // React immediately to any audio device plug / unplug
 try {
   navigator.mediaDevices?.addEventListener?.("devicechange", () => {
@@ -7308,7 +7254,10 @@ async function runStartupReadinessAndGreeting() {
   window.__jarvisStartupReadinessStarted = true;
 
   initPermissionListener();
-  updateSpeakerUI();
+  setMicrophoneListening(true).catch((err) => {
+    console.error("[Voice] Microphone startup failed:", err);
+    showJarvisFeedback(`Microphone error: ${err?.message || err}`, "error");
+  });
 
   const readiness = {
     tts: "speechSynthesis" in window,
