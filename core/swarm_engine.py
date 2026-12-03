@@ -195,9 +195,9 @@ DEFAULT_AGENTS = [
     ("MKT-02", "Content & Copy Lead", "marketing", "src/modules/ai.js", ""),
     ("MKT-03", "Social & Video Producer", "marketing", "scripts/neural_tts_service.py", ""),
     # BizDev (3)
-    ("BIZ-01", "Lead & Outreach Scout", "sales", "tools/web_search.py", ""),
-    ("BIZ-02", "Proposal & Pitch Lead", "sales", "core/task_planner.py", ""),
-    ("BIZ-03", "Client & Partner CRM", "sales", "core/context.py", ""),
+    ("BIZ-01", "Job Scout", "sales", "agents/bizdev/job_scout.py", ""),
+    ("BIZ-02", "Company Project Manager", "sales", "agents/bizdev/project_manager.py", ""),
+    ("BIZ-03", "Freelance Scout", "sales", "agents/bizdev/freelance_scout.py", ""),
     # Legal (3)
     ("LEG-01", "High Court Case", "legal", "agents/legal/high_court_case.py", ""),
     ("LEG-02", "Tirupati Court Case", "legal", "agents/legal/tirupati_court_case.py", ""),
@@ -317,11 +317,11 @@ class SwarmEngine:
                 )
             else:
                 # Sync agent roster names & allotted models with DEFAULT_AGENTS
-                for idx, (_code, name, _dept_id, mod_path, model) in enumerate(DEFAULT_AGENTS, start=1):
+                for idx, (code, name, dept_id, mod_path, model) in enumerate(DEFAULT_AGENTS, start=1):
                     aid = f"agent-{idx:02d}"
                     conn.execute(
-                        "UPDATE agents SET name = ?, module_path = ?, model = ? WHERE id = ?",
-                        (name, mod_path, model, aid),
+                        "UPDATE agents SET code = ?, name = ?, dept_id = ?, module_path = ?, model = ? WHERE id = ?",
+                        (code, name, dept_id, mod_path, model, aid),
                     )
 
     def _log_activity(self, conn: sqlite3.Connection, actor: str, event_type: str, message: str):
@@ -764,8 +764,21 @@ class SwarmEngine:
         if llm_router is not None:
             try:
                 chunks = []
+                agent_row = None
+                with self._connect() as conn:
+                    agent_row = conn.execute(
+                        "SELECT code, name FROM agents WHERE id = ?", (agent_id,)
+                    ).fetchone()
+                agent_code = agent_row["code"] if agent_row else ""
+                agent_name = agent_row["name"] if agent_row else "BizDev Agent"
+                role_briefs = {
+                    "BIZ-01": "You are Job Scout. Find and track relevant job opportunities, summarize role requirements, locations, seniority, salary when available, application links, and next actions.",
+                    "BIZ-02": "You are Company Project Manager. Create, update, prioritize, and track company projects, milestones, owners, deadlines, risks, dependencies, and status.",
+                    "BIZ-03": "You are Freelance Scout. Find freelance projects and clients, evaluate fit and competition, prepare bid angles, track proposals, and provide application or outreach links.",
+                }
+                role_brief = role_briefs.get(agent_code, f"You are {agent_name}.")
                 async for tok in llm_router.stream_reply(
-                    f"[Agent {agent_id} | Dept {dept_id}] Execute concise action brief: {title}",
+                    f"{role_brief}\n[Agent {agent_id} | {agent_name} | Dept {dept_id}] Execute this concise action brief and return concrete next steps: {title}",
                     history=[],
                     task="agent",
                 ):

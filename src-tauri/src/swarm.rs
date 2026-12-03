@@ -72,9 +72,9 @@ const DEFAULT_AGENTS: &[AgentDef] = &[
     AgentDef { code: "MKT-02", name: "Content & Copy Lead", dept_id: "marketing", module_path: "src/modules/ai.js" },
     AgentDef { code: "MKT-03", name: "Social & Video Producer", dept_id: "marketing", module_path: "scripts/neural_tts_service.py" },
     // BizDev (3)
-    AgentDef { code: "BIZ-01", name: "Lead & Outreach Scout", dept_id: "sales", module_path: "tools/web_search.py" },
-    AgentDef { code: "BIZ-02", name: "Proposal & Pitch Lead", dept_id: "sales", module_path: "core/task_planner.py" },
-    AgentDef { code: "BIZ-03", name: "Client & Partner CRM", dept_id: "sales", module_path: "core/context.py" },
+    AgentDef { code: "BIZ-01", name: "Job Scout", dept_id: "sales", module_path: "agents/bizdev/job_scout.py" },
+    AgentDef { code: "BIZ-02", name: "Company Project Manager", dept_id: "sales", module_path: "agents/bizdev/project_manager.py" },
+    AgentDef { code: "BIZ-03", name: "Freelance Scout", dept_id: "sales", module_path: "agents/bizdev/freelance_scout.py" },
     // Legal (3)
     AgentDef { code: "LEG-01", name: "High Court Case", dept_id: "legal", module_path: "agents/legal/high_court_case.py" },
     AgentDef { code: "LEG-02", name: "Tirupati Court Case", dept_id: "legal", module_path: "agents/legal/tirupati_court_case.py" },
@@ -296,8 +296,8 @@ fn seed_or_sync_roster(conn: &Connection) -> Result<(), String> {
         for (idx, a) in DEFAULT_AGENTS.iter().enumerate() {
             let aid = format!("agent-{:02}", idx + 1);
             let _ = conn.execute(
-                "UPDATE agents SET name = ?1, module_path = ?2 WHERE id = ?3",
-                params![a.name, a.module_path, aid],
+                "UPDATE agents SET code = ?1, name = ?2, dept_id = ?3, module_path = ?4 WHERE id = ?5",
+                params![a.code, a.name, a.dept_id, a.module_path, aid],
             );
         }
     }
@@ -1034,9 +1034,28 @@ pub async fn dispatch_task_with_db(
     };
 
     let started = Instant::now();
+    let role_brief = {
+        let conn = open_and_init_db(db_path)?;
+        let agent_name = conn.query_row(
+            "SELECT name FROM agents WHERE id = ?1",
+            params![resolved_agent_id],
+            |row| row.get::<_, String>(0),
+        ).unwrap_or_else(|_| "BizDev Agent".to_string());
+        let agent_code = conn.query_row(
+            "SELECT code FROM agents WHERE id = ?1",
+            params![resolved_agent_id],
+            |row| row.get::<_, String>(0),
+        ).unwrap_or_default();
+        match agent_code.as_str() {
+            "BIZ-01" => "You are Job Scout. Find and track relevant job opportunities, summarize role requirements, locations, seniority, salary when available, application links, and next actions.",
+            "BIZ-02" => "You are Company Project Manager. Create, update, prioritize, and track company projects, milestones, owners, deadlines, risks, dependencies, and status.",
+            "BIZ-03" => "You are Freelance Scout. Find freelance projects and clients, evaluate fit and competition, prepare bid angles, track proposals, and provide application or outreach links.",
+            _ => "You are a specialized JARVIS swarm agent.",
+        }.to_string() + &format!(" [Agent {} | {} | Dept {}]", resolved_agent_id, agent_name, dept_id)
+    };
     let prompt = format!(
-        "[Agent {} | Dept {}] Execute concise action brief: {}",
-        resolved_agent_id, dept_id, clean_title
+        "{} Execute this concise action brief and return concrete next steps: {}",
+        role_brief, clean_title
     );
     let client = reqwest::Client::builder()
         .timeout(Duration::from_secs(90))
@@ -1184,6 +1203,16 @@ mod tests {
         assert_eq!(snap["ok"], true);
         assert_eq!(snap["totals"]["departments"], 11);
         assert_eq!(snap["totals"]["agents"], 33);
+        let bizdev: Vec<&Value> = snap["agents"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|a| a["deptId"] == "sales")
+            .collect();
+        assert_eq!(bizdev.len(), 3);
+        assert_eq!(bizdev[0]["name"], "Job Scout");
+        assert_eq!(bizdev[1]["name"], "Company Project Manager");
+        assert_eq!(bizdev[2]["name"], "Freelance Scout");
         assert!(snap["skills"].as_array().map(|a| !a.is_empty()).unwrap_or(false));
         assert!(snap["resources"].as_array().map(|a| !a.is_empty()).unwrap_or(false));
         assert!(!snap["integrations"]
