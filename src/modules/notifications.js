@@ -3,6 +3,7 @@
 // =============================================================
 
 import { JarvisSoundscape } from "./soundscape.js";
+import { escapeHtml } from "./tauriBridge.js";
 
 const seenNotifications = new Set();
 let toastContainer = null;
@@ -32,14 +33,14 @@ export function showToast(title, message, appName = "SYSTEM", icon = "⚡", dura
   const timeStr = `${String(now.getHours()).padStart(2, "0")}:${String(now.getMinutes()).padStart(2, "0")}`;
 
   toast.innerHTML = `
-    <div class="hud-toast-icon">${icon}</div>
+    <div class="hud-toast-icon">${escapeHtml(icon)}</div>
     <div class="hud-toast-content">
       <div class="hud-toast-header">
-        <span class="hud-toast-app">${appName}</span>
-        <span class="hud-toast-time">${timeStr}</span>
+        <span class="hud-toast-app">${escapeHtml(appName)}</span>
+        <span class="hud-toast-time">${escapeHtml(timeStr)}</span>
       </div>
-      <div class="hud-toast-title">${title}</div>
-      ${message ? `<div class="hud-toast-msg">${message}</div>` : ""}
+      <div class="hud-toast-title">${escapeHtml(title)}</div>
+      ${message ? `<div class="hud-toast-msg">${escapeHtml(message)}</div>` : ""}
     </div>
   `;
 
@@ -108,4 +109,11 @@ export function startPhoneNotificationSync(invokeFn) {
   // Initial check after 3s delay
   setTimeout(checkNotifications, 3000);
   pollInterval = setInterval(checkNotifications, 4500);
+}
+
+export function stopPhoneNotificationSync() {
+  if (pollInterval) {
+    clearInterval(pollInterval);
+    pollInterval = null;
+  }
 }

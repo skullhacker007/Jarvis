@@ -4,17 +4,18 @@ import math
 import logging
 from pathlib import Path
 from config import Config
+from memory.knowledge_graph import KnowledgeGraphEngine
 
 logger = logging.getLogger("NAVI_RAG")
 
 class HybridRAGEngine:
     """
-    Hybrid RAG Engine (LlamaIndex + PostgreSQL pgvector + Local Document Engine).
+    Hybrid RAG Engine (LlamaIndex + PostgreSQL pgvector + Local Document & Knowledge Graph Engine).
     Features:
-    - Query Rewriting & Expansion (entity extraction + conversational disambiguation)
+    - Query Rewriting & Expansion (entity extraction + 1-hop Knowledge Graph expansion)
     - BM25 / TF-IDF Saturation Reranking for high retrieval accuracy
     - Document Change & Modification-Time Detection
-    - Exact Document Citations (file, page, score, quote excerpt)
+    - Exact Document Citations (file, page, score, quote excerpt) + Graph Trails
     """
 
     def __init__(self, documents_dir: str = "data/documents"):
@@ -23,6 +24,9 @@ class HybridRAGEngine:
         self.query_engine = None
         self.is_cloud_rag = False
         self._doc_mtimes = {}
+        self.knowledge_graph = KnowledgeGraphEngine(
+            graph_path=self.documents_dir.parent / "knowledge_graph.json"
+        )
         self.initialize_index()
 
     def initialize_index(self):
@@ -130,24 +134,50 @@ class HybridRAGEngine:
         return self._local_document_search(clean_q)
 
     def _local_document_search(self, query: str) -> dict:
-        """Searches local files using expanded terms and TF-IDF saturation scoring."""
-        expanded_terms = self.expand_query(query)
-        if not expanded_terms or not self.documents_dir.exists():
+        """Searches local files using expanded terms, 1-hop Knowledge Graph expansion, and TF-IDF saturation scoring."""
+        base_terms = self.expand_query(query)
+        if not base_terms or not self.documents_dir.exists():
             return {
                 "answer": "No indexed knowledge found for your query in the offline cache.",
-                "citations": []
+                "citations": [],
+                "graph_trails": [],
             }
 
         scored_chunks = []
+        graph_updated = False
         for file_path in self.documents_dir.glob("**/*"):
             if file_path.is_file() and file_path.suffix.lower() in [".txt", ".md", ".json", ".csv", ".log"]:
-                # Track modification time for change detection
+                # Track modification time for change detection & incremental graph indexing
+                needs_graph_index = False
                 try:
                     mtime = file_path.stat().st_mtime
+                    if self._doc_mtimes.get(str(file_path)) != mtime:
+                        needs_graph_index = True
                     self._doc_mtimes[str(file_path)] = mtime
                 except Exception:
                     pass
 
+                try:
+                    with open(file_path, "r", encoding="utf-8", errors="ignore") as f:
+                        lines = f.readlines()
+                    if needs_graph_index and lines:
+                        if self.knowledge_graph.index_document(file_path, "".join(lines)) > 0:
+                            graph_updated = True
+                except Exception as err:
+                    logger.debug(f"Could not read local file {file_path}: {err}")
+
+        if graph_updated:
+            try:
+                self.knowledge_graph.save()
+            except Exception as err:
+                logger.debug(f"Could not persist knowledge graph: {err}")
+
+        kg_expansion = self.knowledge_graph.expand_query_terms(base_terms)
+        expanded_terms = list(dict.fromkeys(base_terms + kg_expansion.get("expanded_terms", [])))
+        graph_trails = kg_expansion.get("trails", [])
+
+        for file_path in self.documents_dir.glob("**/*"):
+            if file_path.is_file() and file_path.suffix.lower() in [".txt", ".md", ".json", ".csv", ".log"]:
                 try:
                     with open(file_path, "r", encoding="utf-8", errors="ignore") as f:
                         lines = f.readlines()
@@ -189,10 +219,12 @@ class HybridRAGEngine:
             answer = f"According to local verified documentation: {combined_excerpts}"
             return {
                 "answer": answer,
-                "citations": top_citations
+                "citations": top_citations,
+                "graph_trails": graph_trails,
             }
 
         return {
             "answer": f"Knowledge base examined. No direct records found matching '{query}'.",
-            "citations": []
+            "citations": [],
+            "graph_trails": graph_trails,
         }

@@ -418,6 +418,15 @@ class TirupatiCourtCaseAgent(LegalAgent):
         )
 
     def prepare_hearing_monitor(self) -> dict:
+        if self.sheet_config is not None:
+            try:
+                self.sheet_client.verify_access()
+            except GoogleSheetsError as exc:
+                return self.blocked(
+                    str(exc),
+                    exc.reason,
+                    data={"production_writes": False},
+                )
         cases = self.court_database.list_cases()
         return self.success(
             "Dedicated SQLite court database is ready.",

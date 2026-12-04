@@ -68,3 +68,32 @@ class DevTools:
         venv_py = self.root / ".venv" / ("Scripts/python.exe" if os.name == "nt" else "bin/python")
         py = str(venv_py) if venv_py.exists() else "python"
         return self._run([py, "-m", "unittest", "discover", "-s", "tests", "-v"], timeout=60)
+
+    def graph_stats(self) -> Dict[str, Any]:
+        from memory.knowledge_graph import KnowledgeGraphEngine
+        kg = KnowledgeGraphEngine(
+            graph_path=self.root / "data" / "knowledge_graph.json",
+            code_graph_path=self.root / "graphify-out" / "graph.json",
+        )
+        return kg.stats()
+
+    def graph_explain(self, symbol: str, limit: int = 20) -> Dict[str, Any]:
+        from memory.knowledge_graph import KnowledgeGraphEngine
+        kg = KnowledgeGraphEngine(
+            graph_path=self.root / "data" / "knowledge_graph.json",
+            code_graph_path=self.root / "graphify-out" / "graph.json",
+        )
+        return kg.explain_code_node(symbol, limit=limit)
+
+    def graph_path(self, source: str, target: str, max_depth: int = 6) -> Dict[str, Any]:
+        from memory.knowledge_graph import KnowledgeGraphEngine
+        kg = KnowledgeGraphEngine(
+            graph_path=self.root / "data" / "knowledge_graph.json",
+            code_graph_path=self.root / "graphify-out" / "graph.json",
+        )
+        return kg.trace_code_path(source, target, max_depth=max_depth)
+
+    def graph_update(self) -> Dict[str, Any]:
+        if shutil.which("graphify") is None:
+            return {"ok": False, "returncode": -1, "stdout": "", "stderr": "graphify CLI not installed"}
+        return self._run(["graphify", "update", "."], timeout=120)

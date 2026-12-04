@@ -31,9 +31,12 @@ PROJECT_ROOT = os.path.abspath(os.path.join(SCRIPT_DIR, ".."))
 if PROJECT_ROOT not in sys.path:
     sys.path.insert(0, PROJECT_ROOT)
 
+from core.local_auth import build_aiohttp_security_middleware
+
 from config import Config
 from voice.ecapa_verifier import EcapaSpeakerVerifier
 from voice.audio_enhancer import AudioEnhancer
+from voice.text_postprocess import postprocess_transcript
 
 SAMPLE_RATE = 16000
 VAD_FRAME_SAMPLES = 512      # 32 ms @ 16 kHz (required by Silero VAD)
@@ -60,16 +63,19 @@ class SileroWakeWordProcessor(FrameProcessor):
         self._silence_frames = 0
         self._speech_buffer = bytearray()
 
-        # Initialize openWakeWord with hey_jarvis model
+        # Initialize openWakeWord with configured wake-word model
         import openwakeword
         from openwakeword.model import Model as OWWModel
 
+        wakeword_model = os.getenv("JARVIS_WAKEWORD_MODEL", "hey_jarvis").strip() or "hey_jarvis"
         try:
-            openwakeword.utils.download_models(["hey_jarvis"])
+            openwakeword.utils.download_models([wakeword_model])
         except Exception:
             pass
-        self._oww = OWWModel(wakeword_models=["hey_jarvis"], inference_framework="onnx")
+        self._oww = OWWModel(wakeword_models=[wakeword_model], inference_framework="onnx")
         self._oww_buf = np.zeros(0, dtype=np.int16)
+        self._vad_buf = np.zeros(0, dtype=np.int16)
+        self._recent_ring = np.zeros(0, dtype=np.int16)
         self._last_wake_ts = 0.0
         self.muted = False
         self.tts_active = False
@@ -107,16 +113,20 @@ class SileroWakeWordProcessor(FrameProcessor):
                 self._last_wake_ts = now
                 emit_event({"event": "wake_word", "text": "hey jarvis", "score": round(float(score), 3)})
 
-        # 2. Silero VAD check (512-sample chunks)
-        if len(pcm_i16) == VAD_FRAME_SAMPLES:
-            audio_f32 = pcm_i16.astype(np.float32) / 32768.0
+        # 2. Silero VAD check (512-sample chunks via framing buffer)
+        self._recent_ring = np.concatenate([self._recent_ring, pcm_i16])[-(SAMPLE_RATE * 4):]
+        self._vad_buf = np.concatenate([self._vad_buf, pcm_i16])
+        while len(self._vad_buf) >= VAD_FRAME_SAMPLES:
+            vad_chunk = self._vad_buf[:VAD_FRAME_SAMPLES]
+            self._vad_buf = self._vad_buf[VAD_FRAME_SAMPLES:]
+            audio_f32 = vad_chunk.astype(np.float32) / 32768.0
             with torch.no_grad():
                 prob = float(self._vad_model(torch.from_numpy(audio_f32), SAMPLE_RATE).item())
 
             speech_thresh = 0.45 if self._vad_speaking else (0.72 if self.tts_active else 0.58)
             if prob >= speech_thresh:
                 self._silence_frames = 0
-                self._speech_buffer.extend(enhanced_bytes)
+                self._speech_buffer.extend(vad_chunk.tobytes())
                 if not self._vad_speaking:
                     self._vad_speaking = True
                     self._last_partial_ts = time.time()
@@ -138,7 +148,7 @@ class SileroWakeWordProcessor(FrameProcessor):
                     )
             else:
                 if self._vad_speaking:
-                    self._speech_buffer.extend(enhanced_bytes)
+                    self._speech_buffer.extend(vad_chunk.tobytes())
                     self._silence_frames += 1
                     # ~0.4s silence (12 * 32ms = 384ms) ends the utterance
                     if self._silence_frames >= 12:
@@ -219,7 +229,7 @@ class EcapaAndSttProcessor(FrameProcessor):
     async def _transcribe(self, pcm_bytes: bytes) -> tuple[str, str]:
         """Fully local STT: Moonshine ONNX primary with Faster-Whisper int8 fallback."""
         def _clean_stt_text(raw: str) -> str:
-            t = (raw or "").strip()
+            t = postprocess_transcript((raw or "").strip(), project_root=PROJECT_ROOT)
             stripped = "".join(ch for ch in t if ch.isalnum() or ch.isspace()).strip()
             if not stripped or len(stripped) < 2:
                 return ""
@@ -285,6 +295,14 @@ class EcapaAndSttProcessor(FrameProcessor):
             "spoof_score": ver["spoof_score"],
             "message": ver["message"],
         })
+        if not ver["verified"] or not ver["is_live"]:
+            emit_event({
+                "event": "speaker_rejected",
+                "reason": ver["message"],
+                "confidence": ver["confidence"],
+                "is_live": ver["is_live"],
+            })
+            return
 
         # 2. Transcribe speech
         t_stt = time.perf_counter()
@@ -304,51 +322,47 @@ class EcapaAndSttProcessor(FrameProcessor):
 
 
 async def run_control_server(vad_proc: SileroWakeWordProcessor, stt_proc: EcapaAndSttProcessor, verifier: EcapaSpeakerVerifier, probe_fn):
-    cors_headers = {
-        "Access-Control-Allow-Origin": "*",
-        "Access-Control-Allow-Methods": "GET, POST, OPTIONS",
-        "Access-Control-Allow-Headers": "Content-Type",
-    }
-
-    async def handle_options(_req):
-        return web.Response(headers=cors_headers)
-
     async def handle_health(_req):
-        return web.json_response({"status": "ok", "engine": "pipecat-silero-oww-ecapa"}, headers=cors_headers)
+        return web.json_response({"status": "ok", "engine": "pipecat-silero-oww-ecapa"})
 
     async def handle_probe(_req):
         res = await probe_fn()
-        return web.json_response(res, headers=cors_headers)
+        return web.json_response(res)
 
     async def handle_mute(req):
-        data = await req.json()
+        try:
+            data = await req.json()
+        except Exception:
+            return web.json_response({"ok": False, "error": "Invalid JSON"}, status=400)
         vad_proc.muted = bool(data.get("muted", False))
-        return web.json_response({"ok": True, "muted": vad_proc.muted}, headers=cors_headers)
+        return web.json_response({"ok": True, "muted": vad_proc.muted})
 
     async def handle_tts_state(req):
-        data = await req.json()
+        try:
+            data = await req.json()
+        except Exception:
+            return web.json_response({"ok": False, "error": "Invalid JSON"}, status=400)
         vad_proc.tts_active = bool(data.get("speaking", False))
-        return web.json_response({"ok": True, "tts_active": vad_proc.tts_active}, headers=cors_headers)
+        return web.json_response({"ok": True, "tts_active": vad_proc.tts_active})
 
     async def handle_enroll(_req):
-        # Record 3 seconds from default mic for ECAPA-TDNN enrollment
+        # Use buffered pipeline mic audio if available to avoid contending with active InputStream
         def _record_and_enroll():
+            if len(vad_proc._recent_ring) >= SAMPLE_RATE:
+                return verifier.enroll(vad_proc._recent_ring[-int(3.0 * SAMPLE_RATE):])
             audio = sd.rec(int(3.0 * SAMPLE_RATE), samplerate=SAMPLE_RATE, channels=1, dtype="int16")
             sd.wait()
             return verifier.enroll(audio.reshape(-1))
 
         ok, msg = await asyncio.to_thread(_record_and_enroll)
-        return web.json_response({"ok": ok, "message": msg}, status=200 if ok else 400, headers=cors_headers)
+        return web.json_response({"ok": ok, "message": msg}, status=200 if ok else 400)
 
-    app = web.Application()
+    app = web.Application(middlewares=[build_aiohttp_security_middleware(public_paths=("/health",))])
     app.router.add_get("/health", handle_health)
     app.router.add_get("/probe", handle_probe)
     app.router.add_post("/mute", handle_mute)
     app.router.add_post("/tts_state", handle_tts_state)
     app.router.add_post("/enroll", handle_enroll)
-    app.router.add_options("/probe", handle_options)
-    app.router.add_options("/tts_state", handle_options)
-    app.router.add_options("/mute", handle_options)
 
     runner = web.AppRunner(app)
     await runner.setup()
@@ -469,12 +483,18 @@ async def main():
     loop = asyncio.get_running_loop()
     audio_queue: asyncio.Queue[bytes] = asyncio.Queue(maxsize=100)
 
+    def _enqueue_audio(raw: bytes):
+        try:
+            audio_queue.put_nowait(raw)
+        except asyncio.QueueFull:
+            pass
+
     def mic_callback(indata, frames, time_info, status):
         nonlocal mic_frame_seen
         mic_frame_seen = True
         raw = indata.copy().tobytes()
         try:
-            loop.call_soon_threadsafe(audio_queue.put_nowait, raw)
+            loop.call_soon_threadsafe(_enqueue_audio, raw)
         except Exception:
             pass
 

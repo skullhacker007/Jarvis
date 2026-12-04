@@ -54,6 +54,9 @@ export class JarvisTaskPlanner {
     try {
       if (typeof this.invoke === "function") {
         const results = await this.invoke("execute_task_pipeline", { steps });
+        if (!Array.isArray(results)) {
+          return [];
+        }
         if (typeof this.showFeedback === "function") {
           const successCount = results.filter(r => r.success).length;
           this.showFeedback(`Completed ${successCount}/${steps.length} sequential operations, sir.`, "planner_complete");

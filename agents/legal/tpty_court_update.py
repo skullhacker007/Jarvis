@@ -418,7 +418,7 @@ class TptyCourtUpdateBackend:
             active_stage = "12"
             progress("12", "Running", "Reading back the selected court record")
             stored = self.database.get_case_by_id(case["id"])
-            if stored is None or (stored.get("next") or "") != hearing or (stored.get("status") or "") != status:
+            if stored is None or not self._same_hearing_date(stored.get("next"), hearing) or (stored.get("status") or "") != status:
                 raise RuntimeError("Database read-back did not match the verified court details.")
             progress("12", "Success", "Court record read-back verified")
 

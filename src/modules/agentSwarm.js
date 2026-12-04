@@ -8,16 +8,7 @@
 // =============================================================
 
 import { HighCourtTableUI, TptyCourtTableUI } from "./tirupatiWorkflow.js";
-
-function getTauriInvoke() {
-  if (typeof window !== "undefined") {
-    if (window.__TAURI__?.core?.invoke) return window.__TAURI__.core.invoke;
-    if (window.__TAURI_INTERNALS__?.invoke) return window.__TAURI_INTERNALS__.invoke;
-    if (window.__TAURI__?.invoke) return window.__TAURI__.invoke;
-    if (window.__TAURI__?.tauri?.invoke) return window.__TAURI__.tauri.invoke;
-  }
-  return null;
-}
+import { escapeHtml, getTauriInvoke } from "./tauriBridge.js";
 
 const CATEGORY_META = [
   { key: "departments", label: "Departments" },
@@ -40,14 +31,6 @@ function createBotGlyphSvg(color) {
       <line x1="13" y1="21" x2="19" y2="21" stroke="#f8fafc" stroke-width="1.5" stroke-linecap="round"/>
     </svg>
   `;
-}
-
-function escapeHtml(str) {
-  return String(str ?? "")
-    .replace(/&/g, "&amp;")
-    .replace(/</g, "&lt;")
-    .replace(/>/g, "&gt;")
-    .replace(/"/g, "&quot;");
 }
 
 export const AgentSwarmUI = (() => {
@@ -463,7 +446,7 @@ export const AgentSwarmUI = (() => {
             type="text"
             class="swarm-drawer-search"
             id="swarm-brief-input"
-            placeholder="Dispatch mission brief to ${selectedDeptId || "strategy"}..."
+            placeholder="Dispatch mission brief to ${escapeHtml(selectedDeptId || "strategy")}..."
             ${dispatchBusy ? "disabled" : ""}
           />
           <button type="button" class="swarm-drawer-tab active" id="swarm-dispatch-btn" ${dispatchBusy ? "disabled" : ""}>

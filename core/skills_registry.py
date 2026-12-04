@@ -65,8 +65,15 @@ class SkillsRegistry:
                 logger.warning(f"Failed to load skill manifest '{p.name}': {e}")
 
     def register_skill(self, skill: CustomSkill) -> bool:
-        self.skills[skill.skill_id] = skill
-        manifest_path = self.skills_dir / f"{skill.skill_id}.json"
+        safe_id = (skill.skill_id or "").strip()
+        if not safe_id or not all(ch.isalnum() or ch in ("_", "-") for ch in safe_id):
+            logger.error("Rejected invalid skill_id: %r", skill.skill_id)
+            return False
+        manifest_path = (self.skills_dir / f"{safe_id}.json").resolve()
+        if manifest_path.parent != self.skills_dir.resolve():
+            logger.error("Rejected path traversal in skill_id: %r", skill.skill_id)
+            return False
+        self.skills[safe_id] = skill
         try:
             with open(manifest_path, "w", encoding="utf-8") as f:
                 json.dump(skill.to_dict(), f, indent=2)

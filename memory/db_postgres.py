@@ -94,5 +94,10 @@ class PostgresManager:
                 return True
         except Exception as e:
             logger.error(f"Failed to initialize schema ({e}). Resetting DB connection.")
+            try:
+                conn.rollback()
+                conn.close()
+            except Exception:
+                pass
             self.conn = None
             return False

@@ -29,8 +29,11 @@ class EcapaSpeakerVerifier:
 
         os.makedirs(MODEL_DIR, exist_ok=True)
         logger.info("Loading ECAPA-TDNN speaker verification model...")
+        model_source = os.getenv("JARVIS_ECAPA_MODEL_SOURCE", "").strip() or (
+            MODEL_DIR if os.path.isfile(os.path.join(MODEL_DIR, "hyperparams.yaml")) else "speechbrain/spkrec-ecapa-voxceleb"
+        )
         self._classifier = EncoderClassifier.from_hparams(
-            source="speechbrain/spkrec-ecapa-voxceleb",
+            source=model_source,
             savedir=MODEL_DIR,
             run_opts={"device": "cpu"},
         )
@@ -78,6 +81,8 @@ class EcapaSpeakerVerifier:
 
     def verify(self, audio_data: np.ndarray) -> tuple[bool, float, str]:
         if self._owner_emb is None:
+            if os.path.exists(EMBEDDING_PATH):
+                return False, 0.0, "ACCESS DENIED: Enrolled owner voiceprint could not be loaded."
             return True, 1.0, "ECAPA-TDNN: No owner voiceprint enrolled yet (open access)."
         if len(audio_data) < 4800:
             return False, 0.0, "ECAPA-TDNN: Speech segment too short for verification."
@@ -137,7 +142,7 @@ class AntiSpoofDetector:
     def check_liveness(cls, audio_data: np.ndarray, sample_rate: int = 16000) -> tuple[bool, float, str]:
         arr = np.asarray(audio_data)
         if arr.size < 3200:
-            return True, 0.95, "Segment too short for spoof rejection"
+            return False, 0.0, "Segment too short for spoof rejection"
         f32 = arr.astype(np.float32) / 32768.0 if arr.dtype == np.int16 else arr.astype(np.float32)
         if f32.ndim > 1:
             f32 = f32.mean(axis=1)

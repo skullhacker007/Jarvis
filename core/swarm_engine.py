@@ -17,8 +17,10 @@ import os
 import re
 import socket
 import sqlite3
+import threading
 import time
 import urllib.request
+import uuid
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Dict, List, Optional
@@ -217,9 +219,10 @@ class SwarmEngine:
         self.data_dir = self.root / "data"
         self.data_dir.mkdir(parents=True, exist_ok=True)
         self.db_path = Path(db_path) if db_path else (self.data_dir / "swarm_state.db")
-        self._init_db()
+        self._discovery_lock = threading.Lock()
         self._discovery_cache: Dict[str, Any] = {}
         self._discovery_cache_ts: float = 0.0
+        self._init_db()
 
     def _connect(self) -> sqlite3.Connection:
         conn = sqlite3.connect(str(self.db_path), timeout=10.0)
@@ -293,22 +296,38 @@ class SwarmEngine:
                 );
                 """
             )
-            # Seed or migrate departments & agents to the current 10-department roster
+            # Seed or non-destructively upsert departments & agents to the current 10-department roster
             existing_dept_ids = {r[0] for r in conn.execute("SELECT id FROM departments").fetchall()}
             target_dept_ids = {d["id"] for d in DEFAULT_DEPARTMENTS}
             if existing_dept_ids != target_dept_ids:
-                conn.execute("DELETE FROM departments")
-                conn.execute("DELETE FROM agents")
                 for d in DEFAULT_DEPARTMENTS:
                     conn.execute(
-                        "INSERT INTO departments (id, name, lead, color, glow, angle_deg, domain, budget_usd) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+                        """
+                        INSERT INTO departments (id, name, lead, color, glow, angle_deg, domain, budget_usd)
+                        VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                        ON CONFLICT(id) DO UPDATE SET
+                            name=excluded.name,
+                            lead=excluded.lead,
+                            color=excluded.color,
+                            glow=excluded.glow,
+                            angle_deg=excluded.angle_deg,
+                            domain=excluded.domain
+                        """,
                         (d["id"], d["name"], d["lead"], d["color"], d["glow"], d["angle_deg"], d["domain"], d["budget_usd"]),
                     )
                 now = _utc_now()
                 for idx, (code, name, dept_id, mod_path, model) in enumerate(DEFAULT_AGENTS, start=1):
                     aid = f"agent-{idx:02d}"
                     conn.execute(
-                        "INSERT INTO agents (id, code, name, dept_id, module_path, model, status, last_heartbeat_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+                        """
+                        INSERT INTO agents (id, code, name, dept_id, module_path, model, status, last_heartbeat_at)
+                        VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                        ON CONFLICT(id) DO UPDATE SET
+                            code=excluded.code,
+                            name=excluded.name,
+                            dept_id=excluded.dept_id,
+                            module_path=excluded.module_path
+                        """,
                         (aid, code, name, dept_id, mod_path, model, "ready", now),
                     )
                 conn.execute(
@@ -587,24 +606,27 @@ class SwarmEngine:
         return resources
 
     def _get_discovered(self, force_refresh: bool = False) -> Dict[str, Any]:
-        now = time.time()
-        if not force_refresh and self._discovery_cache and (now - self._discovery_cache_ts) < 10.0:
-            return self._discovery_cache
+        with self._discovery_lock:
+            now = time.time()
+            if not force_refresh and self._discovery_cache and (now - self._discovery_cache_ts) < 10.0:
+                return dict(self._discovery_cache)
 
         skills = self.discover_skills()
         integrations = self.discover_integrations()
         mcp = self.discover_mcp()
         resources = self.discover_resources()
 
-        self._discovery_cache = {
+        payload = {
             "skills": skills,
             "integrations": integrations,
             "mcpServers": mcp["servers"],
             "mcpTools": mcp["tools"],
             "resources": resources,
         }
-        self._discovery_cache_ts = now
-        return self._discovery_cache
+        with self._discovery_lock:
+            self._discovery_cache = payload
+            self._discovery_cache_ts = time.time()
+            return dict(self._discovery_cache)
 
     # ------------------------------------------------------------------
     # FULL SWARM SNAPSHOT (CONSUMED BY AGENT MODE UI)
@@ -729,14 +751,14 @@ class SwarmEngine:
             return {"ok": False, "error": "Task title cannot be empty"}
 
         now = _utc_now()
-        task_id = f"task-{int(time.time() * 1000)}"
+        task_id = f"task-{int(time.time() * 1000)}-{uuid.uuid4().hex[:6]}"
 
         with self._connect() as conn:
             if not agent_id:
                 row = conn.execute("SELECT id FROM agents WHERE dept_id = ? ORDER BY id LIMIT 1", (dept_id,)).fetchone()
                 agent_id = row["id"] if row else "agent-01"
             if requires_approval:
-                app_id = f"apr-{int(time.time() * 1000)}"
+                app_id = f"apr-{int(time.time() * 1000)}-{uuid.uuid4().hex[:6]}"
                 conn.execute(
                     "INSERT INTO tasks (id, title, dept_id, agent_id, status, requires_approval, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
                     (task_id, title, dept_id, agent_id, "waiting_approval", 1, now, now),

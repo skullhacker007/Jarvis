@@ -2019,8 +2019,20 @@ pub fn desktop_init_powershell() -> PowerShellInitInfo {
     }
 }
 
-#[tauri::command]
-pub fn desktop_run_powershell(script: String) -> Result<PowerShellResult, String> {
+fn strip_prefix_ascii_ci<'a>(input: &'a str, prefix: &str) -> Option<&'a str> {
+    let bytes = input.as_bytes();
+    let pbytes = prefix.as_bytes();
+    if bytes.len() < pbytes.len() {
+        return None;
+    }
+    if bytes[..pbytes.len()].eq_ignore_ascii_case(pbytes) && input.is_char_boundary(pbytes.len()) {
+        Some(&input[pbytes.len()..])
+    } else {
+        None
+    }
+}
+
+pub fn run_powershell_sync(script: String) -> Result<PowerShellResult, String> {
     const CREATE_NO_WINDOW: u32 = 0x08000000;
     let current_cwd = ps_cwd_store()
         .lock()
@@ -2097,6 +2109,14 @@ pub fn desktop_run_powershell(script: String) -> Result<PowerShellResult, String
 }
 
 #[tauri::command]
+pub async fn desktop_run_powershell(app: tauri::AppHandle, script: String) -> Result<PowerShellResult, String> {
+    crate::permissions::authorize_action(&app, "desktop_run_powershell", &script).await?;
+    tokio::task::spawn_blocking(move || run_powershell_sync(script))
+        .await
+        .map_err(|e| format!("PowerShell task failed: {}", e))?
+}
+
+#[tauri::command]
 pub fn desktop_list_monitors() -> Vec<MonitorInfo> {
     enumerate_monitors().into_iter().map(|(_, m)| m).collect()
 }
@@ -2132,27 +2152,43 @@ pub fn desktop_scan_elements() -> Result<Vec<DesktopElement>, String> {
 }
 
 #[tauri::command]
-pub fn desktop_click_at(x: i32, y: i32, button: Option<String>, double_click: Option<bool>) -> Result<(), String> {
-    send_mouse_click_at(
-        x,
-        y,
-        button.as_deref().unwrap_or("left"),
-        double_click.unwrap_or(false),
-    )
+pub async fn desktop_click_at(
+    app: tauri::AppHandle,
+    x: i32,
+    y: i32,
+    button: Option<String>,
+    double_click: Option<bool>,
+) -> Result<(), String> {
+    crate::permissions::authorize_action(&app, "browser_click", &format!("({}, {})", x, y)).await?;
+    tokio::task::spawn_blocking(move || {
+        send_mouse_click_at(
+            x,
+            y,
+            button.as_deref().unwrap_or("left"),
+            double_click.unwrap_or(false),
+        )
+    })
+    .await
+    .map_err(|e| format!("Click task failed: {}", e))?
 }
 
 #[tauri::command]
-pub fn desktop_scroll_at(x: i32, y: i32, delta: i32) -> Result<(), String> {
-    send_mouse_scroll_at(x, y, delta)
+pub async fn desktop_scroll_at(app: tauri::AppHandle, x: i32, y: i32, delta: i32) -> Result<(), String> {
+    crate::permissions::authorize_action(&app, "desktop_scroll_at", &format!("({}, {})", x, y)).await?;
+    tokio::task::spawn_blocking(move || send_mouse_scroll_at(x, y, delta))
+        .await
+        .map_err(|e| format!("Scroll task failed: {}", e))?
 }
 
 #[tauri::command]
-pub fn desktop_type_text(text: String) -> Result<(), String> {
-    send_unicode_text(&text)
+pub async fn desktop_type_text(app: tauri::AppHandle, text: String) -> Result<(), String> {
+    crate::permissions::authorize_action(&app, "browser_type", &text).await?;
+    tokio::task::spawn_blocking(move || send_unicode_text(&text))
+        .await
+        .map_err(|e| format!("Type task failed: {}", e))?
 }
 
-#[tauri::command]
-pub fn desktop_navigate_target(target: String) -> Result<String, String> {
+pub fn navigate_target_sync(target: String) -> Result<String, String> {
     let lower = target.trim().to_lowercase();
     if lower.contains("desktop") {
         let path = get_known_folder_path("desktop")?;
@@ -2181,7 +2217,25 @@ pub fn desktop_navigate_target(target: String) -> Result<String, String> {
 }
 
 #[tauri::command]
+pub async fn desktop_navigate_target(app: tauri::AppHandle, target: String) -> Result<String, String> {
+    crate::permissions::authorize_action(&app, "desktop_navigate_target", &target).await?;
+    tokio::task::spawn_blocking(move || navigate_target_sync(target))
+        .await
+        .map_err(|e| format!("Navigate task failed: {}", e))?
+}
+
+#[tauri::command]
 pub async fn desktop_smart_command(
+    app: tauri::AppHandle,
+    command: String,
+    cursor_x: Option<i32>,
+    cursor_y: Option<i32>,
+) -> Result<SmartCommandResult, String> {
+    desktop_smart_command_inner(Some(&app), command, cursor_x, cursor_y).await
+}
+
+async fn desktop_smart_command_inner(
+    app: Option<&tauri::AppHandle>,
     command: String,
     cursor_x: Option<i32>,
     cursor_y: Option<i32>,
@@ -2190,18 +2244,19 @@ pub async fn desktop_smart_command(
     let lower = cmd.to_lowercase();
 
     // TIER 1: Direct Admin PowerShell Execution
-    if lower.starts_with("run powershell ")
-        || lower.starts_with("powershell ")
-        || lower.starts_with("ps ")
+    if let Some(script_raw) = strip_prefix_ascii_ci(&cmd, "run powershell ")
+        .or_else(|| strip_prefix_ascii_ci(&cmd, "powershell "))
+        .or_else(|| strip_prefix_ascii_ci(&cmd, "ps "))
     {
-        let script = if lower.starts_with("run powershell ") {
-            cmd[15..].trim()
-        } else if lower.starts_with("powershell ") {
-            cmd[11..].trim()
+        let script = script_raw.trim().to_string();
+        if let Some(handle) = app {
+            crate::permissions::authorize_action(handle, "desktop_run_powershell", &script).await?;
         } else {
-            cmd[3..].trim()
-        };
-        let res = desktop_run_powershell(script.to_string())?;
+            crate::permissions::check_sync_policy("desktop_run_powershell", &script)?;
+        }
+        let res = tokio::task::spawn_blocking(move || run_powershell_sync(script))
+            .await
+            .map_err(|e| format!("PowerShell task failed: {}", e))??;
         let msg = if res.ok {
             if res.stdout.is_empty() {
                 "PowerShell command executed successfully.".to_string()
@@ -2228,7 +2283,7 @@ pub async fn desktop_smart_command(
 
     // TIER 1: Direct Win32 / Shell Navigation
     if lower.contains("go to desktop") || lower == "desktop" || lower == "open desktop" {
-        let msg = desktop_navigate_target("desktop".to_string())?;
+        let msg = navigate_target_sync("desktop".to_string())?;
         return Ok(SmartCommandResult {
             handled: true,
             tier: "Tier 1 (Win32 Shell)".to_string(),
@@ -2241,7 +2296,7 @@ pub async fn desktop_smart_command(
     }
 
     if lower.contains("go to downloads") || lower.contains("open downloads") || lower == "downloads" {
-        let msg = desktop_navigate_target("downloads".to_string())?;
+        let msg = navigate_target_sync("downloads".to_string())?;
         return Ok(SmartCommandResult {
             handled: true,
             tier: "Tier 1 (Win32 Shell)".to_string(),
@@ -2254,7 +2309,7 @@ pub async fn desktop_smart_command(
     }
 
     if lower.contains("go to documents") || lower.contains("open documents") {
-        let msg = desktop_navigate_target("documents".to_string())?;
+        let msg = navigate_target_sync("documents".to_string())?;
         return Ok(SmartCommandResult {
             handled: true,
             tier: "Tier 1 (Win32 Shell)".to_string(),
@@ -2267,7 +2322,7 @@ pub async fn desktop_smart_command(
     }
 
     if lower.contains("open browser") || lower.contains("launch browser") {
-        let msg = desktop_navigate_target("browser".to_string())?;
+        let msg = navigate_target_sync("browser".to_string())?;
         return Ok(SmartCommandResult {
             handled: true,
             tier: "Tier 1 (Win32 Shell)".to_string(),
@@ -2728,8 +2783,8 @@ pub async fn desktop_smart_command(
         }
     }
 
-    if lower.starts_with("type ") {
-        let text_to_type = cmd[5..].trim();
+    if let Some(rest) = strip_prefix_ascii_ci(&cmd, "type ") {
+        let text_to_type = rest.trim();
         if !text_to_type.is_empty() {
             let win = ensure_external_target_window();
             let win_lower = win.title.to_lowercase();
@@ -2777,12 +2832,16 @@ pub async fn desktop_smart_command(
         || lower.starts_with("uncheck ");
 
     if is_nav_cmd || is_open_file {
-        let raw_target = if lower.starts_with("click ") {
-            cmd[6..].trim().to_string()
-        } else if lower.starts_with("double click ") || lower.starts_with("double-click ") {
-            cmd[13..].trim().to_string()
-        } else if lower.starts_with("right click ") || lower.starts_with("right-click ") {
-            cmd[12..].trim().to_string()
+        let raw_target = if let Some(rest) = strip_prefix_ascii_ci(&cmd, "click ") {
+            rest.trim().to_string()
+        } else if let Some(rest) = strip_prefix_ascii_ci(&cmd, "double click ")
+            .or_else(|| strip_prefix_ascii_ci(&cmd, "double-click "))
+        {
+            rest.trim().to_string()
+        } else if let Some(rest) = strip_prefix_ascii_ci(&cmd, "right click ")
+            .or_else(|| strip_prefix_ascii_ci(&cmd, "right-click "))
+        {
+            rest.trim().to_string()
         } else if lower.starts_with("open that file") {
             if let (Some(x), Some(y)) = (cursor_x, cursor_y) {
                 send_mouse_click_at(x, y, "left", true)?;
@@ -2797,40 +2856,44 @@ pub async fn desktop_smart_command(
                 });
             }
             "1".to_string()
-        } else if lower.starts_with("open file ") {
-            cmd[10..].trim().to_string()
-        } else if lower.starts_with("open ") {
-            cmd[5..].trim().to_string()
-        } else if lower.starts_with("go to ") {
-            cmd[6..].trim().to_string()
-        } else if lower.starts_with("navigate to ") {
-            cmd[12..].trim().to_string()
-        } else if lower.starts_with("check ") {
-            cmd[6..].trim().to_string()
-        } else if lower.starts_with("uncheck ") {
-            cmd[8..].trim().to_string()
+        } else if let Some(rest) = strip_prefix_ascii_ci(&cmd, "open file ") {
+            rest.trim().to_string()
+        } else if let Some(rest) = strip_prefix_ascii_ci(&cmd, "open ") {
+            rest.trim().to_string()
+        } else if let Some(rest) = strip_prefix_ascii_ci(&cmd, "go to ") {
+            rest.trim().to_string()
+        } else if let Some(rest) = strip_prefix_ascii_ci(&cmd, "navigate to ") {
+            rest.trim().to_string()
+        } else if let Some(rest) = strip_prefix_ascii_ci(&cmd, "check ") {
+            rest.trim().to_string()
+        } else if let Some(rest) = strip_prefix_ascii_ci(&cmd, "uncheck ") {
+            rest.trim().to_string()
+        } else if let Some(rest) = strip_prefix_ascii_ci(&cmd, "select ") {
+            rest.trim().to_string()
         } else {
-            cmd[7..].trim().to_string()
+            cmd.clone()
         };
 
         // Optional "<target> in <app>" scoping (e.g., "Sent Items in Outlook")
         let mut target = raw_target.clone();
         if let Some(in_idx) = raw_target.to_lowercase().rfind(" in ") {
-            let candidate_target = raw_target[..in_idx].trim();
-            let candidate_app = raw_target[in_idx + 4..].trim();
-            if !candidate_target.is_empty() && !candidate_app.is_empty() {
-                if crate::win32_apps::focus_window(candidate_app) {
-                    std::thread::sleep(std::time::Duration::from_millis(160));
-                    target = candidate_target.to_string();
-                } else if crate::execute_system_action("open_app", candidate_app).is_ok() {
-                    for _ in 0..16 {
-                        std::thread::sleep(std::time::Duration::from_millis(200));
-                        if crate::win32_apps::focus_window(candidate_app) {
-                            break;
+            if raw_target.is_char_boundary(in_idx) && raw_target.is_char_boundary(in_idx + 4) {
+                let candidate_target = raw_target[..in_idx].trim();
+                let candidate_app = raw_target[in_idx + 4..].trim();
+                if !candidate_target.is_empty() && !candidate_app.is_empty() {
+                    if crate::win32_apps::focus_window(candidate_app) {
+                        std::thread::sleep(std::time::Duration::from_millis(160));
+                        target = candidate_target.to_string();
+                    } else if crate::execute_system_action("open_app", candidate_app).is_ok() {
+                        for _ in 0..16 {
+                            std::thread::sleep(std::time::Duration::from_millis(200));
+                            if crate::win32_apps::focus_window(candidate_app) {
+                                break;
+                            }
                         }
+                        std::thread::sleep(std::time::Duration::from_millis(250));
+                        target = candidate_target.to_string();
                     }
-                    std::thread::sleep(std::time::Duration::from_millis(250));
-                    target = candidate_target.to_string();
                 }
             }
         }
@@ -3103,19 +3166,19 @@ mod tests {
 
     #[test]
     fn test_powershell_execution() {
-        let res = desktop_run_powershell("Write-Output 'JARVIS_PS_OK'".to_string())
+        let res = run_powershell_sync("Write-Output 'JARVIS_PS_OK'".to_string())
             .expect("PowerShell execution failed");
         assert!(res.ok, "PowerShell exited with {}: {}", res.exit_code, res.stderr);
         assert!(res.stdout.contains("JARVIS_PS_OK"), "Unexpected stdout: {}", res.stdout);
 
-        let cls_res = desktop_run_powershell("cls".to_string()).expect("cls failed");
+        let cls_res = run_powershell_sync("cls".to_string()).expect("cls failed");
         assert!(cls_res.ok);
         assert_eq!(cls_res.stdout, "__JARVIS_CLS__");
     }
 
     #[tokio::test]
     async fn test_smart_command_read_screen() {
-        let res = desktop_smart_command("read my screen".to_string(), None, None)
+        let res = desktop_smart_command_inner(None, "read my screen".to_string(), None, None)
             .await
             .expect("desktop_smart_command failed");
         assert!(

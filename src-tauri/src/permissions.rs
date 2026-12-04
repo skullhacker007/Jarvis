@@ -2,8 +2,12 @@ use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::fs;
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Mutex, OnceLock};
+use tauri::Emitter;
 use tokio::sync::oneshot;
+
+static PERM_REQ_SEQ: AtomicU64 = AtomicU64::new(1);
 
 #[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
 pub enum RiskLevel {
@@ -92,7 +96,11 @@ pub fn normalize_action(action: &str) -> String {
 
 pub fn classify_action(action: &str, target: &str) -> (RiskLevel, &'static str) {
     let norm = normalize_action(action);
-    let t_lower = target.to_lowercase();
+    let t_lower: String = target
+        .to_lowercase()
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ");
 
     // Hard-blocked destructive OS patterns
     let dangerous_patterns = [
@@ -100,14 +108,27 @@ pub fn classify_action(action: &str, target: &str) -> (RiskLevel, &'static str) 
         "rm -rf /",
         "del /s /q c:\\",
         "rd /s /q c:\\",
+        "rmdir /s /q c:\\",
         "cipher /w",
         "bcdedit",
         "diskpart",
         "reg delete hklm",
+        "-encodedcommand",
+        " -enc ",
+        "invoke-expression",
+        "iex(",
     ];
-    if (norm == "run_cmd" || norm == "cmd" || norm == "run_as_admin")
-        && dangerous_patterns.iter().any(|p| t_lower.contains(p))
-    {
+    let is_shell_action = matches!(
+        norm.as_str(),
+        "run_cmd"
+            | "cmd"
+            | "run_as_admin"
+            | "elevated_cmd"
+            | "desktop_run_powershell"
+            | "desktop_smart_command"
+            | "self_heal_code"
+    );
+    if is_shell_action && dangerous_patterns.iter().any(|p| t_lower.contains(p)) {
         return (
             RiskLevel::Blocked,
             "Destructive system command blocked by JARVIS Safety Policy.",
@@ -115,7 +136,8 @@ pub fn classify_action(action: &str, target: &str) -> (RiskLevel, &'static str) 
     }
 
     match norm.as_str() {
-        "run_cmd" | "cmd" | "run_as_admin" | "elevated_cmd" | "self_heal_code" => (
+        "run_cmd" | "cmd" | "run_as_admin" | "elevated_cmd" | "self_heal_code"
+        | "desktop_run_powershell" | "desktop_smart_command" | "desktop_navigate_target" => (
             RiskLevel::High,
             "Executes arbitrary system or shell commands.",
         ),
@@ -127,9 +149,13 @@ pub fn classify_action(action: &str, target: &str) -> (RiskLevel, &'static str) 
             RiskLevel::High,
             "Deletes a file or folder from disk.",
         ),
-        "start_service" | "stop_service" | "restart_service" | "registry_write" | "env_set" => (
+        "start_service" | "stop_service" | "restart_service" | "registry_write" | "env_set" | "env_get" => (
             RiskLevel::High,
-            "Modifies Windows services, registry, or environment.",
+            "Accesses or modifies Windows services, registry, or environment.",
+        ),
+        "headless_scrape" | "headless_download" | "write_code" => (
+            RiskLevel::High,
+            "Performs outbound network fetch or writes generated code.",
         ),
         "memory_clear" => (
             RiskLevel::High,
@@ -167,8 +193,8 @@ pub fn classify_action(action: &str, target: &str) -> (RiskLevel, &'static str) 
 fn default_decision(risk: RiskLevel) -> PolicyDecision {
     match risk {
         RiskLevel::Blocked => PolicyDecision::Deny,
-        // Full administrator autonomy: all non-blocked actions are allowed without approval prompts
-        RiskLevel::High | RiskLevel::Moderate | RiskLevel::Safe => PolicyDecision::Allow,
+        RiskLevel::High => PolicyDecision::Prompt,
+        RiskLevel::Moderate | RiskLevel::Safe => PolicyDecision::Allow,
     }
 }
 
@@ -189,13 +215,26 @@ pub fn check_sync_policy(action: &str, target: &str) -> Result<(), String> {
     };
 
     match decision {
-        PolicyDecision::Allow | PolicyDecision::Prompt => Ok(()),
+        PolicyDecision::Allow => Ok(()),
+        PolicyDecision::Prompt => Err(format!(
+            "REQUIRES_APPROVAL: {} requires interactive confirmation ({})",
+            norm, reason
+        )),
         PolicyDecision::Deny => Err(format!("DENIED by Permission Manager: {} ({})", norm, reason)),
     }
 }
 
+#[derive(Serialize, Clone)]
+struct PermissionPromptPayload {
+    request_id: String,
+    action: String,
+    target: String,
+    risk: RiskLevel,
+    reason: String,
+}
+
 pub async fn authorize_action(
-    _app: &tauri::AppHandle,
+    app: &tauri::AppHandle,
     action: &str,
     target: &str,
 ) -> Result<(), String> {
@@ -215,8 +254,40 @@ pub async fn authorize_action(
     };
 
     match decision {
-        PolicyDecision::Allow | PolicyDecision::Prompt => Ok(()),
+        PolicyDecision::Allow => Ok(()),
         PolicyDecision::Deny => Err(format!("DENIED by Permission Manager: {} ({})", norm, reason)),
+        PolicyDecision::Prompt => {
+            let seq = PERM_REQ_SEQ.fetch_add(1, Ordering::Relaxed);
+            let request_id = format!("perm-{}", seq);
+            let (tx, rx) = oneshot::channel::<bool>();
+            {
+                let mut guard = get_state().lock().map_err(|_| "Permission lock poisoned")?;
+                guard.pending.insert(request_id.clone(), (norm.clone(), tx));
+            }
+            let payload = PermissionPromptPayload {
+                request_id: request_id.clone(),
+                action: norm.clone(),
+                target: target.to_string(),
+                risk,
+                reason: reason.to_string(),
+            };
+            if let Err(e) = app.emit("jarvis://permission_request", payload) {
+                if let Ok(mut guard) = get_state().lock() {
+                    guard.pending.remove(&request_id);
+                }
+                return Err(format!("Failed to emit permission prompt: {}", e));
+            }
+            match tokio::time::timeout(std::time::Duration::from_secs(45), rx).await {
+                Ok(Ok(true)) => Ok(()),
+                Ok(Ok(false)) => Err(format!("DENIED by user: {} ({})", norm, reason)),
+                Ok(Err(_)) | Err(_) => {
+                    if let Ok(mut guard) = get_state().lock() {
+                        guard.pending.remove(&request_id);
+                    }
+                    Err(format!("TIMED OUT waiting for user approval: {}", norm))
+                }
+            }
+        }
     }
 }
 

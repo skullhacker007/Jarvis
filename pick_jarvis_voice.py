@@ -1,7 +1,14 @@
 """Find the best JARVIS-style male English voice from Cartesia."""
 import json
+from pathlib import Path
+import sys
 
-with open('cartesia_voices.json') as f:
+voices_path = Path(__file__).resolve().parent / "cartesia_voices.json"
+if not voices_path.exists():
+    print(f"Missing {voices_path}", file=sys.stderr)
+    sys.exit(1)
+
+with open(voices_path, encoding="utf-8") as f:
     voices = json.load(f)
 
 # Filter English-only, male-ish names, strong/narrator types

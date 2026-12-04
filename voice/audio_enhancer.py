@@ -27,12 +27,8 @@ class AudioEnhancer:
         except Exception as e:
             logger.warning(f"AEC unavailable, bypassing: {e}")
 
-        try:
-            from pyrnnoise import RNNoise
-            self._rnnoise = RNNoise(sample_rate=sample_rate)
-            logger.info("RNNoise (pyrnnoise) initialized.")
-        except Exception as e:
-            logger.warning(f"RNNoise unavailable, bypassing: {e}")
+        # pyrnnoise is intentionally bypassed (48kHz denoiser attenuates 16kHz Silero VAD frames)
+        self._rnnoise = None
 
     def push_playback_reference(self, ref_pcm_i16: np.ndarray):
         """Feeds far-end TTS playback PCM frames into the echo-cancellation reference buffer."""

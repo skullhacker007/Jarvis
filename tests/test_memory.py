@@ -52,6 +52,22 @@ class TestMemoryEngine(unittest.TestCase):
         keywords = HybridRAGEngine.extract_keywords(query) if hasattr(HybridRAGEngine, "extract_keywords") else query.lower().split()
         self.assertTrue(any("navi" in str(kw).lower() for kw in keywords))
 
+    def test_knowledge_graph_rag_expansion(self):
+        docs_dir = Path(self.temp_dir.name) / "documents"
+        docs_dir.mkdir(parents=True, exist_ok=True)
+        (docs_dir / "architecture.md").write_text(
+            "# Sentinel Architecture\n"
+            "SentinelTelemetry monitors CPU, RAM, and GPU counters.\n"
+            "PipelineProfiler tracks TimeToFirstAudio latency.\n",
+            encoding="utf-8",
+        )
+        rag = HybridRAGEngine(documents_dir=str(docs_dir))
+        res = rag.query("Sentinel")
+        self.assertIn("Sentinel", res["answer"])
+        self.assertTrue(len(res["citations"]) >= 1)
+        self.assertIn("graph_trails", res)
+        self.assertTrue(len(rag.knowledge_graph.nodes) >= 2)
+
 
 if __name__ == "__main__":
     unittest.main()

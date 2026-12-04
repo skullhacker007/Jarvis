@@ -40,6 +40,16 @@ class TestTools(unittest.TestCase):
         for sid in ("developer_workspace", "git_status_check", "run_tests_suite", "build_jarvis_exe", "dev_terminal"):
             self.assertIn(sid, reg.skills)
 
+    def test_dev_tools_graphify_queries(self):
+        from tools.dev_tools import DevTools
+        dt = DevTools()
+        stats = dt.graph_stats()
+        self.assertTrue(stats["code_graph"]["available"])
+        self.assertGreater(stats["code_graph"]["nodes"], 100)
+        explained = dt.graph_explain("HybridRAGEngine")
+        self.assertTrue(explained["ok"])
+        self.assertGreater(explained["node"]["degree"], 0)
+
 
 if __name__ == "__main__":
     unittest.main()

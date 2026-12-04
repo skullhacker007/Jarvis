@@ -12,6 +12,7 @@ if _PROJECT_ROOT not in sys.path:
     sys.path.insert(0, _PROJECT_ROOT)
 
 from config import Config
+from core.local_auth import build_aiohttp_security_middleware, get_local_auth_token
 from core.persona import build_system_prompt
 from core.context import ContextCompressor
 from core.model_selector import DynamicModelSelector
@@ -89,6 +90,7 @@ class LLMRouter:
         task: str = "chat",
         image_b64: str | None = None,
         image_mime_type: str = "image/jpeg",
+        result_out: dict | None = None,
     ) -> AsyncGenerator[str, None]:
         sanitized_prompt, is_injection = self.sanitize_prompt(prompt)
         if is_injection:
@@ -97,13 +99,16 @@ class LLMRouter:
         system_instruction = system_instruction_override or build_system_prompt()
         generation_options = options or {}
         allowed_providers = None
+        effective_task = task
+        if image_b64 and "vision" not in effective_task.lower() and "image" not in effective_task.lower():
+            effective_task = "vision"
         self.provider_stats.setdefault("requests", 0)
         self.provider_stats["requests"] += 1
         async for chunk in self.selector.stream_generate(
             sanitized_prompt,
             history=compressed_history,
             system_prompt=system_instruction,
-            task=task,
+            task=effective_task,
             context_tokens=int(generation_options.get("num_ctx", 0) or 0),
             max_tokens=int(generation_options.get("num_predict", 220) or 220),
             temperature=float(generation_options.get("temperature", 0.35)),
@@ -112,6 +117,8 @@ class LLMRouter:
             allowed_providers=allowed_providers,
         ):
             if chunk.get("done"):
+                if result_out is not None:
+                    result_out.update(chunk)
                 self.last_result = chunk
                 self.active_model_id = chunk.get("model")
                 self.provider_stats["active_model"] = chunk.get("model")
@@ -249,23 +256,21 @@ async def serve_ai_router(port: int = 5008):
     from agents.legal.high_court_case_db import HighCourtDatabase
     high_court_database = HighCourtDatabase()
 
-    @web.middleware
-    async def cors_middleware(request, handler):
-        if request.method == "OPTIONS":
-            resp = web.Response(status=204)
-        else:
-            resp = await handler(request)
-        resp.headers["Access-Control-Allow-Origin"] = "*"
-        resp.headers["Access-Control-Allow-Methods"] = "GET, POST, OPTIONS"
-        resp.headers["Access-Control-Allow-Headers"] = "Content-Type"
-        return resp
+    security_middleware = build_aiohttp_security_middleware(public_paths=("/health",))
+
+    async def _parse_json_body(req) -> tuple[dict | None, web.Response | None]:
+        try:
+            data = await req.json()
+            if not isinstance(data, dict):
+                return None, web.json_response({"ok": False, "error": "JSON object required"}, status=400)
+            return data, None
+        except Exception:
+            return None, web.json_response({"ok": False, "error": "Invalid JSON body"}, status=400)
 
     async def handle_health(_req):
         return web.json_response({
             "status": "ok",
             "service": "unified-llm-router",
-            "active_model": router.active_model_id,
-            "provider_stats": router.provider_stats,
         })
 
     async def handle_models(req):
@@ -278,12 +283,15 @@ async def serve_ai_router(port: int = 5008):
         return web.json_response({"ok": True, "active_model": active or router.active_model_id, "models": models})
 
     async def handle_chat(req):
-        data = await req.json()
+        data, err = await _parse_json_body(req)
+        if err:
+            return err
         prompt = str(data.get("prompt", "")).strip()
         history = data.get("history") or []
         system_prompt = data.get("system_prompt")
         if not prompt:
             return web.json_response({"ok": False, "error": "Empty prompt"}, status=400)
+        req_result: dict = {}
         try:
             chunks = []
             async for tok in router.stream_reply(
@@ -298,10 +306,11 @@ async def serve_ai_router(port: int = 5008):
                     "num_predict": data.get("max_tokens", 220),
                     "temperature": data.get("temperature", 0.35),
                 },
+                result_out=req_result,
             ):
                 chunks.append(tok)
-            prompt_tok = int(router.last_result.get("prompt_tokens") or max(1, len(prompt) // 4))
-            comp_tok = int(router.last_result.get("completion_tokens") or max(1, len("".join(chunks)) // 4))
+            prompt_tok = int(req_result.get("prompt_tokens") or max(1, len(prompt) // 4))
+            comp_tok = int(req_result.get("completion_tokens") or max(1, len("".join(chunks)) // 4))
             return web.json_response({
                 "ok": True,
                 "reply": "".join(chunks),
@@ -309,7 +318,7 @@ async def serve_ai_router(port: int = 5008):
                 "completion_tokens": comp_tok,
                 "total_tokens": prompt_tok + comp_tok,
                 **{
-                    key: router.last_result.get(key)
+                    key: req_result.get(key)
                     for key in ("model", "provider", "latency_ms", "speed_tok_s")
                 },
             })
@@ -318,10 +327,15 @@ async def serve_ai_router(port: int = 5008):
             return web.json_response({"ok": False, "error": str(exc)}, status=503)
 
     async def handle_chat_tool(req):
-        data = await req.json()
+        data, err = await _parse_json_body(req)
+        if err:
+            return err
         prompt = str(data.get("prompt", "")).strip()
         allowed_tools = data.get("allowed_tools")
-        max_retries = int(data.get("max_retries", 2))
+        try:
+            max_retries = int(data.get("max_retries", 2))
+        except (TypeError, ValueError):
+            return web.json_response({"ok": False, "error": "Invalid max_retries"}, status=400)
         if not prompt:
             return web.json_response({"ok": False, "error": "Empty prompt"}, status=400)
         res = await router.generate_validated_tool_call(prompt, allowed_tools=allowed_tools, max_retries=max_retries)
@@ -339,7 +353,9 @@ async def serve_ai_router(port: int = 5008):
         return web.json_response(res)
 
     async def handle_swarm_task(req):
-        data = await req.json()
+        data, err = await _parse_json_body(req)
+        if err:
+            return err
         title = str(data.get("title", "")).strip()
         dept_id = str(data.get("deptId", data.get("dept_id", "strategy")))
         agent_id = data.get("agentId") or data.get("agent_id")
@@ -354,7 +370,9 @@ async def serve_ai_router(port: int = 5008):
         return web.json_response(res, status=200 if res.get("ok") else 400)
 
     async def handle_swarm_approval(req):
-        data = await req.json()
+        data, err = await _parse_json_body(req)
+        if err:
+            return err
         approval_id = str(data.get("approvalId", data.get("approval_id", ""))).strip()
         decision = str(data.get("decision", "deny")).strip()
         note = str(data.get("note", "")).strip()
@@ -427,7 +445,9 @@ async def serve_ai_router(port: int = 5008):
         return web.json_response(mem_mgr.health())
 
     async def handle_memory_store(req):
-        data = await req.json()
+        data, err = await _parse_json_body(req)
+        if err:
+            return err
         res = mem_mgr.store(
             store=str(data.get("store", "explicit")),
             content=str(data.get("content", "")),
@@ -440,16 +460,24 @@ async def serve_ai_router(port: int = 5008):
         return web.json_response(res, status=200 if res.get("ok") else 400)
 
     async def handle_memory_recall(req):
-        data = await req.json()
+        data, err = await _parse_json_body(req)
+        if err:
+            return err
+        try:
+            token_budget = int(data.get("token_budget", 220))
+        except (TypeError, ValueError):
+            return web.json_response({"ok": False, "error": "Invalid token_budget"}, status=400)
         res = mem_mgr.recall(
             query=str(data.get("query", "")),
-            token_budget=int(data.get("token_budget", 220)),
+            token_budget=token_budget,
             stores=data.get("stores"),
         )
         return web.json_response(res)
 
     async def handle_memory_forget(req):
-        data = await req.json()
+        data, err = await _parse_json_body(req)
+        if err:
+            return err
         res = mem_mgr.forget(
             mem_id=data.get("id"),
             query=data.get("query"),
@@ -459,7 +487,10 @@ async def serve_ai_router(port: int = 5008):
 
     async def handle_memory_list(req):
         store = req.query.get("store")
-        limit = int(req.query.get("limit", "100"))
+        try:
+            limit = max(1, min(1000, int(req.query.get("limit", "100"))))
+        except (TypeError, ValueError):
+            return web.json_response({"ok": False, "error": "Invalid limit"}, status=400)
         return web.json_response({"ok": True, "items": mem_mgr.list_memories(store=store, limit=limit)})
 
     async def handle_memory_backup(_req):
@@ -471,19 +502,26 @@ async def serve_ai_router(port: int = 5008):
         return web.json_response(res, status=200 if res.get("restored") else 500)
 
     async def handle_route_mode(req):
-        data = await req.json()
+        data, err = await _parse_json_body(req)
+        if err:
+            return err
         transcript = str(data.get("transcript", "")).strip()
         decision = mode_router.classify(transcript)
         return web.json_response({"ok": True, **asdict(decision)})
 
     async def handle_chat_stream(req):
         import json as _json
-        data = await req.json()
+        data, err = await _parse_json_body(req)
+        if err:
+            return err
         prompt = str(data.get("prompt", "")).strip()
         history = data.get("history") or []
         system_prompt = data.get("system_prompt")
-        num_predict = int(data.get("num_predict", 90))
-        num_ctx = int(data.get("num_ctx", 2048))
+        try:
+            num_predict = int(data.get("num_predict", 90))
+            num_ctx = int(data.get("num_ctx", 2048))
+        except (TypeError, ValueError):
+            return web.json_response({"ok": False, "error": "Invalid numeric option"}, status=400)
         if not prompt:
             return web.json_response({"ok": False, "error": "Empty prompt"}, status=400)
 
@@ -519,6 +557,7 @@ async def serve_ai_router(port: int = 5008):
             except Exception as search_exc:
                 logger.warning("Tavily live search skipped due to error: %s", search_exc)
 
+        req_result: dict = {}
         try:
             async for tok in router.stream_reply(
                 prompt,
@@ -528,6 +567,7 @@ async def serve_ai_router(port: int = 5008):
                 task=str(data.get("task", "voice")),
                 image_b64=data.get("image_b64"),
                 image_mime_type=str(data.get("image_mime_type", "image/jpeg")),
+                result_out=req_result,
             ):
                 if first_token_ms is None:
                     first_token_ms = round((time.perf_counter() - t_start) * 1000, 1)
@@ -540,20 +580,20 @@ async def serve_ai_router(port: int = 5008):
             if reply_text:
                 mem_mgr.store("session", f"User: {prompt} | Assistant: {reply_text}")
                 mem_mgr.store("conversation", f"User: {prompt} | Assistant: {reply_text}")
-            prompt_tok = int(router.last_result.get("prompt_tokens") or max(1, len(prompt) // 4))
-            comp_tok = int(router.last_result.get("completion_tokens") or max(1, len(reply_text) // 4))
+            prompt_tok = int(req_result.get("prompt_tokens") or max(1, len(prompt) // 4))
+            comp_tok = int(req_result.get("completion_tokens") or max(1, len(reply_text) // 4))
             await resp.write((_json.dumps({
                 "done": True,
                 "first_token_ms": first_token_ms,
                 "total_ms": total_ms,
-                "latency_ms": router.last_result.get("latency_ms", total_ms),
-                "speed_tok_s": router.last_result.get("speed_tok_s", 0.0),
+                "latency_ms": req_result.get("latency_ms", total_ms),
+                "speed_tok_s": req_result.get("speed_tok_s", 0.0),
                 "prompt_tokens": prompt_tok,
                 "completion_tokens": comp_tok,
                 "total_tokens": prompt_tok + comp_tok,
                 "chunks": token_count,
-                "model": router.last_result.get("model"),
-                "provider": router.last_result.get("provider"),
+                "model": req_result.get("model"),
+                "provider": req_result.get("provider"),
             }) + "\n").encode("utf-8"))
             await resp.write_eof()
         except Exception as exc:
@@ -564,14 +604,20 @@ async def serve_ai_router(port: int = 5008):
 
     async def handle_llm_probe(_req):
         t0 = time.perf_counter()
+        req_result: dict = {}
         try:
             chunks = []
-            async for chunk in router.stream_reply("Reply with OK.", task="probe", options={"num_predict": 4}):
+            async for chunk in router.stream_reply(
+                "Reply with OK.",
+                task="probe",
+                options={"num_predict": 4},
+                result_out=req_result,
+            ):
                 chunks.append(chunk)
             return web.json_response({
                 "ok": True,
-                "model": router.last_result.get("model"),
-                "provider": router.last_result.get("provider"),
+                "model": req_result.get("model"),
+                "provider": req_result.get("provider"),
                 "latency_ms": round((time.perf_counter() - t0) * 1000, 1),
             })
         except Exception as e:
@@ -582,11 +628,12 @@ async def serve_ai_router(port: int = 5008):
             }, status=503)
 
     async def handle_voice_capabilities(_req):
+        configured_voice = os.getenv("JARVIS_TTS_VOICE", "").strip()
         return web.json_response({
             "ok": True,
             "deepgram": bool(Config.DEEPGRAM_API_KEY),
             "kokoro": True,
-            "voice": "bm_george",
+            "voice": configured_voice or "auto",
             "groq": bool(Config.GROQ_API_KEY),
             "tavily": bool(Config.TAVILY_API_KEY),
             "interruption_supported": True,
@@ -604,9 +651,10 @@ async def serve_ai_router(port: int = 5008):
             await client_ws.close()
             return client_ws
 
+        dg_model = os.getenv("JARVIS_DEEPGRAM_MODEL", "flux-general-en").strip() or "flux-general-en"
         dg_url = (
             "wss://api.deepgram.com/v1/listen"
-            "?model=nova-2&language=en&encoding=linear16&sample_rate=16000&channels=1"
+            f"?model={dg_model}&language=en&encoding=linear16&sample_rate=16000&channels=1"
             "&interim_results=true&endpointing=450&utterance_end_ms=1000"
             "&vad_events=true&smart_format=true&punctuate=true"
         )
@@ -668,7 +716,9 @@ async def serve_ai_router(port: int = 5008):
     async def handle_tts_stream(req):
         import aiohttp as _aiohttp
 
-        data = await req.json()
+        data, err = await _parse_json_body(req)
+        if err:
+            return err
         raw_text = str(data.get("text", "")).strip()
         if not raw_text:
             return web.json_response({"ok": False, "error": "Empty TTS text"}, status=400)
@@ -680,11 +730,21 @@ async def serve_ai_router(port: int = 5008):
 
         session = router.selector._get_session()
         local_url = os.getenv("JARVIS_LOCAL_TTS_URL", "http://127.0.0.1:5000/v1/audio/speech")
+        from urllib.parse import urlparse
+        parsed_tts = urlparse(local_url)
+        tts_headers = {}
+        if (parsed_tts.hostname or "").lower() in ("127.0.0.1", "localhost", "::1"):
+            tts_headers["Authorization"] = f"Bearer {get_local_auth_token()}"
+        voice_name = str(data.get("voice") or os.getenv("JARVIS_TTS_VOICE", "")).strip()
+        payload = {"input": text, "speed": float(data.get("speed", 1.0))}
+        if voice_name:
+            payload["voice"] = voice_name
         try:
             local_timeout = _aiohttp.ClientTimeout(total=15.0)
             async with session.post(
                 local_url,
-                json={"input": text, "voice": "bm_george", "speed": 1.0},
+                json=payload,
+                headers=tts_headers,
                 timeout=local_timeout,
             ) as local_resp:
                 if local_resp.status == 200:
@@ -695,22 +755,27 @@ async def serve_ai_router(port: int = 5008):
                             content_type="audio/wav",
                             headers={
                                 "Cache-Control": "no-store",
-                                "X-Jarvis-TTS-Engine": "Kokoro-int8",
-                                "X-Jarvis-Voice": "bm_george",
+                                "X-Jarvis-TTS-Engine": local_resp.headers.get("X-Jarvis-TTS-Engine", "local-neural"),
+                                "X-Jarvis-Voice": local_resp.headers.get("X-Jarvis-Voice", voice_name or "auto"),
                             },
                         )
                 err_body = await local_resp.text()
                 return web.json_response(
-                    {"ok": False, "error": f"Kokoro bm_george TTS HTTP {local_resp.status}: {err_body[:200]}"},
+                    {"ok": False, "error": f"Local TTS HTTP {local_resp.status}: {err_body[:200]}"},
                     status=503,
                 )
         except asyncio.CancelledError:
             raise
         except Exception as exc:
-            logger.warning("Kokoro bm_george TTS error: %s", exc)
+            logger.warning("Local TTS error: %s", exc)
             return web.json_response({"ok": False, "error": str(exc)}, status=503)
 
-    app = web.Application(middlewares=[cors_middleware])
+    app = web.Application(middlewares=[security_middleware])
+
+    async def _on_cleanup(_app):
+        await router.selector.close()
+
+    app.on_cleanup.append(_on_cleanup)
     app.router.add_get("/health", handle_health)
     app.router.add_get("/probe", handle_llm_probe)
     app.router.add_get("/voice/capabilities", handle_voice_capabilities)

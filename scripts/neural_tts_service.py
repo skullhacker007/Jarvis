@@ -24,6 +24,13 @@ os.environ.setdefault("ORT_NUM_THREADS", str(_CPU_THREADS))
 
 SCRIPT_DIR = os.path.dirname(os.path.abspath(__file__))
 PROJECT_ROOT = os.path.abspath(os.path.join(SCRIPT_DIR, ".."))
+if PROJECT_ROOT not in sys.path:
+    sys.path.insert(0, PROJECT_ROOT)
+
+from core.local_auth import build_aiohttp_security_middleware
+
+MAX_TTS_CHARS = 5000
+PROJECT_ROOT = os.path.abspath(os.path.join(SCRIPT_DIR, ".."))
 ACK_DIR = os.path.join(PROJECT_ROOT, "data", "ack_clips")
 GREETING_DIR = os.path.join(PROJECT_ROOT, "data", "greeting_clips")
 
@@ -261,14 +268,11 @@ def _ensure_and_preload_greeting_clips():
 
 
 _GREETING_CLIPS = _ensure_and_preload_greeting_clips()
-print(f"[Neural TTS] Preloaded {len(_GREETING_CLIPS)}/4 greeting clips in memory.", flush=True)
+print(f"[Neural TTS] Preloaded {len(_GREETING_CLIPS)}/{len(GREETING_PHRASES)} greeting clips in memory.", flush=True)
 
 
 def _build_audio_response(body: bytes, content_type: str, engine_name: str, voice_name: str, extra_headers: dict | None = None):
     headers = {
-        "Access-Control-Allow-Origin": "*",
-        "Access-Control-Allow-Methods": "GET, POST, OPTIONS",
-        "Access-Control-Allow-Headers": "Content-Type",
         "Cache-Control": "no-cache",
         "X-Jarvis-Engine": engine_name,
         "X-Jarvis-Voice": voice_name,
@@ -282,7 +286,7 @@ async def handle_ack(request):
     """Return a random preloaded acknowledgement clip without repeating the previous clip."""
     global _last_ack_key
     if not _ACK_CLIPS:
-        return web.Response(status=503, text="No acknowledgement clips available", headers={"Access-Control-Allow-Origin": "*"})
+        return web.Response(status=503, text="No acknowledgement clips available")
     candidates = [c for c in _ACK_CLIPS if c[0] != _last_ack_key] or _ACK_CLIPS
     key, phrase, wav_bytes = random.choice(candidates)
     _last_ack_key = key
@@ -297,13 +301,23 @@ async def handle_ack(request):
 
 async def handle_speech(request):
     try:
-        data = await request.json()
+        try:
+            data = await request.json()
+        except Exception:
+            return web.Response(status=400, text="Invalid JSON body")
+        if not isinstance(data, dict):
+            return web.Response(status=400, text="JSON object required")
         text = (data.get("input") or data.get("text") or "").strip()
         if not text:
             return web.Response(status=400, text="Missing input text")
+        if len(text) > MAX_TTS_CHARS:
+            return web.Response(status=413, text=f"Input exceeds maximum length of {MAX_TTS_CHARS} characters")
 
         req_voice = str(data.get("voice", "jarvis")).lower().strip()
-        speed = max(0.6, min(1.8, float(data.get("speed", 1.0))))
+        try:
+            speed = max(0.6, min(1.8, float(data.get("speed", 1.0))))
+        except (TypeError, ValueError):
+            return web.Response(status=400, text="Invalid speed value")
         force_engine = str(data.get("engine", "auto")).lower().strip()
 
         cache_key = (text, req_voice, round(speed, 2), force_engine)
@@ -353,18 +367,10 @@ async def handle_speech(request):
                 return _build_audio_response(sapi_bytes, "audio/wav", "Windows-SAPI-pyttsx3", "sapi5")
             _record_stat("sapi", elapsed, False)
 
-        return web.Response(status=500, text="All offline TTS engines failed to produce audio", headers={"Access-Control-Allow-Origin": "*"})
+        return web.Response(status=500, text="All offline TTS engines failed to produce audio")
     except Exception as e:
         print(f"[Neural TTS Error]: {e}", file=sys.stderr, flush=True)
-        return web.Response(status=500, text=str(e), headers={"Access-Control-Allow-Origin": "*"})
-
-
-async def handle_options(request):
-    return web.Response(headers={
-        "Access-Control-Allow-Origin": "*",
-        "Access-Control-Allow-Methods": "GET, POST, OPTIONS",
-        "Access-Control-Allow-Headers": "Content-Type",
-    })
+        return web.Response(status=500, text="Internal TTS synthesis error")
 
 
 async def handle_health(request):
@@ -384,19 +390,29 @@ async def handle_health(request):
         "default_voice": DEFAULT_KOKORO_VOICE,
         "cache_entries": len(_TTS_CACHE),
         "engine_stats": _ENGINE_STATS,
-    }, headers={"Access-Control-Allow-Origin": "*"})
+    })
 
 
 async def handle_speech_stream(request):
     """TTS endpoint returning a single valid WAV (Kokoro -> Piper -> SAPI fallback)."""
     try:
-        data = await request.json()
+        try:
+            data = await request.json()
+        except Exception:
+            return web.Response(status=400, text="Invalid JSON body")
+        if not isinstance(data, dict):
+            return web.Response(status=400, text="JSON object required")
         text = str(data.get("input", data.get("text", ""))).strip()
         if not text:
             return web.Response(status=400, text="Missing input text")
+        if len(text) > MAX_TTS_CHARS:
+            return web.Response(status=413, text=f"Input exceeds maximum length of {MAX_TTS_CHARS} characters")
         voice_req = str(data.get("voice", DEFAULT_KOKORO_VOICE)).lower()
         target_kokoro_voice = KOKORO_VOICE_MAP.get(voice_req, DEFAULT_KOKORO_VOICE)
-        speed = max(0.6, min(1.8, float(data.get("speed", 0.98))))
+        try:
+            speed = max(0.6, min(1.8, float(data.get("speed", 0.98))))
+        except (TypeError, ValueError):
+            return web.Response(status=400, text="Invalid speed value")
 
         if kokoro_available and kokoro_engine is not None:
             wav_bytes = await asyncio.to_thread(generate_kokoro_sync, text, target_kokoro_voice, speed)
@@ -413,9 +429,10 @@ async def handle_speech_stream(request):
             if wav_bytes and len(wav_bytes) > 100:
                 return _build_audio_response(wav_bytes, "audio/wav", "Windows-SAPI-pyttsx3", "sapi5")
 
-        return web.Response(status=500, text="All offline TTS engines failed", headers={"Access-Control-Allow-Origin": "*"})
+        return web.Response(status=500, text="All offline TTS engines failed")
     except Exception as e:
-        return web.Response(status=500, text=str(e), headers={"Access-Control-Allow-Origin": "*"})
+        print(f"[Neural TTS Stream Error]: {e}", file=sys.stderr, flush=True)
+        return web.Response(status=500, text="Internal TTS stream error")
 
 
 async def handle_greeting(request):
@@ -432,7 +449,7 @@ async def handle_greeting(request):
             DEFAULT_KOKORO_VOICE,
             extra_headers={"X-Jarvis-Greeting-Part": part, "X-Jarvis-Greeting-Phrase": phrase},
         )
-    return web.Response(status=503, text="Greeting clip not available", headers={"Access-Control-Allow-Origin": "*"})
+    return web.Response(status=503, text="Greeting clip not available")
 
 
 async def handle_probe(request):
@@ -472,27 +489,22 @@ async def handle_probe(request):
             "latency_ms": round((time.perf_counter() - t0) * 1000, 1),
             "greeting_clips": len(_GREETING_CLIPS),
             "ack_clips": len(_ACK_CLIPS),
-        }, headers={"Access-Control-Allow-Origin": "*"})
+        })
     except Exception as e:
         return web.json_response({
             "ok": False,
             "engine": "none",
             "error": str(e),
             "latency_ms": round((time.perf_counter() - t0) * 1000, 1),
-        }, status=503, headers={"Access-Control-Allow-Origin": "*"})
+        }, status=503)
 
 
-app = web.Application()
+app = web.Application(middlewares=[build_aiohttp_security_middleware(public_paths=("/health", "/"))])
 app.router.add_post("/v1/audio/speech", handle_speech)
 app.router.add_get("/v1/audio/ack", handle_ack)
 app.router.add_get("/v1/audio/greeting", handle_greeting)
 app.router.add_post("/tts/stream", handle_speech_stream)
 app.router.add_get("/probe", handle_probe)
-app.router.add_options("/v1/audio/speech", handle_options)
-app.router.add_options("/v1/audio/ack", handle_options)
-app.router.add_options("/v1/audio/greeting", handle_options)
-app.router.add_options("/tts/stream", handle_options)
-app.router.add_options("/probe", handle_options)
 app.router.add_get("/health", handle_health)
 app.router.add_get("/", handle_health)
 

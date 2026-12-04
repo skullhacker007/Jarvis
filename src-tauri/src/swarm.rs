@@ -3,8 +3,11 @@ use serde_json::{json, Value};
 use std::collections::{HashMap, HashSet};
 use std::net::TcpStream;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+
+static SWARM_ID_SEQ: AtomicU64 = AtomicU64::new(1);
 
 struct DeptDef {
     id: &'static str,
@@ -985,7 +988,8 @@ pub async fn dispatch_task_with_db(
     }
 
     let now = utc_now_iso();
-    let task_id = format!("task-{}", epoch_millis());
+    let seq = SWARM_ID_SEQ.fetch_add(1, Ordering::Relaxed);
+    let task_id = format!("task-{}-{}", epoch_millis(), seq);
     let resolved_agent_id = {
         let conn = open_and_init_db(db_path)?;
         let aid = match agent_id.filter(|value| !value.trim().is_empty()) {
@@ -1000,7 +1004,7 @@ pub async fn dispatch_task_with_db(
         };
 
         if requires_approval {
-            let approval_id = format!("apr-{}", epoch_millis());
+            let approval_id = format!("apr-{}-{}", epoch_millis(), seq);
             conn.execute(
                 "INSERT INTO tasks (id, title, dept_id, agent_id, status, requires_approval, created_at, updated_at) VALUES (?1, ?2, ?3, ?4, 'waiting_approval', 1, ?5, ?6)",
                 params![task_id, clean_title, dept_id, aid, now, now],
@@ -1063,6 +1067,7 @@ pub async fn dispatch_task_with_db(
         .map_err(|error| error.to_string())?;
     let response = client
         .post("http://127.0.0.1:5008/chat")
+        .bearer_auth(crate::get_local_auth_token())
         .json(&json!({
             "prompt": prompt,
             "system_prompt": "You are a specialized JARVIS swarm agent. Respond concisely with the concrete action result.",

@@ -11,6 +11,9 @@ node_modules
 dist
 dist-ssr
 *.local
+.env
+.env.*
+!.env.example
 
 # Editor directories and files
 .vscode/*
@@ -44,9 +47,15 @@ data/logs/*
 data/documents/*
 !data/documents/.gitkeep
 data/uploads/
+data/browser_profile/
+data/swarm_state.db
+data/owner_ecapa_embedding.npy
+cartesia_voices.json
+local_perf.json
 phone_config.json
 *.jsonl
 *.enc
+*.bak
 src-tauri/data/
 
 # Lockfile deduplication (npm is primary)

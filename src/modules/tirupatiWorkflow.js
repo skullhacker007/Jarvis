@@ -1,22 +1,6 @@
+import { authFetch, escapeHtml, getTauriInvoke, withWsAuth } from "./tauriBridge.js";
+
 const HTTP_BASE = "http://127.0.0.1:5008";
-
-function getTauriInvoke() {
-  if (typeof window === "undefined") return null;
-  return window.__TAURI__?.core?.invoke
-    || window.__TAURI_INTERNALS__?.invoke
-    || window.__TAURI__?.invoke
-    || window.__TAURI__?.tauri?.invoke
-    || null;
-}
-
-function escapeHtml(value) {
-  return String(value ?? "")
-    .replace(/&/g, "&amp;")
-    .replace(/</g, "&lt;")
-    .replace(/>/g, "&gt;")
-    .replace(/"/g, "&quot;")
-    .replace(/'/g, "&#39;");
-}
 
 function renderCourtRows(records) {
   if (!records.length) {
@@ -63,7 +47,7 @@ async function fetchCourtRecords(tauriCommand, httpPath) {
     const records = await nativeInvoke(tauriCommand);
     return Array.isArray(records) ? records : [];
   }
-  const response = await fetch(`${HTTP_BASE}${httpPath}`);
+  const response = await authFetch(`${HTTP_BASE}${httpPath}`);
   const data = await response.json();
   if (!response.ok) throw new Error(data.error || `Court database returned HTTP ${response.status}`);
   return data.records || [];
@@ -237,10 +221,10 @@ function createCourtWorkflowUI({
     if (root) render(root, cachedRecords, cachedError);
   }
 
-  function connectWorkflowEvents() {
+  async function connectWorkflowEvents() {
     if (typeof WebSocket === "undefined") return;
     const socketBase = HTTP_BASE.replace(/^http/, "ws");
-    const socket = new WebSocket(`${socketBase}${workflowBasePath}/events`);
+    const socket = new WebSocket(await withWsAuth(`${socketBase}${workflowBasePath}/events`));
     workflowSocket = socket;
     socket.addEventListener("message", (message) => {
       try {
@@ -265,7 +249,7 @@ function createCourtWorkflowUI({
 
   async function loadWorkflow() {
     try {
-      const response = await fetch(`${HTTP_BASE}${workflowBasePath}/state`);
+      const response = await authFetch(`${HTTP_BASE}${workflowBasePath}/state`);
       const data = await response.json();
       if (!response.ok || data.ok === false) {
         throw new Error(data.error || `Workflow service returned HTTP ${response.status}`);
@@ -289,7 +273,7 @@ function createCourtWorkflowUI({
     workflowError = "";
     if (root) render(root, cachedRecords, cachedError);
     try {
-      const response = await fetch(`${HTTP_BASE}${workflowBasePath}/start`, {
+      const response = await authFetch(`${HTTP_BASE}${workflowBasePath}/start`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ case_id: selectedCaseId }),

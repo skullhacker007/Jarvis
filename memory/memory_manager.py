@@ -303,20 +303,22 @@ class MemoryManager:
         self.tombstone_log_path = self.backup_dir / "tombstones.jsonl"
         self._lock = threading.RLock()
 
-        # PostgreSQL sync is opt-in and requires its .env.local credentials.
+        # PostgreSQL sync is opt-in and requires complete credentials.
+        postgres_configured = all((
+            Config.PG_HOST,
+            Config.PG_DATABASE,
+            Config.PG_USER,
+            Config.PG_PASSWORD,
+        ))
         if oci_sync_enabled is None:
-            requested_sync = LOCAL_ENV.get("JARVIS_OCI_MEMORY_SYNC", "0") == "1"
-            postgres_configured = all((
-                Config.PG_HOST,
-                Config.PG_DATABASE,
-                Config.PG_USER,
-                Config.PG_PASSWORD,
-            ))
+            requested_sync = (os.getenv("JARVIS_OCI_MEMORY_SYNC") or LOCAL_ENV.get("JARVIS_OCI_MEMORY_SYNC", "0")) == "1"
             self.oci_sync_enabled = requested_sync and postgres_configured
             if requested_sync and not postgres_configured:
-                _logger.warning("PostgreSQL sync requested but .env.local credentials are incomplete.")
+                _logger.warning("PostgreSQL sync requested but credentials are incomplete.")
         else:
-            self.oci_sync_enabled = bool(oci_sync_enabled)
+            self.oci_sync_enabled = bool(oci_sync_enabled) and postgres_configured
+            if oci_sync_enabled and not postgres_configured:
+                _logger.warning("PostgreSQL sync requested but credentials are incomplete; keeping disabled.")
 
         # Store 5: Session Memory (ephemeral in-RAM only)
         self._session_memory: deque[MemoryEntry] = deque(maxlen=40)
@@ -403,13 +405,16 @@ class MemoryManager:
     def _check_db_integrity(self, path: Path) -> bool:
         if not path.exists() or path.stat().st_size == 0:
             return False
+        conn = None
         try:
             conn = sqlite3.connect(str(path), timeout=5.0)
             row = conn.execute("PRAGMA integrity_check;").fetchone()
-            conn.close()
             return bool(row and str(row[0]).lower() == "ok")
         except Exception:
             return False
+        finally:
+            if conn is not None:
+                conn.close()
 
     def _load_tombstone_log(self) -> list[dict[str, Any]]:
         if not self.tombstone_log_path.exists():
@@ -559,11 +564,11 @@ class MemoryManager:
             return 0
         scrubbed_files = 0
         for bpath in self._list_backups():
+            bconn = None
             try:
                 bconn = sqlite3.connect(str(bpath), timeout=5.0)
                 bcols = {r[1] for r in bconn.execute("PRAGMA table_info(memories)").fetchall()}
                 if not bcols:
-                    bconn.close()
                     continue
                 for tid in deleted_ids:
                     bconn.execute(
@@ -577,10 +582,12 @@ class MemoryManager:
                         (tid, deleted_ts, tid),
                     )
                 bconn.commit()
-                bconn.close()
                 scrubbed_files += 1
             except Exception:
                 continue
+            finally:
+                if bconn is not None:
+                    bconn.close()
         return scrubbed_files
 
     def _list_backups(self) -> list[Path]:
@@ -601,11 +608,13 @@ class MemoryManager:
             ts = time.strftime("%Y%m%d_%H%M%S")
             dest = self.backup_dir / f"jarvis_memory_{ts}_{int(time.time() * 1000) % 1000:03d}.db"
             src_conn = self._connect()
+            dst_conn = None
             try:
                 dst_conn = sqlite3.connect(str(dest))
                 src_conn.backup(dst_conn)
-                dst_conn.close()
             finally:
+                if dst_conn is not None:
+                    dst_conn.close()
                 src_conn.close()
 
             if not self._check_db_integrity(dest):
@@ -864,6 +873,7 @@ class MemoryManager:
                             target_ids.append((str(r["id"]), int(r["version"]) + 1, r["source_id"], r["content_hash"]))
 
                 deleted_ids = []
+                pending_tombstones = []
                 for tid, next_ver, src_id, chash in target_ids:
                     # 1. Wipe content & embedding immediately before deleting row
                     conn.execute(
@@ -878,12 +888,15 @@ class MemoryManager:
                         "INSERT OR REPLACE INTO tombstones(id, deleted_at, version, source_id, content_hash) VALUES (?, ?, ?, ?, ?)",
                         (tid, now, next_ver, src_id, chash),
                     )
-                    self._append_tombstone_log(tid, now, next_ver, src_id, chash)
+                    pending_tombstones.append((tid, now, next_ver, src_id, chash))
                     deleted_ids.append(tid)
 
                 conn.commit()
             finally:
                 conn.close()
+
+            for tid, ts_val, ver_val, s_id, ch_val in pending_tombstones:
+                self._append_tombstone_log(tid, ts_val, ver_val, s_id, ch_val)
 
             backups_scrubbed = self._scrub_backups(deleted_ids, now)
 

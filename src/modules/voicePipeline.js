@@ -14,6 +14,8 @@ export const VOICE_STATES = Object.freeze({
   ERROR: "error",
 });
 
+import { authFetch, withWsAuth } from "./tauriBridge.js";
+
 const ROUTER_HTTP_BASE = "http://127.0.0.1:5008";
 const ROUTER_WS_BASE = "ws://127.0.0.1:5008";
 const LOCAL_TTS_URL = "http://127.0.0.1:5000/v1/audio/speech";
@@ -228,7 +230,7 @@ export class VoicePipelineController {
   }
 
   async _fetchTtsArrayBuffer(url, bodyObj, signal) {
-    const resp = await fetch(url, {
+    const resp = await authFetch(url, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify(bodyObj),
@@ -256,7 +258,7 @@ export class VoicePipelineController {
       try {
         arrayBuf = await this._fetchTtsArrayBuffer(
           LOCAL_TTS_URL,
-          { input: clean, voice: "bm_george", speed: 1.0 },
+          { input: clean, speed: 1.0 },
           ctrl.signal
         );
       } catch (err) {
@@ -510,7 +512,7 @@ export class VoicePipelineController {
           await ctx.resume().catch(() => {});
         }
 
-        const ws = new WebSocket(`${ROUTER_WS_BASE}/stt/ws`);
+        const ws = new WebSocket(await withWsAuth(`${ROUTER_WS_BASE}/stt/ws`));
         ws.binaryType = "arraybuffer";
 
         await new Promise((resolve, reject) => {

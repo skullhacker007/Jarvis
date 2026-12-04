@@ -69,28 +69,32 @@ class AudioDeviceBinding:
             return
 
         logger.info("Initializing Windows microphone and speaker hardware streams...")
-        self._input_stream = sd.InputStream(
-            device=input_device_id,
-            samplerate=self.sample_rate,
-            channels=self.channels,
-            dtype="int16",
-            blocksize=self.chunk_size,
-            callback=self._mic_callback
-        )
+        try:
+            self._input_stream = sd.InputStream(
+                device=input_device_id,
+                samplerate=self.sample_rate,
+                channels=self.channels,
+                dtype="int16",
+                blocksize=self.chunk_size,
+                callback=self._mic_callback
+            )
 
-        self._output_stream = sd.OutputStream(
-            device=output_device_id,
-            samplerate=self.sample_rate,
-            channels=self.channels,
-            dtype="int16",
-            blocksize=self.chunk_size,
-            callback=self._speaker_callback
-        )
+            self._output_stream = sd.OutputStream(
+                device=output_device_id,
+                samplerate=self.sample_rate,
+                channels=self.channels,
+                dtype="int16",
+                blocksize=self.chunk_size,
+                callback=self._speaker_callback
+            )
 
-        self._input_stream.start()
-        self._output_stream.start()
-        self._is_running = True
-        logger.info("Local audio hardware bound successfully. Mic and speaker active.")
+            self._input_stream.start()
+            self._output_stream.start()
+            self._is_running = True
+            logger.info("Local audio hardware bound successfully. Mic and speaker active.")
+        except Exception:
+            self.stop_hardware_streams()
+            raise
 
     def play_audio_chunk(self, audio_bytes: bytes):
         """Pushes raw PCM audio bytes to the speaker output queue."""
@@ -103,7 +107,8 @@ class AudioDeviceBinding:
         if not audio_bytes:
             return
         data = np.frombuffer(audio_bytes, dtype=np.int16).reshape(-1, self.channels)
-        self.output_queue.put(data)
+        for idx in range(0, len(data), self.chunk_size):
+            self.output_queue.put(data[idx : idx + self.chunk_size])
 
     def read_mic_chunk(self, timeout: float = 0.0) -> bytes:
         """Reads the next available PCM chunk from the microphone queue without blocking."""
@@ -120,11 +125,25 @@ class AudioDeviceBinding:
         """Gracefully closes microphone and speaker streams."""
         self._is_running = False
         if self._input_stream:
-            self._input_stream.stop()
-            self._input_stream.close()
+            try:
+                self._input_stream.stop()
+            except Exception:
+                pass
+            try:
+                self._input_stream.close()
+            except Exception:
+                pass
+            self._input_stream = None
         if self._output_stream:
-            self._output_stream.stop()
-            self._output_stream.close()
+            try:
+                self._output_stream.stop()
+            except Exception:
+                pass
+            try:
+                self._output_stream.close()
+            except Exception:
+                pass
+            self._output_stream = None
         logger.info("Audio hardware streams closed.")
 
 if __name__ == "__main__":

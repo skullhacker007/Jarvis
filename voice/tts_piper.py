@@ -32,9 +32,12 @@ class PiperTTSFallback:
         # 1. Local Neural TTS Service on port 5000 (handles Kokoro int8 -> Piper -> SAPI)
         try:
             import requests
+            from core.local_auth import get_local_auth_token
+
             resp = requests.post(
                 self.local_tts_url,
-                json={"input": clean_text, "voice": "jarvis", "speed": 1.0},
+                json={"input": clean_text, "speed": 1.0},
+                headers={"Authorization": f"Bearer {get_local_auth_token()}"},
                 timeout=8,
             )
             if resp.status_code == 200 and len(resp.content) > 100:

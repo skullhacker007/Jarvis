@@ -1,6 +1,8 @@
 mod permissions;
 mod desktop_intel;
 mod swarm;
+mod paste_tx;
+mod hotkey_ptt;
 
 use serde::{Deserialize, Serialize};
 use tauri::Emitter;
@@ -8,9 +10,113 @@ use std::collections::HashMap;
 use std::io::{BufRead, BufReader};
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicU32, Ordering};
-use std::sync::Mutex;
+use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant};
 use sysinfo::{Networks, System};
+
+static LOCAL_AUTH_TOKEN: OnceLock<String> = OnceLock::new();
+
+#[cfg(windows)]
+#[link(name = "advapi32")]
+unsafe extern "system" {
+    #[link_name = "SystemFunction036"]
+    fn rtl_gen_random(random_buffer: *mut u8, random_buffer_length: u32) -> u8;
+}
+
+pub fn get_local_auth_token() -> String {
+    LOCAL_AUTH_TOKEN
+        .get_or_init(|| {
+            if let Ok(tok) = std::env::var("JARVIS_LOCAL_TOKEN") {
+                let trimmed = tok.trim();
+                if trimmed.len() >= 32 {
+                    return trimmed.to_string();
+                }
+            }
+            let mut buf = [0u8; 32];
+            #[cfg(windows)]
+            unsafe {
+                let _ = rtl_gen_random(buf.as_mut_ptr(), buf.len() as u32);
+            }
+            #[cfg(not(windows))]
+            {
+                if let Ok(bytes) = std::fs::read("/dev/urandom") {
+                    for (dst, src) in buf.iter_mut().zip(bytes.iter()) {
+                        *dst = *src;
+                    }
+                }
+            }
+            let token: String = buf.iter().map(|b| format!("{:02x}", b)).collect();
+            unsafe {
+                std::env::set_var("JARVIS_LOCAL_TOKEN", &token);
+            }
+            token
+        })
+        .clone()
+}
+
+#[tauri::command]
+fn get_local_auth_token_cmd() -> String {
+    get_local_auth_token()
+}
+
+pub fn truncate_utf8(s: &str, max_bytes: usize) -> &str {
+    if s.len() <= max_bytes {
+        return s;
+    }
+    let mut end = max_bytes;
+    while end > 0 && !s.is_char_boundary(end) {
+        end -= 1;
+    }
+    &s[..end]
+}
+
+fn is_unsafe_ip_rs(ip: std::net::IpAddr) -> bool {
+    match ip {
+        std::net::IpAddr::V4(v4) => {
+            v4.is_loopback()
+                || v4.is_private()
+                || v4.is_link_local()
+                || v4.is_multicast()
+                || v4.is_broadcast()
+                || v4.is_unspecified()
+        }
+        std::net::IpAddr::V6(v6) => {
+            v6.is_loopback()
+                || v6.is_multicast()
+                || v6.is_unspecified()
+                || (v6.segments()[0] & 0xfe00) == 0xfc00
+                || (v6.segments()[0] & 0xffc0) == 0xfe80
+        }
+    }
+}
+
+fn validate_public_http_url_rs(raw: &str) -> Result<(), String> {
+    let url = reqwest::Url::parse(raw.trim()).map_err(|_| "Invalid URL format".to_string())?;
+    if !matches!(url.scheme(), "http" | "https") {
+        return Err("Invalid URL scheme: only http:// and https:// are allowed.".to_string());
+    }
+    let host = url.host_str().ok_or_else(|| "URL missing hostname".to_string())?.to_lowercase();
+    if host == "localhost" || host == "localhost.localdomain" || host.ends_with(".local") || host.ends_with(".internal") {
+        return Err("Local/internal hostnames are blocked.".to_string());
+    }
+    if let Ok(ip) = host.trim_matches(['[', ']']).parse::<std::net::IpAddr>() {
+        if is_unsafe_ip_rs(ip) {
+            return Err("Private or loopback IP addresses are blocked.".to_string());
+        }
+        return Ok(());
+    }
+    use std::net::ToSocketAddrs;
+    let port = url.port_or_known_default().unwrap_or(80);
+    let addrs = (host.as_str(), port)
+        .to_socket_addrs()
+        .map_err(|_| "Hostname resolution failed".to_string())?;
+    for addr in addrs {
+        if is_unsafe_ip_rs(addr.ip()) {
+            return Err("Hostname resolves to a private or loopback IP.".to_string());
+        }
+    }
+    Ok(())
+}
 
 static ACTIVE_QR_PID: AtomicU32 = AtomicU32::new(0);
 static QR_CODE_CACHE: Mutex<Option<Vec<String>>> = Mutex::new(None);
@@ -147,6 +253,7 @@ pub mod jarvis_memory {
         };
         match client
             .post("http://127.0.0.1:5008/memory/store")
+            .bearer_auth(crate::get_local_auth_token())
             .json(payload)
             .send()
         {
@@ -207,6 +314,7 @@ pub mod jarvis_memory {
             {
                 if let Ok(resp) = client
                     .get("http://127.0.0.1:5008/memory/list?limit=100")
+                    .bearer_auth(crate::get_local_auth_token())
                     .send()
                 {
                     if let Ok(json) = resp.json::<serde_json::Value>() {
@@ -313,6 +421,7 @@ pub mod jarvis_memory {
             });
             let Ok(resp) = client
                 .post("http://127.0.0.1:5008/memory/recall")
+                .bearer_auth(crate::get_local_auth_token())
                 .json(&body)
                 .send()
             else {
@@ -392,6 +501,7 @@ pub mod jarvis_memory {
                     if !item.id.is_empty() {
                         let _ = client
                             .post("http://127.0.0.1:5008/memory/forget")
+                            .bearer_auth(crate::get_local_auth_token())
                             .json(&serde_json::json!({ "id": item.id }))
                             .send();
                     }
@@ -833,6 +943,7 @@ pub mod playwright_bridge {
         });
         let resp = client
             .post("http://127.0.0.1:5006/action")
+            .bearer_auth(crate::get_local_auth_token())
             .json(&payload)
             .send()
             .map_err(|e| format!("Playwright request failed: {}", e))?;
@@ -953,11 +1064,13 @@ fn parse_key_from_env_str(content: &str, key_name: &str) -> Option<String> {
 }
 
 fn get_env_or_file_key(key_name: &str) -> Option<String> {
-    // 1. Project .env.local takes top precedence so user edits always apply immediately
-    for candidate in get_candidate_paths(".env.local") {
-        if let Ok(content) = std::fs::read_to_string(&candidate) {
-            if let Some(val) = parse_key_from_env_str(&content, key_name) {
-                return Some(val);
+    // 1. Windows DPAPI vault takes top precedence (hardware-bound encrypted storage)
+    let vault = load_vault_map();
+    for (k, val) in &vault {
+        if k.eq_ignore_ascii_case(key_name) {
+            let t = val.trim().trim_matches('\'').trim_matches('"');
+            if !t.is_empty() {
+                return Some(t.to_string());
             }
         }
     }
@@ -968,13 +1081,11 @@ fn get_env_or_file_key(key_name: &str) -> Option<String> {
             return Some(t.to_string());
         }
     }
-    // 3. Windows DPAPI vault (case-insensitive)
-    let vault = load_vault_map();
-    for (k, val) in &vault {
-        if k.eq_ignore_ascii_case(key_name) {
-            let t = val.trim().trim_matches('\'').trim_matches('"');
-            if !t.is_empty() {
-                return Some(t.to_string());
+    // 3. Project .env.local
+    for candidate in get_candidate_paths(".env.local") {
+        if let Ok(content) = std::fs::read_to_string(&candidate) {
+            if let Some(val) = parse_key_from_env_str(&content, key_name) {
+                return Some(val);
             }
         }
     }
@@ -1018,6 +1129,7 @@ async fn route_discussion_model(messages: Vec<serde_json::Value>) -> Result<Stri
         .collect::<Vec<_>>();
     let response = get_shared_discovery_client()
         .post("http://127.0.0.1:5008/chat")
+        .bearer_auth(get_local_auth_token())
         .timeout(Duration::from_secs(90))
         .json(&serde_json::json!({
             "prompt": prompt,
@@ -1090,7 +1202,7 @@ fn get_local_gpu_name() -> String {
             }
         }
     }
-    "Intel(R) UHD Graphics 630".to_string()
+    "Unknown GPU".to_string()
 }
 
 #[cfg(not(windows))]
@@ -1205,9 +1317,7 @@ mod dpapi {
 }
 
 fn get_vault_file_path() -> std::path::PathBuf {
-    let mut p = std::path::PathBuf::from("data");
-    p.push("vault.enc");
-    p
+    swarm::resolve_project_root().join("data").join("vault.enc")
 }
 
 fn load_vault_map() -> std::collections::HashMap<String, String> {
@@ -1223,9 +1333,7 @@ fn load_vault_map() -> std::collections::HashMap<String, String> {
             }
         }
         #[cfg(not(windows))]
-        if let Ok(map) = serde_json::from_slice::<std::collections::HashMap<String, String>>(&encrypted_bytes) {
-            return map;
-        }
+        let _ = encrypted_bytes;
     }
     std::collections::HashMap::new()
 }
@@ -1235,7 +1343,10 @@ fn save_vault_map(map: &std::collections::HashMap<String, String>) -> Result<(),
     #[cfg(windows)]
     let encrypted_bytes = dpapi::protect(&json_bytes).map_err(|e| e.to_string())?;
     #[cfg(not(windows))]
-    let encrypted_bytes = json_bytes;
+    {
+        let _ = json_bytes;
+        return Err("DPAPI encrypted vault is only supported on Windows".to_string());
+    }
 
     let p = get_vault_file_path();
     if let Some(parent) = p.parent() {
@@ -1244,7 +1355,7 @@ fn save_vault_map(map: &std::collections::HashMap<String, String>) -> Result<(),
     std::fs::write(&p, encrypted_bytes).map_err(|e| e.to_string())
 }
 
-#[tauri::command]
+#[cfg_attr(not(test), allow(dead_code))]
 fn vault_store_secret(key: String, value: String) -> Result<bool, String> {
     let mut map = load_vault_map();
     map.insert(key, value);
@@ -1252,13 +1363,13 @@ fn vault_store_secret(key: String, value: String) -> Result<bool, String> {
     Ok(true)
 }
 
-#[tauri::command]
+#[cfg_attr(not(test), allow(dead_code))]
 fn vault_get_secret(key: String) -> Result<String, String> {
     let map = load_vault_map();
     map.get(&key).cloned().ok_or_else(|| "Secret not found in DPAPI vault".to_string())
 }
 
-#[tauri::command]
+#[cfg_attr(not(test), allow(dead_code))]
 fn vault_list_keys() -> Result<Vec<String>, String> {
     let map = load_vault_map();
     Ok(map.keys().cloned().collect())
@@ -1661,6 +1772,7 @@ pub mod win32_system_agent {
         fn SetClipboardData(uFormat: UINT, hMem: HANDLE) -> HANDLE;
         fn GetClipboardData(uFormat: UINT) -> HANDLE;
         fn GlobalAlloc(uFlags: UINT, dwBytes: usize) -> HGLOBAL;
+        fn GlobalFree(hMem: HGLOBAL) -> HGLOBAL;
         fn GlobalLock(hMem: HGLOBAL) -> *mut c_void;
         fn GlobalUnlock(hMem: HGLOBAL) -> BOOL;
         fn keybd_event(bVk: u8, bScan: u8, dwFlags: u32, dwExtraInfo: usize);
@@ -1936,8 +2048,16 @@ pub mod win32_system_agent {
         }
     }
 
+    fn inject_ctrl_v() {
+        std::thread::sleep(std::time::Duration::from_millis(50));
+        send_key_combo_2(VK_CONTROL, 0x56);
+    }
+
     pub fn paste_text(text: &str) -> Result<(), String> {
         restore_external_focus(None);
+        if crate::paste_tx::reliable_paste_text(text, inject_ctrl_v).is_ok() {
+            return Ok(());
+        }
         let utf16: Vec<u16> = text.encode_utf16().chain(std::iter::once(0)).collect();
         let bytes = utf16.len() * 2;
 
@@ -1949,6 +2069,7 @@ pub mod win32_system_agent {
 
             let p_mem = GlobalLock(h_mem);
             if p_mem.is_null() {
+                GlobalFree(h_mem);
                 return Err("Failed to lock global memory".into());
             }
 
@@ -1965,6 +2086,7 @@ pub mod win32_system_agent {
             }
 
             if !opened {
+                GlobalFree(h_mem);
                 return Err("Could not open Windows clipboard".into());
             }
 
@@ -2387,6 +2509,7 @@ async fn discover_models_dynamic(force_refresh: bool) -> Vec<DiscoveredModelEntr
     let timeout_secs = if force_refresh { 18 } else { 8 };
     let response = get_shared_discovery_client()
         .get(models_url)
+        .bearer_auth(get_local_auth_token())
         .timeout(Duration::from_secs(timeout_secs))
         .send()
         .await;
@@ -2608,8 +2731,7 @@ fn query_windows_bluetooth_devices() -> WatchStatusResult {
                             || name_lower.contains("redmi")
                             || name_lower.contains("realme")
                             || name_lower.contains("oneplus")
-                            || name_lower.contains("motorola")
-                            || name_lower == "navi blue";
+                            || name_lower.contains("motorola");
 
                         let is_watch = !is_phone && (
                             (major_class == 0x0700)
@@ -2829,8 +2951,13 @@ fn get_memory_items(query: Option<String>) -> Result<Vec<jarvis_memory::MemoryRe
 }
 
 #[tauri::command]
-fn clear_memory_items() -> Result<String, String> {
-    jarvis_memory::clear().map(|_| "All memories cleared, sir.".to_string())
+async fn clear_memory_items(app: tauri::AppHandle) -> Result<String, String> {
+    permissions::authorize_action(&app, "memory_clear", "").await?;
+    tokio::task::spawn_blocking(|| {
+        jarvis_memory::clear().map(|_| "All memories cleared, sir.".to_string())
+    })
+    .await
+    .map_err(|e| format!("Clear memory task failed: {}", e))?
 }
 
 #[tauri::command]
@@ -2849,8 +2976,7 @@ fn get_auto_startup_status() -> Result<bool, String> {
     Ok(false)
 }
 
-#[tauri::command]
-fn set_auto_startup(enable: bool) -> Result<String, String> {
+fn set_auto_startup_sync(enable: bool) -> Result<String, String> {
     #[cfg(windows)]
     {
         if enable {
@@ -2895,6 +3021,14 @@ fn set_auto_startup(enable: bool) -> Result<String, String> {
     }
     #[cfg(not(windows))]
     Err("Auto-startup is only supported on Windows".to_string())
+}
+
+#[tauri::command]
+async fn set_auto_startup(app: tauri::AppHandle, enable: bool) -> Result<String, String> {
+    permissions::authorize_action(&app, "set_auto_startup", if enable { "enable" } else { "disable" }).await?;
+    tokio::task::spawn_blocking(move || set_auto_startup_sync(enable))
+        .await
+        .map_err(|e| format!("Auto-startup task failed: {}", e))?
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug)]
@@ -3198,7 +3332,14 @@ fn get_wifi_network_info() -> Result<WifiNetworkInfo, String> {
 }
 
 #[tauri::command]
-fn dial_phone_call(number: String) -> Result<String, String> {
+async fn dial_phone_call(app: tauri::AppHandle, number: String) -> Result<String, String> {
+    permissions::authorize_action(&app, "dial_phone_call", &number).await?;
+    tokio::task::spawn_blocking(move || dial_phone_call_sync(number))
+        .await
+        .map_err(|e| format!("Dial task failed: {}", e))?
+}
+
+fn dial_phone_call_sync(number: String) -> Result<String, String> {
     let clean_num: String = number.chars().filter(|c| c.is_ascii_digit() || *c == '+' || *c == '*' || *c == '#').collect();
     if clean_num.is_empty() {
         return Err("Phone number is empty".to_string());
@@ -3270,13 +3411,18 @@ fn dial_phone_call(number: String) -> Result<String, String> {
 }
 
 #[tauri::command]
-fn end_phone_call() -> Result<String, String> {
-    let adb_path = get_adb_path();
-    let endpoint = get_phone_adb_endpoint();
-    let _ = silent_command(&adb_path)
-        .args(["-s", &endpoint, "shell", "input", "keyevent", "KEYCODE_ENDCALL"])
-        .output();
-    Ok("Call ended successfully".to_string())
+async fn end_phone_call(app: tauri::AppHandle) -> Result<String, String> {
+    permissions::authorize_action(&app, "dial_phone_call", "end_call").await?;
+    tokio::task::spawn_blocking(|| {
+        let adb_path = get_adb_path();
+        let endpoint = get_phone_adb_endpoint();
+        let _ = silent_command(&adb_path)
+            .args(["-s", &endpoint, "shell", "input", "keyevent", "KEYCODE_ENDCALL"])
+            .output();
+        Ok("Call ended successfully".to_string())
+    })
+    .await
+    .map_err(|e| format!("End call task failed: {}", e))?
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
@@ -3532,10 +3678,6 @@ fn sync_paired_device(ep: &str) -> PhoneSyncStatus {
     }
 
     if !ep.is_empty() {
-        if let Some(ip) = ep.split(':').next() {
-            let static_ep = format!("{}:5555", ip);
-            let _ = silent_command(&adb_path).args(["connect", &static_ep]).output();
-        }
         let _ = silent_command(&adb_path).args(["connect", ep]).output();
         std::thread::sleep(Duration::from_millis(400));
     }
@@ -3682,43 +3824,12 @@ fn auto_sync_phone() -> Result<PhoneSyncStatus, String> {
                         }
                     }
 
-                    // If connected via USB, enable tcpip 5555 for wireless linkage
-                    if !id.contains(':') {
-                        let _ = silent_command(&adb_path).args(["-s", id, "tcpip", "5555"]).output();
-                        std::thread::sleep(Duration::from_millis(400));
-                        if let Ok(ip_out) = silent_command(&adb_path)
-                            .args(["-s", id, "shell", "ip -f inet addr show wlan0"])
-                            .output()
-                        {
-                            let ip_text = String::from_utf8_lossy(&ip_out.stdout);
-                            for ip_line in ip_text.lines() {
-                                let l = ip_line.trim();
-                                if l.starts_with("inet ") {
-                                    if let Some(ip_chunk) = l.split_whitespace().nth(1) {
-                                        let clean_ip = ip_chunk.split('/').next().unwrap_or("").trim();
-                                        if !clean_ip.is_empty() {
-                                            let new_ep = format!("{}:5555", clean_ip);
-                                            let _ = silent_command(&adb_path).args(["connect", &new_ep]).output();
-                                            save_phone_endpoint(&new_ep, &model_name);
-                                            return Ok(PhoneSyncStatus {
-                                                is_connected: true,
-                                                model: model_name,
-                                                endpoint: new_ep,
-                                                message: "Phone synced and locked to Wi-Fi static port 5555".to_string(),
-                                            });
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                    }
-
                     save_phone_endpoint(id, &model_name);
                     return Ok(PhoneSyncStatus {
                         is_connected: true,
                         model: model_name,
                         endpoint: id.to_string(),
-                        message: "Direct phone connection established".to_string(),
+                        message: "Dynamic phone connection established".to_string(),
                     });
                 }
             }
@@ -4360,12 +4471,55 @@ Write-Output "NOT_FOUND"
     }
 
     // ---------------- FILE & FOLDER OPERATIONS ----------------
+    fn normalize_lexical_path(path: &std::path::Path) -> std::path::PathBuf {
+        use std::path::Component;
+        let mut stack: Vec<std::ffi::OsString> = Vec::new();
+        for comp in path.components() {
+            match comp {
+                Component::Prefix(p) => {
+                    let s = p.as_os_str().to_string_lossy();
+                    let cleaned = s.strip_prefix(r"\\?\").unwrap_or(&s);
+                    stack.push(std::ffi::OsString::from(cleaned));
+                }
+                Component::RootDir => stack.push(comp.as_os_str().to_os_string()),
+                Component::CurDir => {}
+                Component::ParentDir => {
+                    if stack.len() > 2 {
+                        stack.pop();
+                    }
+                }
+                Component::Normal(s) => stack.push(s.to_os_string()),
+            }
+        }
+        stack.into_iter().collect()
+    }
+
+    fn validate_safe_fs_path(path: &std::path::Path) -> Result<(), String> {
+        let norm = normalize_lexical_path(path);
+        if norm.parent().is_none() {
+            return Err("Refusing operation on filesystem root.".to_string());
+        }
+        let lower = norm.to_string_lossy().to_lowercase().replace('/', "\\");
+        let blocked_prefixes = [
+            "c:\\windows",
+            "c:\\program files",
+            "c:\\program files (x86)",
+            "c:\\programdata\\microsoft",
+            "c:\\system volume information",
+        ];
+        if blocked_prefixes.iter().any(|p| lower == *p || lower.starts_with(&format!("{}\\", p))) {
+            return Err(format!("Protected system path blocked: {}", path.display()));
+        }
+        Ok(())
+    }
+
     pub fn create_or_write_file(raw: &str) -> Result<String, String> {
         let (path_str, content) = parse_two_args(raw, "path", "content");
         if path_str.is_empty() {
             return Err("File path is required.".to_string());
         }
         let path = resolve_windows_path(&path_str);
+        validate_safe_fs_path(&path)?;
         if let Some(parent) = path.parent() {
             if !parent.as_os_str().is_empty() && !parent.exists() {
                 fs::create_dir_all(parent).map_err(|e| format!("Failed to create parent directory: {}", e))?;
@@ -4406,6 +4560,7 @@ Write-Output "NOT_FOUND"
                     val["new"].as_str(),
                 ) {
                     let path = resolve_windows_path(p);
+                    validate_safe_fs_path(&path)?;
                     let content = fs::read_to_string(&path).map_err(|e| format!("Failed to read {}: {}", path.display(), e))?;
                     if !content.contains(old_s) {
                         return Err(format!("Target text not found in {}", path.display()));
@@ -4421,6 +4576,7 @@ Write-Output "NOT_FOUND"
             return Err("File path is required.".to_string());
         }
         let path = resolve_windows_path(&path_str);
+        validate_safe_fs_path(&path)?;
         use std::io::Write;
         let mut file = fs::OpenOptions::new()
             .create(true)
@@ -4433,6 +4589,7 @@ Write-Output "NOT_FOUND"
 
     pub fn delete_file_op(raw: &str) -> Result<String, String> {
         let path = resolve_windows_path(raw);
+        validate_safe_fs_path(&path)?;
         if !path.exists() {
             return Err(format!("File not found: {}", path.display()));
         }
@@ -4451,6 +4608,7 @@ Write-Output "NOT_FOUND"
         if path.as_os_str().is_empty() {
             return Err("Folder path is required.".to_string());
         }
+        validate_safe_fs_path(&path)?;
         fs::create_dir_all(&path).map_err(|e| format!("Failed to create folder {}: {}", path.display(), e))?;
         if !path.is_dir() {
             return Err(format!("Verification failed: {} is not a directory.", path.display()));
@@ -4460,6 +4618,7 @@ Write-Output "NOT_FOUND"
 
     pub fn delete_folder_op(raw: &str) -> Result<String, String> {
         let path = resolve_windows_path(raw);
+        validate_safe_fs_path(&path)?;
         if !path.exists() {
             return Err(format!("Folder not found: {}", path.display()));
         }
@@ -4501,6 +4660,8 @@ Write-Output "NOT_FOUND"
         }
         let src = resolve_windows_path(&src_s);
         let mut dst = resolve_windows_path(&dst_s);
+        validate_safe_fs_path(&src)?;
+        validate_safe_fs_path(&dst)?;
         if !src.exists() {
             return Err(format!("Source not found: {}", src.display()));
         }
@@ -4537,6 +4698,8 @@ Write-Output "NOT_FOUND"
         }
         let src = resolve_windows_path(&src_s);
         let mut dst = resolve_windows_path(&dst_s);
+        validate_safe_fs_path(&src)?;
+        validate_safe_fs_path(&dst)?;
         if !src.exists() {
             return Err(format!("Source not found: {}", src.display()));
         }
@@ -4936,7 +5099,31 @@ fn execute_system_action_unchecked(action: &str, target: &str) -> Result<String,
                 Err(format!("Registry error: {}", if !stderr.is_empty() { stderr } else { stdout }))
             }
         }
-        "registry_write" => win_sys_ops::run_cmd_shell(&format!("reg add {}", clean_target)),
+        "registry_write" => {
+            let mut cmd = silent_command("reg");
+            cmd.arg("add");
+            if clean_target.contains('|') {
+                let parts: Vec<&str> = clean_target.split('|').map(|s| s.trim()).collect();
+                if parts.len() < 3 || parts[0].is_empty() || parts[1].is_empty() {
+                    return Err("Expected 'key|value|data' for registry_write".to_string());
+                }
+                cmd.args([parts[0], "/v", parts[1], "/d", parts[2], "/f"]);
+            } else {
+                let parts: Vec<&str> = clean_target.split_whitespace().collect();
+                if parts.is_empty() {
+                    return Err("Registry target is required".to_string());
+                }
+                cmd.args(&parts);
+            }
+            let out = cmd.output().map_err(|e| format!("Failed to invoke reg.exe: {}", e))?;
+            let stdout = String::from_utf8_lossy(&out.stdout).trim().to_string();
+            let stderr = String::from_utf8_lossy(&out.stderr).trim().to_string();
+            if out.status.success() {
+                Ok(if stdout.is_empty() { "Registry updated.".to_string() } else { stdout })
+            } else {
+                Err(format!("Registry error: {}", if !stderr.is_empty() { stderr } else { stdout }))
+            }
+        }
         "env_get" => {
             let key = clean_target.trim_matches('%').trim();
             match std::env::var(key) {
@@ -5120,7 +5307,7 @@ fn execute_system_action_unchecked(action: &str, target: &str) -> Result<String,
             if lower_act == "navigate" || lower_act == "browser_navigate" {
                 let t_lower = clean_target.to_lowercase();
                 if matches!(t_lower.as_str(), "desktop" | "downloads" | "download" | "documents" | "document") {
-                    return desktop_intel::desktop_navigate_target(clean_target.to_string());
+                    return desktop_intel::navigate_target_sync(clean_target.to_string());
                 }
                 if matches!(t_lower.as_str(), "settings" | "control panel" | "task manager" | "device manager" | "file explorer" | "explorer") {
                     return win_sys_ops::launch_windows_app(clean_target);
@@ -5457,11 +5644,10 @@ fn execute_system_action_unchecked(action: &str, target: &str) -> Result<String,
         // --- PHASE 2: HEADLESS BACKGROUND WEB AGENT ---
         "headless_scrape" => {
             let url = clean_target;
-            if !url.starts_with("http://") && !url.starts_with("https://") {
-                return Err("Invalid URL format".into());
-            }
+            validate_public_http_url_rs(url)?;
             let client = reqwest::blocking::Client::builder()
                 .user_agent("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36")
+                .redirect(reqwest::redirect::Policy::none())
                 .timeout(Duration::from_secs(10))
                 .build()
                 .map_err(|e| e.to_string())?;
@@ -5469,12 +5655,21 @@ fn execute_system_action_unchecked(action: &str, target: &str) -> Result<String,
             match client.get(url).send() {
                 Ok(resp) => {
                     let html = resp.text().unwrap_or_default();
-                    let no_script = html.split("<script").fold(String::new(), |acc, p| {
-                        if let Some(i) = p.find("</script>") { format!("{}{}", acc, &p[(i + 9)..]) } else { acc }
-                    });
-                    let no_style = no_script.split("<style").fold(String::new(), |acc, p| {
-                        if let Some(i) = p.find("</style>") { format!("{}{}", acc, &p[(i + 8)..]) } else { acc }
-                    });
+                    let strip_tag_block = |input: &str, open_tag: &str, close_tag: &str| -> String {
+                        let mut out = String::with_capacity(input.len());
+                        let mut parts = input.split(open_tag);
+                        if let Some(first) = parts.next() {
+                            out.push_str(first);
+                        }
+                        for p in parts {
+                            if let Some(i) = p.find(close_tag) {
+                                out.push_str(&p[(i + close_tag.len())..]);
+                            }
+                        }
+                        out
+                    };
+                    let no_script = strip_tag_block(&html, "<script", "</script>");
+                    let no_style = strip_tag_block(&no_script, "<style", "</style>");
                     let mut clean_text = String::new();
                     let mut in_tag = false;
                     for c in no_style.chars() {
@@ -5484,7 +5679,11 @@ fn execute_system_action_unchecked(action: &str, target: &str) -> Result<String,
                     }
                     let lines: Vec<&str> = clean_text.lines().map(|l| l.trim()).filter(|l| !l.is_empty()).collect();
                     let preview = lines.join(" ");
-                    let short_preview = if preview.len() > 300 { format!("{}...", &preview[..297]) } else { preview };
+                    let short_preview = if preview.len() > 300 {
+                        format!("{}...", truncate_utf8(&preview, 297))
+                    } else {
+                        preview
+                    };
                     Ok(format!("Scraped {} chars: {}", clean_text.len(), short_preview))
                 }
                 Err(e) => Err(format!("Headless scrape failed: {}", e)),
@@ -5492,21 +5691,47 @@ fn execute_system_action_unchecked(action: &str, target: &str) -> Result<String,
         }
         "headless_download" => {
             let url = clean_target;
-            let filename = url.split('/').last().unwrap_or("download.bin").split('?').next().unwrap_or("download.bin");
+            validate_public_http_url_rs(url)?;
+            let raw_name = url
+                .split('/')
+                .last()
+                .unwrap_or("download.bin")
+                .split('?')
+                .next()
+                .unwrap_or("download.bin");
+            let safe_name = std::path::Path::new(raw_name)
+                .file_name()
+                .and_then(|n| n.to_str())
+                .map(|s| s.replace(['\\', '/', ':'], "_"))
+                .filter(|s| !s.is_empty() && s != "." && s != "..")
+                .unwrap_or_else(|| "download.bin".to_string());
             let user_profile = std::env::var("USERPROFILE").unwrap_or_else(|_| ".".to_string());
-            let mut dest = std::path::PathBuf::from(user_profile);
-            dest.push("Downloads");
-            let _ = std::fs::create_dir_all(&dest);
-            dest.push(filename);
+            let mut downloads_dir = std::path::PathBuf::from(user_profile);
+            downloads_dir.push("Downloads");
+            let _ = std::fs::create_dir_all(&downloads_dir);
+            let dest = downloads_dir.join(&safe_name);
+            if !dest.starts_with(&downloads_dir) {
+                return Err("Blocked unsafe download destination path.".into());
+            }
 
+            const MAX_DOWNLOAD_BYTES: u64 = 50 * 1024 * 1024;
             let client = reqwest::blocking::Client::builder()
+                .redirect(reqwest::redirect::Policy::none())
                 .timeout(Duration::from_secs(30))
                 .build()
                 .map_err(|e| e.to_string())?;
 
             match client.get(url).send() {
                 Ok(resp) => {
+                    if let Some(cl) = resp.content_length() {
+                        if cl > MAX_DOWNLOAD_BYTES {
+                            return Err(format!("Download exceeds {} MB limit.", MAX_DOWNLOAD_BYTES / (1024 * 1024)));
+                        }
+                    }
                     let bytes = resp.bytes().map_err(|e| e.to_string())?;
+                    if bytes.len() as u64 > MAX_DOWNLOAD_BYTES {
+                        return Err(format!("Download exceeds {} MB limit.", MAX_DOWNLOAD_BYTES / (1024 * 1024)));
+                    }
                     let len = bytes.len();
                     std::fs::write(&dest, bytes).map_err(|e| e.to_string())?;
                     Ok(format!("Downloaded {} KB to {}", len / 1024, dest.display()))
@@ -5577,10 +5802,10 @@ fn execute_system_action_unchecked(action: &str, target: &str) -> Result<String,
         }
         // --- WINDOWS AUTO-STARTUP ---
         "enable_auto_startup" | "auto_startup_on" => {
-            set_auto_startup(true)
+            set_auto_startup_sync(true)
         }
         "disable_auto_startup" | "auto_startup_off" => {
-            set_auto_startup(false)
+            set_auto_startup_sync(false)
         }
         "get_auto_startup" | "check_auto_startup" => {
             let enabled = get_auto_startup_status().unwrap_or(false);
@@ -5617,7 +5842,9 @@ fn check_fast_path(prompt: &str) -> Option<JarvisResponse> {
     }
 
     if lower == "enable auto startup" || lower == "turn on auto startup" || lower == "start with windows" || lower == "enable startup" {
-        let _ = set_auto_startup(true);
+        if permissions::check_sync_policy("set_auto_startup", "enable").is_ok() {
+            let _ = set_auto_startup_sync(true);
+        }
         return Some(JarvisResponse {
             reply: "Windows auto-startup enabled for Jarvis, sir.".into(),
             action: Some("⚡ Auto-Startup Enabled".into()),
@@ -5634,7 +5861,9 @@ fn check_fast_path(prompt: &str) -> Option<JarvisResponse> {
     }
 
     if lower == "disable auto startup" || lower == "turn off auto startup" || lower == "don't start with windows" || lower == "disable startup" {
-        let _ = set_auto_startup(false);
+        if permissions::check_sync_policy("set_auto_startup", "disable").is_ok() {
+            let _ = set_auto_startup_sync(false);
+        }
         return Some(JarvisResponse {
             reply: "Windows auto-startup disabled, sir.".into(),
             action: Some("⚡ Auto-Startup Disabled".into()),
@@ -6586,12 +6815,13 @@ fn check_fast_path(prompt: &str) -> Option<JarvisResponse> {
         || lower.contains("script");
 
     if !has_code_subject && (lower.starts_with("type ") || lower.starts_with("enter ") || (lower.starts_with("write ") && !lower.contains("code"))) {
-        let text_to_type = if lower.starts_with("type ") {
-            prompt.trim_start()[5..].trim()
-        } else if lower.starts_with("enter ") {
-            prompt.trim_start()[6..].trim()
+        let trimmed_p = prompt.trim_start();
+        let text_to_type = if trimmed_p.len() >= 5 && trimmed_p.as_bytes()[..5].eq_ignore_ascii_case(b"type ") {
+            trimmed_p[5..].trim()
+        } else if trimmed_p.len() >= 6 && (trimmed_p.as_bytes()[..6].eq_ignore_ascii_case(b"enter ") || trimmed_p.as_bytes()[..6].eq_ignore_ascii_case(b"write ")) {
+            trimmed_p[6..].trim()
         } else {
-            prompt.trim_start()[6..].trim()
+            ""
         };
 
         if !text_to_type.is_empty() {
@@ -7851,7 +8081,8 @@ async fn handle_developer_code(
 }
 
 #[tauri::command]
-async fn write_code_jarvis(prompt: String, state: tauri::State<'_, AppState>) -> Result<JarvisResponse, String> {
+async fn write_code_jarvis(app: tauri::AppHandle, prompt: String, state: tauri::State<'_, AppState>) -> Result<JarvisResponse, String> {
+    permissions::authorize_action(&app, "write_code", &prompt).await?;
     handle_developer_code(&prompt, &state, Instant::now()).await
 }
 
@@ -7956,7 +8187,7 @@ fn dispatch_parsed_action(action: &str, target: &str, reply: String) -> (Option<
             let action_label = Some(format!("⚡ {}", msg));
             let reply_text = if returns_data && !msg.is_empty() && !reply.contains(&msg) {
                 let compact = if msg.len() > 280 {
-                    format!("{}...", &msg[..277])
+                    format!("{}...", truncate_utf8(&msg, 277))
                 } else {
                     msg.clone()
                 };
@@ -7982,9 +8213,10 @@ async fn call_model_router(
     image_b64: Option<String>,
     max_tokens: u32,
 ) -> Result<serde_json::Value, String> {
-    let image_mime_type = if image_b64.is_some() { "image/bmp" } else { "image/jpeg" };
+    let image_mime_type = "image/jpeg";
     let response = client
         .post("http://127.0.0.1:5008/chat")
+        .bearer_auth(get_local_auth_token())
         .timeout(Duration::from_secs(90))
         .json(&serde_json::json!({
             "prompt": prompt,
@@ -8575,8 +8807,8 @@ async fn get_system_telemetry(state: tauri::State<'_, AppState>) -> Result<Syste
         }
 
         let cpu = sys.global_cpu_usage();
-        let cpu_brand = sys.cpus().first().map(|c| c.brand().trim().to_string()).unwrap_or_else(|| "Intel Core i7".to_string());
-        let cpu_cores = sys.physical_core_count().unwrap_or(6);
+        let cpu_brand = sys.cpus().first().map(|c| c.brand().trim().to_string()).unwrap_or_else(|| "Unknown CPU".to_string());
+        let cpu_cores = sys.physical_core_count().unwrap_or(0);
         let cpu_threads = sys.cpus().len();
         let total_bytes = sys.total_memory() as f32;
         let used_bytes = sys.used_memory() as f32;
@@ -8618,13 +8850,13 @@ async fn get_system_telemetry(state: tauri::State<'_, AppState>) -> Result<Syste
                     }
                 } else {
                     let short_name = title.split(" - ").last().unwrap_or(&title).trim().to_uppercase();
-                    let clean_short = if short_name.len() > 16 { short_name[..16].to_string() } else { short_name };
+                    let clean_short = truncate_utf8(&short_name, 16).to_string();
                     if !plist.iter().any(|p| p.name == clean_short) {
                         plist.push(ProcessItem {
                             name: clean_short,
                             title,
-                            cpu_usage: 0.5,
-                            memory_mb: 180.0,
+                            cpu_usage: 0.0,
+                            memory_mb: 0.0,
                         });
                     }
                 }
@@ -8686,20 +8918,12 @@ async fn get_system_telemetry(state: tauri::State<'_, AppState>) -> Result<Syste
 
     // Dynamic Local Hardware GPU
     let gpu_brand = get_local_gpu_name();
-    let gpu_mem_total_gb = (ram_total_gb / 2.0).max(1.0); // Windows D3D shared memory
+    let gpu_mem_total_gb = 0.0_f32;
 
     let raw_gpu = GPU_UTIL_CACHE.load(Ordering::Relaxed) as f32 / 100.0;
-    let gpu_usage = if raw_gpu > 0.0 {
-        raw_gpu.min(100.0)
-    } else {
-        ((cpu_usage * 0.45) + 4.0).min(100.0)
-    };
-    let gpu_mem_used_gb = ((gpu_usage / 100.0) * 1.8 + 0.9).min(gpu_mem_total_gb);
-    let gpu_percent = if gpu_mem_total_gb > 0.0 {
-        (gpu_mem_used_gb / gpu_mem_total_gb) * 100.0
-    } else {
-        gpu_usage
-    };
+    let gpu_usage = raw_gpu.min(100.0);
+    let gpu_mem_used_gb = 0.0_f32;
+    let gpu_percent = gpu_usage;
 
     let stats_map = state.model_stats.lock().map(|m| m.clone()).unwrap_or_default();
     let discovered = discover_models_dynamic(false).await;
@@ -8898,12 +9122,21 @@ async fn refresh_ai_models(state: tauri::State<'_, AppState>) -> Result<Vec<Avai
 #[tauri::command]
 async fn run_direct_action(action: String, target: String, app: tauri::AppHandle) -> Result<String, String> {
     permissions::authorize_action(&app, &action, &target).await?;
-    execute_system_action_unchecked(&action, &target)
+    tokio::task::spawn_blocking(move || execute_system_action_unchecked(&action, &target))
+        .await
+        .map_err(|e| format!("Action task failed: {}", e))?
 }
 
 #[tauri::command]
-async fn run_self_healing_code(code: String, command: Option<String>) -> Result<String, String> {
-    self_heal_code_execution(&code, &command.unwrap_or_default()).await
+async fn run_self_healing_code(app: tauri::AppHandle, code: String, command: Option<String>) -> Result<String, String> {
+    let cmd_str = command.unwrap_or_default();
+    let target_desc = if cmd_str.is_empty() {
+        truncate_utf8(&code, 120).to_string()
+    } else {
+        cmd_str.clone()
+    };
+    permissions::authorize_action(&app, "self_heal_code", &target_desc).await?;
+    self_heal_code_execution(&code, &cmd_str).await
 }
 
 #[tauri::command]
@@ -8951,10 +9184,15 @@ async fn execute_task_pipeline(steps: Vec<TaskStepPayload>, app: tauri::AppHandl
     for step in steps {
         let auth_res = permissions::authorize_action(&app, &step.action, &step.target).await;
         let (success, out) = match auth_res {
-            Ok(()) => match execute_system_action_unchecked(&step.action, &step.target) {
-                Ok(msg) => (true, msg),
-                Err(e) => (false, e),
-            },
+            Ok(()) => {
+                let act = step.action.clone();
+                let tgt = step.target.clone();
+                match tokio::task::spawn_blocking(move || execute_system_action_unchecked(&act, &tgt)).await {
+                    Ok(Ok(msg)) => (true, msg),
+                    Ok(Err(e)) => (false, e),
+                    Err(e) => (false, format!("Step task failed: {}", e)),
+                }
+            }
             Err(e) => (false, e),
         };
         results.push(TaskExecutionResult {
@@ -9142,6 +9380,7 @@ pub fn run() {
     tauri::Builder::default()
         .on_window_event(|_window, event| {
             if let tauri::WindowEvent::Destroyed = event {
+                kill_active_qr_session();
                 for atomic_pid in [&ACTIVE_PLAYWRIGHT_PID, &ACTIVE_AI_ROUTER_PID, &ACTIVE_TTS_SERVICE_PID] {
                     let pid = atomic_pid.load(Ordering::SeqCst);
                     if pid > 0 {
@@ -9153,11 +9392,28 @@ pub fn run() {
         })
         .setup(|app| {
             use tauri::Manager;
+            let _ = get_local_auth_token();
             win32_system_agent::start_window_focus_tracker();
             if let Some(window) = app.get_webview_window("main") {
+                #[cfg(windows)]
+                {
+                    let _ = window.with_webview(|webview| unsafe {
+                        use webview2_com::Microsoft::Web::WebView2::Win32::ICoreWebView2Settings3;
+                        use windows_core::Interface;
+                        if let Ok(core) = webview.controller().CoreWebView2() {
+                            if let Ok(settings) = core.Settings() {
+                                if let Ok(settings3) = settings.cast::<ICoreWebView2Settings3>() {
+                                    let _ = settings3.SetAreBrowserAcceleratorKeysEnabled(false);
+                                }
+                            }
+                        }
+                    });
+                }
                 let _ = window.show();
                 let _ = window.set_focus();
             }
+
+            hotkey_ptt::start_ptt_hotkey_listener(app.handle().clone());
 
             // Start dynamic background GPU hardware sampler (3.5s interval)
             tauri::async_runtime::spawn(async {
@@ -9165,15 +9421,20 @@ pub fn run() {
                     tokio::time::sleep(Duration::from_millis(3500)).await;
                     #[cfg(windows)]
                     {
-                        let output = silent_command("powershell")
-                            .args([
-                                "-NoProfile",
-                                "-NonInteractive",
-                                "-Command",
-                                "(Get-Counter '\\GPU Engine(*)\\Utilization Percentage' -ErrorAction SilentlyContinue).CounterSamples | Measure-Object -Property CookedValue -Sum | Select-Object -ExpandProperty Sum",
-                            ])
-                            .output();
-                        if let Ok(out) = output {
+                        let output = tokio::task::spawn_blocking(|| {
+                            silent_command("powershell")
+                                .args([
+                                    "-NoProfile",
+                                    "-NonInteractive",
+                                    "-Command",
+                                    "(Get-Counter '\\GPU Engine(*)\\Utilization Percentage' -ErrorAction SilentlyContinue).CounterSamples | Measure-Object -Property CookedValue -Sum | Select-Object -ExpandProperty Sum",
+                                ])
+                                .output()
+                        })
+                        .await
+                        .ok()
+                        .and_then(|r| r.ok());
+                        if let Some(out) = output {
                             if out.status.success() {
                                 let text = String::from_utf8_lossy(&out.stdout).trim().to_string();
                                 if let Ok(val) = text.parse::<f32>() {
@@ -9240,9 +9501,7 @@ pub fn run() {
             auto_sync_phone,
             pair_phone_manual,
             set_system_ducking,
-            vault_store_secret,
-            vault_get_secret,
-            vault_list_keys,
+            get_local_auth_token_cmd,
             web_search_jarvis,
             inspect_screen_jarvis,
             write_code_jarvis,
@@ -9318,9 +9577,10 @@ mod tests {
 
         assert!(permissions::check_sync_policy("run_cmd", "format C:").is_err());
         assert!(permissions::check_sync_policy("volume_up", "").is_ok());
-        assert!(permissions::check_sync_policy("run_cmd", "git status").is_ok());
-        assert!(permissions::check_sync_policy("close_app", "notepad").is_ok());
-        assert!(permissions::check_sync_policy("memory_clear", "").is_ok());
+        assert!(permissions::check_sync_policy("run_cmd", "git status").is_err());
+        assert!(permissions::check_sync_policy("close_app", "notepad").is_err());
+        assert!(permissions::check_sync_policy("memory_clear", "").is_err());
+        assert!(permissions::check_sync_policy("env_get", "JARVIS_LOCAL_TOKEN").is_err());
     }
 
     #[test]

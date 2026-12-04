@@ -4,19 +4,27 @@ from config import Config
 
 
 def main() -> int:
-    if not Config.ONEAI_API_KEY or not Config.ONEAI_BASE_URL:
-        print("OneAI is not configured in .env.local.")
+    providers = [
+        ("FREEMODEL", Config.FREEMODEL_API_KEY, Config.FREEMODEL_BASE_URL),
+        ("GROQ", Config.GROQ_API_KEY, Config.GROQ_BASE_URL),
+        ("EXPLABS", Config.EXPLABS_API_KEY, Config.EXPLABS_BASE_URL),
+        ("COARENA", Config.COARENA_API_KEY, Config.COARENA_BASE_URL),
+    ]
+    configured = [(name, key, url) for name, key, url in providers if key and url]
+    if not configured:
+        print("No model provider API key and base URL configured.")
         return 1
 
-    endpoint = f"{Config.ONEAI_BASE_URL}/models"
+    name, api_key, base_url = configured[0]
+    endpoint = f"{base_url}/models"
     try:
         response = requests.get(
             endpoint,
-            headers={"Authorization": f"Bearer {Config.ONEAI_API_KEY}"},
+            headers={"Authorization": f"Bearer {api_key}"},
             timeout=10,
         )
     except requests.RequestException as error:
-        print(f"Configured model catalog request failed: {error}")
+        print(f"{name} model catalog request failed: {error}")
         return 1
 
     print(f"Configured model catalog returned HTTP {response.status_code}.")

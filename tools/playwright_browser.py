@@ -1,8 +1,16 @@
 import asyncio
 import os
 import sys
+from pathlib import Path
 from aiohttp import web
 from playwright.async_api import async_playwright
+
+_PROJECT_ROOT = str(Path(__file__).resolve().parent.parent)
+if _PROJECT_ROOT not in sys.path:
+    sys.path.insert(0, _PROJECT_ROOT)
+
+from core.local_auth import build_aiohttp_security_middleware
+from core.url_safety import validate_public_http_url
 
 PORT = int(sys.argv[1]) if len(sys.argv) > 1 else 5006
 PROJECT_ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
@@ -62,16 +70,24 @@ class PlaywrightController:
                     return {"ok": False, "error": "Missing URL"}
                 if not url.startswith(("http://", "https://")):
                     url = f"https://{url}"
+                ok, reason = validate_public_http_url(url)
+                if not ok:
+                    return {"ok": False, "error": reason}
                 await page.goto(url, wait_until="domcontentloaded", timeout=20000)
                 await page.bring_to_front()
                 return {"ok": True, "message": f"Navigated to {page.url}", "url": page.url, "title": await page.title()}
 
             if action == "new_tab":
+                url = ""
+                if target:
+                    url = target if target.startswith(("http://", "https://")) else f"https://{target}"
+                    ok, reason = validate_public_http_url(url)
+                    if not ok:
+                        return {"ok": False, "error": reason}
                 new_page = await self._context.new_page()
                 self._pages.append(new_page)
                 self._active_idx = len(self._pages) - 1
-                if target:
-                    url = target if target.startswith(("http://", "https://")) else f"https://{target}"
+                if url:
                     await new_page.goto(url, wait_until="domcontentloaded", timeout=20000)
                 await new_page.bring_to_front()
                 return {"ok": True, "message": "Opened new Playwright tab.", "url": new_page.url}
@@ -185,7 +201,7 @@ async def on_cleanup(_app):
 
 
 def main():
-    app = web.Application()
+    app = web.Application(middlewares=[build_aiohttp_security_middleware(public_paths=("/health",))])
     app.router.add_get("/health", handle_health)
     app.router.add_post("/action", handle_action)
     app.on_cleanup.append(on_cleanup)

@@ -38,7 +38,14 @@ class CompanyPoliciesAgent(LegalAgent):
                 chunks.append(chunk)
             return "".join(chunks)
 
-        response = asyncio.run(generate())
+        try:
+            asyncio.get_running_loop()
+            from concurrent.futures import ThreadPoolExecutor
+
+            with ThreadPoolExecutor(max_workers=1) as pool:
+                response = pool.submit(asyncio.run, generate()).result()
+        except RuntimeError:
+            response = asyncio.run(generate())
         if not response:
             response = str(retrieved.get("answer") or "")
         return self.success(

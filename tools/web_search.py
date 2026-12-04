@@ -50,13 +50,24 @@ class WebSearchTool:
     @staticmethod
     def extract_page_text(url: str, max_chars: int = 1500, timeout: int = 4) -> str:
         """Fetches a webpage and strips scripts, styles, nav, and HTML tags into clean text."""
-        if not url or not url.startswith(("http://", "https://")):
+        from core.url_safety import validate_public_http_url
+
+        ok, _reason = validate_public_http_url(url)
+        if not ok:
             return ""
         try:
+            class _SafeRedirectHandler(urllib.request.HTTPRedirectHandler):
+                def redirect_request(self, req, fp, code, msg, headers, newurl):
+                    redir_ok, _ = validate_public_http_url(newurl)
+                    if not redir_ok:
+                        raise urllib.error.URLError("Blocked unsafe redirect target")
+                    return super().redirect_request(req, fp, code, msg, headers, newurl)
+
+            opener = urllib.request.build_opener(_SafeRedirectHandler())
             req = urllib.request.Request(url, headers={
                 "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/120.0.0.0 Safari/537.36"
             })
-            with urllib.request.urlopen(req, timeout=timeout) as resp:
+            with opener.open(req, timeout=timeout) as resp:
                 ctype = resp.headers.get("Content-Type", "")
                 if "text/html" not in ctype and "text/plain" not in ctype:
                     return ""

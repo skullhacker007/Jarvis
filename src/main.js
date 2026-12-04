@@ -11,16 +11,7 @@ import { JarvisTaskPlanner } from "./modules/planner.js";
 import { AgentVoiceRing } from "./modules/agentRing.js";
 import { AgentSwarmUI } from "./modules/agentSwarm.js";
 import { VoicePipelineController, VOICE_STATES } from "./modules/voicePipeline.js";
-
-function getTauriInvoke() {
-  if (typeof window !== "undefined") {
-    if (window.__TAURI__?.core?.invoke) return window.__TAURI__.core.invoke;
-    if (window.__TAURI_INTERNALS__?.invoke) return window.__TAURI_INTERNALS__.invoke;
-    if (window.__TAURI__?.invoke) return window.__TAURI__.invoke;
-    if (window.__TAURI__?.tauri?.invoke) return window.__TAURI__.tauri.invoke;
-  }
-  return null;
-}
+import { authFetch, escapeHtml, getTauriInvoke } from "./modules/tauriBridge.js";
 
 async function invoke(cmd, args = {}) {
   const nativeInvoke = getTauriInvoke();
@@ -36,8 +27,8 @@ async function invoke(cmd, args = {}) {
   // Pure dynamic defaults when running without native host
   if (cmd === "get_bluetooth_watch_status") {
     return {
-      has_connected_watch: Boolean(isWatchPaired),
-      connected_watch_name: watchDeviceName || null,
+      has_connected_watch: false,
+      connected_watch_name: null,
       has_connected_phone: Boolean(isPhoneConnected),
       connected_phone_name: connectedPhoneName || null,
       devices: []
@@ -2092,10 +2083,6 @@ const NaviHolisticGestureTracker = (() => {
         } else {
           videoEl.addEventListener("loadeddata", onLoaded, { once: true });
         }
-        videoEl.play().catch(console.error);
-        if (typeof videoEl.requestVideoFrameCallback === "function" && !rvfcId) {
-          rvfcId = videoEl.requestVideoFrameCallback(onVideoFrame);
-        }
       }
 
       setCamButtonState("active");
@@ -3385,7 +3372,7 @@ const NaviFileSearch = (() => {
       }
       renderResults(items, q);
     } catch (e) {
-      if (resultsEl) resultsEl.innerHTML = `<div class="fs-empty-hint" style="color:#ef4444;">Search error: ${e}</div>`;
+      if (resultsEl) resultsEl.innerHTML = `<div class="fs-empty-hint" style="color:#ef4444;">Search error: ${escapeHtml(e)}</div>`;
     }
   }
 
@@ -3538,10 +3525,10 @@ function showPermissionPromptModal(req) {
 
   overlay.innerHTML = `
     <div style="width:min(460px,92vw);border:1px solid rgba(56,189,248,0.5);background:rgba(10,18,35,0.96);border-radius:12px;padding:20px;color:#e2e8f0;box-shadow:0 0 30px rgba(56,189,248,0.25);">
-      <div style="font-size:12px;letter-spacing:2px;color:#38bdf8;margin-bottom:6px;">JARVIS SAFETY GATEKEEPER // ${req.risk || "HIGH"} RISK</div>
-      <div style="font-size:16px;font-weight:600;margin-bottom:8px;">Authorize Action: <span style="color:#facc15">${req.action}</span></div>
-      <div style="font-size:13px;color:#94a3b8;margin-bottom:10px;">${req.reason || ""}</div>
-      <div style="font-size:12px;background:rgba(15,23,42,0.9);border:1px solid rgba(148,163,184,0.2);padding:8px 10px;border-radius:6px;margin-bottom:16px;word-break:break-all;">Target: ${req.target || "(none)"}</div>
+      <div style="font-size:12px;letter-spacing:2px;color:#38bdf8;margin-bottom:6px;">JARVIS SAFETY GATEKEEPER // ${escapeHtml(req.risk || "HIGH")} RISK</div>
+      <div style="font-size:16px;font-weight:600;margin-bottom:8px;">Authorize Action: <span style="color:#facc15">${escapeHtml(req.action)}</span></div>
+      <div style="font-size:13px;color:#94a3b8;margin-bottom:10px;">${escapeHtml(req.reason || "")}</div>
+      <div style="font-size:12px;background:rgba(15,23,42,0.9);border:1px solid rgba(148,163,184,0.2);padding:8px 10px;border-radius:6px;margin-bottom:16px;word-break:break-all;">Target: ${escapeHtml(req.target || "(none)")}</div>
       <div style="display:flex;gap:8px;justify-content:flex-end;flex-wrap:wrap;">
         <button id="perm-deny" style="padding:7px 14px;border-radius:6px;border:1px solid #ef4444;background:rgba(239,68,68,0.15);color:#fca5a5;cursor:pointer;">Deny</button>
         <button id="perm-allow-once" style="padding:7px 14px;border-radius:6px;border:1px solid #38bdf8;background:rgba(56,189,248,0.18);color:#bae6fd;cursor:pointer;">Allow Once</button>
@@ -4017,16 +4004,16 @@ function renderAvailableModelsRoster(models) {
     card.innerHTML = `
       <div class="model-item-top">
         <div class="model-name-group">
-          <span class="model-priority">P${m.priority || idx + 1}</span>
-          <span class="model-name">${m.display_name}</span>
+          <span class="model-priority">P${escapeHtml(m.priority || idx + 1)}</span>
+          <span class="model-name">${escapeHtml(m.display_name)}</span>
         </div>
-        <span class="model-badge ${badgeClass}">${statusText}</span>
+        <span class="model-badge ${badgeClass}">${escapeHtml(statusText)}</span>
       </div>
       <div class="model-item-sub">
-        <span>CTX: <b>${ctxDisplay}</b></span>
-        <span>USED: <b>${usedDisplay}</b></span>
-        <span>SPD: <b>${spdDisplay}</b></span>
-        <span>LAT: <b>${latDisplay}</b></span>
+        <span>CTX: <b>${escapeHtml(ctxDisplay)}</b></span>
+        <span>USED: <b>${escapeHtml(usedDisplay)}</b></span>
+        <span>SPD: <b>${escapeHtml(spdDisplay)}</b></span>
+        <span>LAT: <b>${escapeHtml(latDisplay)}</b></span>
       </div>
     `;
 
@@ -4158,7 +4145,7 @@ async function refreshSystemTelemetry() {
 
     // 1. CPU Brand & Threads (Real Host Kernel Sysinfo)
     if (cpuSubLabel && telem.cpu_brand) {
-      cpuSubLabel.textContent = `${telem.cpu_brand.toUpperCase()} // ${telem.cpu_threads || 12} THREADS`;
+      cpuSubLabel.textContent = `${telem.cpu_brand.toUpperCase()} // ${telem.cpu_threads || "--"} THREADS`;
     }
 
     // 2. CPU (Real system load from sysinfo)
@@ -4170,7 +4157,7 @@ async function refreshSystemTelemetry() {
 
     // 3. RAM (Real physical load)
     const ramGb = (telem.ram_used_gb || 0).toFixed(1);
-    const totalGb = (telem.ram_total_gb || 16).toFixed(0);
+    const totalGb = (telem.ram_total_gb || 0).toFixed(0);
     const ramPct = Math.round(telem.ram_percent || 0);
     if (ramUsageLabel) ramUsageLabel.textContent = `${ramGb} / ${totalGb} GB (${ramPct}%)`;
     if (ramMeterFill) ramMeterFill.style.width = `${Math.min(100, ramPct)}%`;
@@ -4256,7 +4243,7 @@ refreshSystemTelemetry();
 // LIVE GPS & IP BACKGROUND WEATHER ENGINE (WITH TIME & TEMP ICONS)
 // -------------------------------------------------------------
 let currentWeatherCode = 0;
-let currentTempC = 25;
+let currentTempC = null;
 let currentIsDay = null;
 
 function determineWeatherIcon(weatherCode, tempC, isDayVal) {
@@ -4758,9 +4745,19 @@ const dialerStatusMsg = document.getElementById("dialer-status-msg");
 
 let currentDialNumber = "";
 
+let _keypadAudioCtx = null;
+
 function playKeypadTone(key) {
   try {
-    const audioCtx = new (window.AudioContext || window.webkitAudioContext)();
+    const AudioCtx = window.AudioContext || window.webkitAudioContext;
+    if (!AudioCtx) return;
+    if (!_keypadAudioCtx || _keypadAudioCtx.state === "closed") {
+      _keypadAudioCtx = new AudioCtx();
+    }
+    if (_keypadAudioCtx.state === "suspended") {
+      _keypadAudioCtx.resume().catch(() => {});
+    }
+    const audioCtx = _keypadAudioCtx;
     const dtmfMap = {
       "1": [697, 1209], "2": [697, 1336], "3": [697, 1477],
       "4": [770, 1209], "5": [770, 1336], "6": [770, 1477],
@@ -4783,9 +4780,13 @@ function playKeypadTone(key) {
     osc1.start();
     osc2.start();
     setTimeout(() => {
-      osc1.stop();
-      osc2.stop();
-      audioCtx.close();
+      try {
+        osc1.stop();
+        osc2.stop();
+        osc1.disconnect();
+        osc2.disconnect();
+        gain.disconnect();
+      } catch {}
     }, 120);
   } catch (e) {}
 }
@@ -5158,7 +5159,7 @@ function setSystemState(rawState, detail = "") {
     } else if (state === "processing") {
       visorStatusLabel.textContent = `PROCESSING // ${currentActiveModelName}`;
     } else if (state === "speaking") {
-      visorStatusLabel.textContent = "SPEAKING // bm_george";
+      visorStatusLabel.textContent = "SPEAKING";
     } else if (state === "interrupted") {
       visorStatusLabel.textContent = "INTERRUPTED // LISTENING...";
     } else if (state === "error") {
@@ -5350,7 +5351,7 @@ function stopAllSpokenAudio() {
 
 async function classifyVoiceMode(transcript) {
   try {
-    const resp = await fetch("http://127.0.0.1:5008/route_mode", {
+    const resp = await authFetch("http://127.0.0.1:5008/route_mode", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ transcript }),
@@ -5550,10 +5551,10 @@ async function streamDiscussionAndSpeak(promptText, source = "voice") {
     try {
       const healthCtrl = new AbortController();
       const hTimer = setTimeout(() => healthCtrl.abort(), 600);
-      const hResp = await fetch("http://127.0.0.1:5008/health", { signal: healthCtrl.signal });
+      const hResp = await authFetch("http://127.0.0.1:5008/health", { signal: healthCtrl.signal });
       clearTimeout(hTimer);
       if (hResp.ok) {
-        const resp = await fetch("http://127.0.0.1:5008/chat/stream", {
+        const resp = await authFetch("http://127.0.0.1:5008/chat/stream", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({
@@ -6307,12 +6308,7 @@ async function processDirective(prompt, shouldOpenInput = false, source = "text"
         const parsed = JSON.parse(text);
         formatted = JSON.stringify(parsed, null, 2);
       } catch(e) {
-        try {
-          const evalObj = Function('"use strict";return (' + text + ')')();
-          formatted = JSON.stringify(evalObj, null, 2);
-        } catch(err) {
-          formatted = JSON.stringify({ raw: text }, null, 2);
-        }
+        formatted = JSON.stringify({ raw: text }, null, 2);
       }
       JarvisSoundscape.play("confirm");
       await invoke("run_direct_action", { action: "paste_clipboard", target: formatted });
@@ -6478,7 +6474,7 @@ async function processDirective(prompt, shouldOpenInput = false, source = "text"
     try {
       let replyMsg = "";
       try {
-        const resp = await fetch("http://127.0.0.1:5008/memory/store", {
+        const resp = await authFetch("http://127.0.0.1:5008/memory/store", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({ store: "explicit", content: fact, category: "general" }),
@@ -6511,7 +6507,7 @@ async function processDirective(prompt, shouldOpenInput = false, source = "text"
     try {
       let replyMsg = "Specify what you want me to forget, sir.";
       if (topic) {
-        const resp = await fetch("http://127.0.0.1:5008/memory/forget", {
+        const resp = await authFetch("http://127.0.0.1:5008/memory/forget", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({ query: topic }),
@@ -6537,7 +6533,7 @@ async function processDirective(prompt, shouldOpenInput = false, source = "text"
     try {
       let out = "";
       try {
-        const resp = await fetch("http://127.0.0.1:5008/memory/recall", {
+        const resp = await authFetch("http://127.0.0.1:5008/memory/recall", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({ query: topic, token_budget: 200 }),
@@ -6931,8 +6927,7 @@ async function processDirective(prompt, shouldOpenInput = false, source = "text"
     liveStreamActive = false;
     console.warn("Directive processing error:", err);
     showJarvisFeedback(`Directive error: ${err}`);
-    setSystemState(isVoiceListening && !voiceMutedByUser ? "listening" : "idle");
-    resumeListeningIfAllowed();
+    setSystemState(voicePipeline?.listening && !voiceMutedByUser ? "listening" : "idle");
   }
 }
 
@@ -7157,6 +7152,40 @@ async function initPermissionListener() {
       await listenFn("jarvis://permission_request", (event) => {
         showPermissionPromptModal(event.payload);
       });
+
+      // Global Push-to-Talk / Tap-to-Toggle hotkey (Ctrl+Shift+Space)
+      let pttDownAt = 0;
+      let pttStartedListening = false;
+      await listenFn("jarvis://ptt-hotkey", async (event) => {
+        const pressed = !!event?.payload?.pressed;
+        if (pressed) {
+          if (pttDownAt > 0) return; // ignore key-repeat
+          pttDownAt = Date.now();
+          if (typeof stopAllSpokenAudio === "function") {
+            stopAllSpokenAudio();
+          }
+          if (typeof voicePipeline !== "undefined" && !voicePipeline.isListening()) {
+            pttStartedListening = true;
+            await setMicrophoneListening(true, false);
+          } else {
+            pttStartedListening = false;
+          }
+        } else {
+          if (pttDownAt === 0) return;
+          const heldMs = Date.now() - pttDownAt;
+          pttDownAt = 0;
+          if (heldMs >= 350) {
+            // Hold-to-Talk: stop listening on release if we started it
+            if (pttStartedListening && typeof voicePipeline !== "undefined" && voicePipeline.isListening()) {
+              await setMicrophoneListening(false, false);
+            }
+          } else if (!pttStartedListening && typeof voicePipeline !== "undefined" && voicePipeline.isListening()) {
+            // Quick tap while already listening: toggle off
+            await setMicrophoneListening(false, true);
+          }
+          pttStartedListening = false;
+        }
+      });
     }
   } catch (e) {
     console.warn("[Tauri] Permission listener hook notice:", e);
@@ -7233,7 +7262,7 @@ async function probeEndpointWithDeadline(url, deadlineMs = 10000) {
     const ctrl = new AbortController();
     const timer = setTimeout(() => ctrl.abort(), Math.min(remaining, 28000));
     try {
-      const resp = await fetch(url, { signal: ctrl.signal });
+      const resp = await authFetch(url, { signal: ctrl.signal });
       clearTimeout(timer);
       const data = await resp.json().catch(() => null);
       if (data && typeof data === "object") {
@@ -7714,12 +7743,12 @@ const NaviPanelCenterDock = (() => {
     dockBodyEl.innerHTML = `
       <div class="holistic-sys-console active" style="position:relative;flex:1;height:100%;">
         <div class="sys-console-bar">
-          <span class="sys-console-status" id="center-ps-status">${state.status}</span>
+          <span class="sys-console-status" id="center-ps-status">${escapeHtml(state.status)}</span>
           <button type="button" class="sys-console-clear" id="center-ps-clear-btn">CLEAR</button>
         </div>
         <pre id="center-ps-output" class="sys-console-output" style="font-size:11px;line-height:1.45;"></pre>
         <div class="sys-console-input-row" style="min-height:32px;padding:4px 8px;">
-          <span class="sys-ps-prompt" id="center-ps-prompt" style="max-width:220px;font-size:10px;">PS ${state.cwd}&gt;</span>
+          <span class="sys-ps-prompt" id="center-ps-prompt" style="max-width:220px;font-size:10px;">PS ${escapeHtml(state.cwd)}&gt;</span>
           <input type="text" id="center-ps-input" class="sys-ps-input" style="font-size:11px;" placeholder="Enter PowerShell command..." autocomplete="off" />
           <button type="button" id="center-ps-run-btn" class="sys-ps-run-btn" style="font-size:9px;padding:4px 12px;">RUN</button>
         </div>

@@ -129,16 +129,13 @@ def _is_chat_candidate(model_id: str) -> bool:
 
 def _voice_suitability_bonus(candidate: "ModelCandidate") -> float:
     """Dynamic voice/conversational suitability score based on measured latency, speed, and capabilities."""
-    lowered = candidate.id.lower()
     caps = candidate.capabilities or set()
     score = 0.0
     if "audio" in caps or "voice" in caps or "realtime" in caps:
-        score += 0.35
-    if any(tag in lowered for tag in ("audio", "voice", "omni", "chat")):
-        score += 0.25
-    if any(tag in lowered for tag in ("flash", "lightning", "mini", "nano", "luna", "fast")):
-        score += 0.20
+        score += 0.45
     if candidate.probe_latency_ms > 0 and candidate.probe_latency_ms <= 1500:
+        score += 0.35
+    if candidate.measured_speed >= 30.0:
         score += 0.20
     return min(score, 1.0)
 
@@ -169,6 +166,12 @@ class DynamicModelSelector:
             self._session_loop = loop
         return self._session
 
+    async def close(self):
+        if self._session is not None and not self._session.closed:
+            await self._session.close()
+        self._session = None
+        self._session_loop = None
+
     @staticmethod
     def _provider_specs() -> list[dict[str, str]]:
         specs = []
@@ -197,14 +200,13 @@ class DynamicModelSelector:
         async with self._refresh_lock:
             if not force and self._catalog and time.monotonic() - self._catalog_at < 30:
                 return list(self._catalog)
-            timeout = aiohttp.ClientTimeout(total=10)
-            async with aiohttp.ClientSession(timeout=timeout) as session:
-                tasks = [
-                    self._discover_openai(session, spec)
-                    for spec in self._provider_specs()
-                    if spec["transport"] == "openai"
-                ]
-                results = await asyncio.gather(*tasks, return_exceptions=True)
+            session = self._get_session()
+            tasks = [
+                self._discover_openai(session, spec)
+                for spec in self._provider_specs()
+                if spec["transport"] == "openai"
+            ]
+            results = await asyncio.gather(*tasks, return_exceptions=True)
 
             catalog = []
             seen = set()
@@ -229,7 +231,7 @@ class DynamicModelSelector:
                     candidate.tokens_used = old.tokens_used
                     candidate.failures = old.failures
                     candidate.last_tested = old.last_tested
-                    candidate.available = old.available or now - old.last_tested >= 900
+                    candidate.available = old.available or now - old.last_tested >= 120
             if not catalog and self._catalog:
                 logger.warning("Model discovery returned empty catalog; preserving %d cached models", len(self._catalog))
                 return list(self._catalog)
@@ -661,11 +663,12 @@ class DynamicModelSelector:
             yield {"done": True, **result}
             return
 
+        effective_task = "vision" if (image_b64 and "vision" not in task.lower() and "image" not in task.lower()) else task
         messages, candidates = await self._build_candidates(
             prompt,
             history=history,
             system_prompt=system_prompt,
-            task=task,
+            task=effective_task,
             context_tokens=context_tokens,
             max_tokens=max_tokens,
             allowed_providers=allowed_providers,
@@ -774,7 +777,6 @@ class DynamicModelSelector:
                     candidate.probe_latency_ms = elapsed * 1000
                 candidate.failures = 0
                 candidate.available = True
-                self._catalog_at = 0
 
                 yield {
                     "done": True,
@@ -793,7 +795,8 @@ class DynamicModelSelector:
                     # Already streamed partial tokens to caller; do not mix another model's output.
                     raise RuntimeError(f"Stream interrupted mid-response ({candidate.provider}): {exc}") from exc
                 candidate.failures += 1
-                candidate.available = False
+                if candidate.failures >= 2:
+                    candidate.available = False
                 candidate.last_tested = time.monotonic()
                 errors.append(f"{candidate.provider}: {exc}")
                 logger.warning("Selected stream model failed; attempting next suitable candidate: %s", exc)
@@ -814,11 +817,12 @@ class DynamicModelSelector:
         image_mime_type: str = "image/jpeg",
         allowed_providers: set[str] | None = None,
     ) -> dict[str, Any]:
+        effective_task = "vision" if (image_b64 and "vision" not in task.lower() and "image" not in task.lower()) else task
         messages, candidates = await self._build_candidates(
             prompt,
             history=history,
             system_prompt=system_prompt,
-            task=task,
+            task=effective_task,
             context_tokens=context_tokens,
             max_tokens=max_tokens,
             allowed_providers=allowed_providers,
@@ -854,7 +858,6 @@ class DynamicModelSelector:
                     candidate.probe_latency_ms = elapsed * 1000
                 candidate.failures = 0
                 candidate.available = True
-                self._catalog_at = 0
                 return {
                     **result,
                     "text": text,
@@ -865,7 +868,8 @@ class DynamicModelSelector:
                 }
             except Exception as exc:
                 candidate.failures += 1
-                candidate.available = False
+                if candidate.failures >= 2:
+                    candidate.available = False
                 candidate.last_tested = time.monotonic()
                 errors.append(f"{candidate.provider}: {exc}")
                 logger.warning("Selected model failed; attempting next suitable candidate: %s", exc)
