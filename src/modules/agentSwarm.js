@@ -7,7 +7,7 @@
 // approval gates, budgets, and real system discovery.
 // =============================================================
 
-import { TptyCourtTableUI } from "./tirupatiWorkflow.js";
+import { HighCourtTableUI, TptyCourtTableUI } from "./tirupatiWorkflow.js";
 
 function getTauriInvoke() {
   if (typeof window !== "undefined") {
@@ -523,22 +523,28 @@ export const AgentSwarmUI = (() => {
     const meta = CATEGORY_META.find((c) => c.key === activeCategory) || CATEGORY_META[0];
     const items = getFilteredItems();
     const selectedAgent = state.agents.find((agent) => agent.id === selectedAgentId);
-    const showTptyCourtView = drawerSubView === "catalog"
+    const isLegalAgentView = drawerSubView === "catalog"
       && activeCategory === "agents"
-      && selectedDeptId === "legal"
-      && selectedAgent?.code === "LEG-02";
+      && selectedDeptId === "legal";
+    const showHighCourtView = isLegalAgentView && selectedAgent?.code === "LEG-01";
+    const showTptyCourtView = isLegalAgentView && selectedAgent?.code === "LEG-02";
 
-    if (showTptyCourtView) {
+    if (showHighCourtView || showTptyCourtView) {
+      const title = showHighCourtView ? "High Court Case" : "Tirupati Court Case";
+      const code = showHighCourtView ? "LEG-01" : "LEG-02";
+      const panelId = showHighCourtView ? "high-court-table-panel" : "tpty-court-table-panel";
+      const panelClass = showHighCourtView ? "tpty-court-table-panel high-court-table-panel" : "tpty-court-table-panel";
+      const panelLabel = showHighCourtView ? "High Court case records" : "Tpty court case records";
       return `
-        <aside class="agent-swarm-drawer tpty-court-detail-drawer" id="agent-swarm-drawer" aria-label="Tirupati Court Case">
+        <aside class="agent-swarm-drawer tpty-court-detail-drawer" id="agent-swarm-drawer" aria-label="${title}">
           <div class="swarm-drawer-header">
             <div class="swarm-drawer-title-group">
-              <span class="swarm-drawer-title">Tirupati Court Case</span>
-              <span class="swarm-drawer-count">LEG-02</span>
+              <span class="swarm-drawer-title">${title}</span>
+              <span class="swarm-drawer-count">${code}</span>
             </div>
-            <button type="button" class="swarm-drawer-close" id="swarm-drawer-close" aria-label="Close Tirupati Court Case">×</button>
+            <button type="button" class="swarm-drawer-close" id="swarm-drawer-close" aria-label="Close ${title}">×</button>
           </div>
-          <section class="tpty-court-table-panel" id="tpty-court-table-panel" aria-label="Tpty court case records"></section>
+          <section class="${panelClass}" id="${panelId}" aria-label="${panelLabel}"></section>
         </aside>
       `;
     }
@@ -613,11 +619,17 @@ export const AgentSwarmUI = (() => {
     bindEvents();
 
     const courtTableRoot = rootEl.querySelector("#tpty-court-table-panel");
-    rootEl.closest(".agent-mode-stage")?.classList.toggle("tpty-court-active", Boolean(courtTableRoot));
+    const highCourtTableRoot = rootEl.querySelector("#high-court-table-panel");
+    rootEl.closest(".agent-mode-stage")?.classList.toggle("tpty-court-active", Boolean(courtTableRoot || highCourtTableRoot));
     if (courtTableRoot) {
       TptyCourtTableUI.mount(courtTableRoot);
     } else {
       TptyCourtTableUI.unmount();
+    }
+    if (highCourtTableRoot) {
+      HighCourtTableUI.mount(highCourtTableRoot);
+    } else {
+      HighCourtTableUI.unmount();
     }
 
     if (activeId && (activeId === "swarm-drawer-search" || activeId === "swarm-brief-input")) {

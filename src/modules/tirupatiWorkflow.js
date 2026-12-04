@@ -18,7 +18,66 @@ function escapeHtml(value) {
     .replace(/'/g, "&#39;");
 }
 
-export const TptyCourtTableUI = (() => {
+function renderCourtRows(records) {
+  if (!records.length) {
+    return `<tr><td class="tpty-empty" colspan="7">No court records found.</td></tr>`;
+  }
+  return records.map((record) => `
+    <tr>
+      <td>${escapeHtml(record.id)}</td>
+      <td>${escapeHtml(record.type)}</td>
+      <td>${escapeHtml(record.number)}</td>
+      <td>${escapeHtml(record.year)}</td>
+      <td>${escapeHtml(record.opponent)}</td>
+      <td>${escapeHtml(record.next)}</td>
+      <td>${escapeHtml(record.status)}</td>
+    </tr>
+  `).join("");
+}
+
+function renderCourtTableSection(records, error = "") {
+  return `
+    ${error ? `<div class="tpty-court-error" role="alert">${escapeHtml(error)}</div>` : ""}
+    <div class="tpty-court-table-wrap">
+      <table class="tpty-court-table">
+        <thead>
+          <tr>
+            <th>ID</th>
+            <th>Type</th>
+            <th>Number</th>
+            <th>Year</th>
+            <th>Opponent</th>
+            <th>Next</th>
+            <th>Status</th>
+          </tr>
+        </thead>
+        <tbody>${renderCourtRows(records)}</tbody>
+      </table>
+    </div>
+  `;
+}
+
+async function fetchCourtRecords(tauriCommand, httpPath) {
+  const nativeInvoke = getTauriInvoke();
+  if (nativeInvoke) {
+    const records = await nativeInvoke(tauriCommand);
+    return Array.isArray(records) ? records : [];
+  }
+  const response = await fetch(`${HTTP_BASE}${httpPath}`);
+  const data = await response.json();
+  if (!response.ok) throw new Error(data.error || `Court database returned HTTP ${response.status}`);
+  return data.records || [];
+}
+
+function createCourtWorkflowUI({
+  idPrefix,
+  title,
+  ariaLabel,
+  tauriCommand,
+  httpCasesPath,
+  workflowBasePath,
+  clearFinishedOnMount = false,
+}) {
   let root = null;
   let requestVersion = 0;
   let cachedRecords = [];
@@ -30,6 +89,9 @@ export const TptyCourtTableUI = (() => {
   let workflowError = "";
   let workflowBusy = false;
   let workflowSocket = null;
+
+  const selectId = `${idPrefix}-case-select`;
+  const startBtnId = `${idPrefix}-workflow-start`;
 
   function workflowStatusClass(status) {
     return String(status || "Pending").toLowerCase().replace(/[^a-z]+/g, "-");
@@ -77,19 +139,19 @@ export const TptyCourtTableUI = (() => {
     const completedStages = stages.filter((stage) => stage.status === "Success").length;
     const selectedCaseAvailable = records.some((record) => String(record.id) === selectedCaseId);
     return `
-      <section class="tirupati-workflow" aria-label="Tirupati court case workflow">
+      <section class="tirupati-workflow" aria-label="${escapeHtml(ariaLabel)}">
         <header class="tirupati-workflow-header">
           <div>
             <span class="tirupati-kicker">CASE PROCESSING</span>
-            <h2>Tirupati court workflow</h2>
+            <h2>${escapeHtml(title)}</h2>
           </div>
           <span class="tirupati-connection ${isConnected ? "is-connected" : ""}">
             <i aria-hidden="true"></i>${isConnected ? "LIVE" : "CONNECTING"}
           </span>
         </header>
         <div class="tirupati-case-controls">
-          <label for="tirupati-case-select">Select case</label>
-          <select id="tirupati-case-select" ${records.length ? "" : "disabled"}>
+          <label for="${escapeHtml(selectId)}">Select case</label>
+          <select id="${escapeHtml(selectId)}" ${records.length ? "" : "disabled"}>
             <option value="">Choose by S.No and Number</option>
             ${records.map((record) => `
               <option value="${escapeHtml(record.id)}" ${selectedCaseId === String(record.id) ? "selected" : ""}>
@@ -97,7 +159,7 @@ export const TptyCourtTableUI = (() => {
               </option>
             `).join("")}
           </select>
-          <button type="button" class="tirupati-start-btn" id="tirupati-workflow-start" ${workflowBusy || !selectedCaseAvailable ? "disabled" : ""}>
+          <button type="button" class="tirupati-start-btn" id="${escapeHtml(startBtnId)}" ${workflowBusy || !selectedCaseAvailable ? "disabled" : ""}>
             ${workflowBusy ? "Running..." : "Run Case"}
           </button>
         </div>
@@ -115,53 +177,26 @@ export const TptyCourtTableUI = (() => {
     `;
   }
 
-  function renderRows(records) {
-    if (!records.length) {
-      return `<tr><td class="tpty-empty" colspan="7">No court records found.</td></tr>`;
-    }
-    return records.map((record) => `
-      <tr>
-        <td>${escapeHtml(record.id)}</td>
-        <td>${escapeHtml(record.type)}</td>
-        <td>${escapeHtml(record.number)}</td>
-        <td>${escapeHtml(record.year)}</td>
-        <td>${escapeHtml(record.opponent)}</td>
-        <td>${escapeHtml(record.next)}</td>
-        <td>${escapeHtml(record.status)}</td>
-      </tr>
-    `).join("");
-  }
-
   function render(target, records = [], error = "") {
     if (!target) return;
     target.innerHTML = `
-      ${error ? `<div class="tpty-court-error" role="alert">${escapeHtml(error)}</div>` : ""}
-      <div class="tpty-court-table-wrap">
-        <table class="tpty-court-table">
-          <thead>
-            <tr>
-              <th>ID</th>
-              <th>Type</th>
-              <th>Number</th>
-              <th>Year</th>
-              <th>Opponent</th>
-              <th>Next</th>
-              <th>Status</th>
-            </tr>
-          </thead>
-          <tbody>${renderRows(records)}</tbody>
-        </table>
-      </div>
+      ${renderCourtTableSection(records, error)}
       ${renderWorkflow(records)}
     `;
-    target.querySelector("#tirupati-case-select")?.addEventListener("change", (event) => {
+    target.querySelector(`#${selectId}`)?.addEventListener("change", (event) => {
       selectedCaseId = event.currentTarget.value;
-      const startButton = target.querySelector("#tirupati-workflow-start");
+      if (clearFinishedOnMount && !workflowBusy) {
+        workflow = null;
+        workflowError = "";
+        render(root, cachedRecords, cachedError);
+        return;
+      }
+      const startButton = target.querySelector(`#${startBtnId}`);
       if (startButton) {
         startButton.disabled = workflowBusy || !records.some((record) => String(record.id) === selectedCaseId);
       }
     });
-    target.querySelector("#tirupati-workflow-start")?.addEventListener("click", startWorkflow);
+    target.querySelector(`#${startBtnId}`)?.addEventListener("click", startWorkflow);
   }
 
   function updateWorkflow(nextWorkflow) {
@@ -173,8 +208,10 @@ export const TptyCourtTableUI = (() => {
   function handleWorkflowEvent(event) {
     if (event.type === "workflow.snapshot") {
       const workflows = event.workflows || [];
-      workflow = workflows[workflows.length - 1] || null;
+      const latest = workflows[workflows.length - 1] || null;
+      workflow = (clearFinishedOnMount && latest && latest.status !== "Running") ? null : latest;
       if (workflow?.case?.id != null) selectedCaseId = String(workflow.case.id);
+      else if (clearFinishedOnMount) selectedCaseId = "";
       availableStages = event.stages || [];
       workflowError = "";
     } else if (event.type === "workflow.started") {
@@ -191,6 +228,9 @@ export const TptyCourtTableUI = (() => {
         status: ["Failed", "Blocked"].includes(event.status) ? event.status : workflow.status,
         updated_at: event.end_timestamp || event.start_timestamp || workflow.updated_at,
       };
+      if (event.stage_id === "12" && event.status === "Success") {
+        loadRecords();
+      }
     } else if (event.type === "workflow.log" && workflow?.workflow_id === event.workflow_id) {
       workflow = { ...workflow, logs: [...(workflow.logs || []), event] };
     }
@@ -200,7 +240,7 @@ export const TptyCourtTableUI = (() => {
   function connectWorkflowEvents() {
     if (typeof WebSocket === "undefined") return;
     const socketBase = HTTP_BASE.replace(/^http/, "ws");
-    const socket = new WebSocket(`${socketBase}/tirupati/workflow/events`);
+    const socket = new WebSocket(`${socketBase}${workflowBasePath}/events`);
     workflowSocket = socket;
     socket.addEventListener("message", (message) => {
       try {
@@ -225,14 +265,16 @@ export const TptyCourtTableUI = (() => {
 
   async function loadWorkflow() {
     try {
-      const response = await fetch(`${HTTP_BASE}/tirupati/workflow/state`);
+      const response = await fetch(`${HTTP_BASE}${workflowBasePath}/state`);
       const data = await response.json();
       if (!response.ok || data.ok === false) {
         throw new Error(data.error || `Workflow service returned HTTP ${response.status}`);
       }
       const workflows = data.workflows || [];
-      workflow = workflows[workflows.length - 1] || null;
+      const latest = workflows[workflows.length - 1] || null;
+      workflow = (clearFinishedOnMount && latest && latest.status !== "Running") ? null : latest;
       if (workflow?.case?.id != null) selectedCaseId = String(workflow.case.id);
+      else if (clearFinishedOnMount) selectedCaseId = "";
       availableStages = data.stages || [];
       if (root) render(root, cachedRecords, cachedError);
     } catch (error) {
@@ -247,7 +289,7 @@ export const TptyCourtTableUI = (() => {
     workflowError = "";
     if (root) render(root, cachedRecords, cachedError);
     try {
-      const response = await fetch(`${HTTP_BASE}/tirupati/workflow/start`, {
+      const response = await fetch(`${HTTP_BASE}${workflowBasePath}/start`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ case_id: selectedCaseId }),
@@ -271,22 +313,9 @@ export const TptyCourtTableUI = (() => {
     const version = requestVersion;
     if (!target) return;
     try {
-      const nativeInvoke = getTauriInvoke();
-      if (nativeInvoke) {
-        const records = await nativeInvoke("get_tpty_court_cases");
-        if (root && requestVersion === version) {
-          cachedRecords = Array.isArray(records) ? records : [];
-          cachedError = "";
-          hasLoaded = true;
-          render(root, cachedRecords);
-        }
-        return;
-      }
-      const response = await fetch(`${HTTP_BASE}/tpty/court-cases`);
-      const data = await response.json();
-      if (!response.ok) throw new Error(data.error || `Court database returned HTTP ${response.status}`);
+      const records = await fetchCourtRecords(tauriCommand, httpCasesPath);
       if (root && requestVersion === version) {
-        cachedRecords = data.records || [];
+        cachedRecords = records;
         cachedError = "";
         hasLoaded = true;
         render(root, cachedRecords);
@@ -318,6 +347,11 @@ export const TptyCourtTableUI = (() => {
     if (root) {
       root = null;
       requestVersion += 1;
+      if (clearFinishedOnMount && (!workflow || workflow.status !== "Running")) {
+        workflow = null;
+        workflowError = "";
+        selectedCaseId = "";
+      }
       if (workflowSocket) {
         workflowSocket.close();
         workflowSocket = null;
@@ -326,6 +360,26 @@ export const TptyCourtTableUI = (() => {
   }
 
   return { mount, unmount, loadRecords };
-})();
+}
+
+export const TptyCourtTableUI = createCourtWorkflowUI({
+  idPrefix: "tirupati",
+  title: "Tirupati court workflow",
+  ariaLabel: "Tirupati court case workflow",
+  tauriCommand: "get_tpty_court_cases",
+  httpCasesPath: "/tpty/court-cases",
+  workflowBasePath: "/tirupati/workflow",
+  clearFinishedOnMount: true,
+});
 
 export const TirupatiWorkflowUI = TptyCourtTableUI;
+
+export const HighCourtTableUI = createCourtWorkflowUI({
+  idPrefix: "high-court",
+  title: "High Court workflow",
+  ariaLabel: "High Court case workflow",
+  tauriCommand: "get_high_court_cases",
+  httpCasesPath: "/high-court/court-cases",
+  workflowBasePath: "/high-court/workflow",
+  clearFinishedOnMount: true,
+});

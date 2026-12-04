@@ -1,6 +1,9 @@
+import tempfile
 import unittest
+from pathlib import Path
 
 from agents.legal.high_court_case import HighCourtCaseAgent
+from agents.legal.high_court_case_db import HighCourtDatabase
 from agents.legal.tirupati_court_case import GoogleSheetsConfigurationError, TirupatiCourtCaseAgent
 from agents.legal.company_policies import CompanyPoliciesAgent
 
@@ -63,6 +66,21 @@ class TestLegalAgents(unittest.TestCase):
         ):
             result = agent.execute("")
             self.assertEqual(result["status"], "blocked")
+
+    def test_high_court_database_reads_default_records(self):
+        db = HighCourtDatabase()
+        records = db.list_cases()
+        self.assertGreaterEqual(len(records), 1)
+        first = records[0]
+        for col in ("id", "type", "number", "year", "opponent", "next", "status"):
+            self.assertIn(col, first)
+        fetched = db.get_case_by_id(first["id"])
+        self.assertEqual(fetched, first)
+
+    def test_high_court_database_rejects_missing_file(self):
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            with self.assertRaises(FileNotFoundError):
+                HighCourtDatabase(Path(tmp_dir) / "missing.db")
 
 
 if __name__ == "__main__":

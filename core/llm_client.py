@@ -242,8 +242,12 @@ async def serve_ai_router(port: int = 5008):
     web_search_tool = WebSearchTool()
     from agents.legal.tirupati_court_case import TirupatiWorkflowMonitor
     tirupati_workflow = TirupatiWorkflowMonitor()
+    from agents.legal.high_court_case import HighCourtWorkflowMonitor
+    high_court_workflow = HighCourtWorkflowMonitor()
     from agents.legal.tpty_court_update_db import TptyCourtDatabase
     tpty_court_database = TptyCourtDatabase()
+    from agents.legal.high_court_case_db import HighCourtDatabase
+    high_court_database = HighCourtDatabase()
 
     @web.middleware
     async def cors_middleware(request, handler):
@@ -357,40 +361,45 @@ async def serve_ai_router(port: int = 5008):
         res = swarm.resolve_approval(approval_id=approval_id, decision=decision, note=note)
         return web.json_response(res, status=200 if res.get("ok") else 404)
 
-    async def handle_tirupati_workflow_state(_req):
-        return web.json_response(tirupati_workflow.snapshot())
+    def register_court_workflow_routes(prefix: str, monitor, label: str):
+        async def handle_state(_req):
+            return web.json_response(monitor.snapshot())
 
-    async def handle_tirupati_workflow_start(req):
-        try:
-            data = await req.json()
-            if not isinstance(data, dict):
-                return web.json_response({"ok": False, "error": "Select a valid case before starting."}, status=400)
-            raw_case_id = data.get("case_id")
-            if isinstance(raw_case_id, bool) or not str(raw_case_id or "").isdigit():
-                return web.json_response({"ok": False, "error": "Select a valid case before starting."}, status=400)
-            case_id = int(raw_case_id)
-            if case_id < 1:
-                return web.json_response({"ok": False, "error": "Select a valid case before starting."}, status=400)
-            workflow = await tirupati_workflow.start(case_id)
-            return web.json_response({"ok": True, "workflow": workflow})
-        except LookupError as exc:
-            return web.json_response({"ok": False, "error": str(exc)}, status=404)
-        except ValueError as exc:
-            return web.json_response({"ok": False, "error": str(exc)}, status=400)
-        except Exception as exc:
-            logger.exception("Tirupati workflow monitor failed to start")
-            return web.json_response({"ok": False, "error": str(exc)}, status=500)
+        async def handle_start(req):
+            try:
+                data = await req.json()
+                if not isinstance(data, dict):
+                    return web.json_response({"ok": False, "error": "Select a valid case before starting."}, status=400)
+                raw_case_id = data.get("case_id")
+                if isinstance(raw_case_id, bool) or not str(raw_case_id or "").isdigit():
+                    return web.json_response({"ok": False, "error": "Select a valid case before starting."}, status=400)
+                case_id = int(raw_case_id)
+                if case_id < 1:
+                    return web.json_response({"ok": False, "error": "Select a valid case before starting."}, status=400)
+                workflow = await monitor.start(case_id)
+                return web.json_response({"ok": True, "workflow": workflow})
+            except LookupError as exc:
+                return web.json_response({"ok": False, "error": str(exc)}, status=404)
+            except ValueError as exc:
+                return web.json_response({"ok": False, "error": str(exc)}, status=400)
+            except Exception as exc:
+                logger.exception("%s workflow monitor failed to start", label)
+                return web.json_response({"ok": False, "error": str(exc)}, status=500)
 
-    async def handle_tirupati_workflow_events(req):
-        websocket = web.WebSocketResponse(heartbeat=25.0)
-        await websocket.prepare(req)
-        await tirupati_workflow.subscribe(websocket)
-        try:
-            async for _message in websocket:
-                pass
-        finally:
-            tirupati_workflow.unsubscribe(websocket)
-        return websocket
+        async def handle_events(req):
+            websocket = web.WebSocketResponse(heartbeat=25.0)
+            await websocket.prepare(req)
+            await monitor.subscribe(websocket)
+            try:
+                async for _message in websocket:
+                    pass
+            finally:
+                monitor.unsubscribe(websocket)
+            return websocket
+
+        app.router.add_get(f"{prefix}/state", handle_state)
+        app.router.add_post(f"{prefix}/start", handle_start)
+        app.router.add_get(f"{prefix}/events", handle_events)
 
     async def handle_tpty_court_cases(_req):
         try:
@@ -398,6 +407,14 @@ async def serve_ai_router(port: int = 5008):
             return web.json_response({"ok": True, "records": records})
         except Exception as exc:
             logger.exception("Failed to read Tpty court records")
+            return web.json_response({"ok": False, "error": str(exc)}, status=500)
+
+    async def handle_high_court_cases(_req):
+        try:
+            records = high_court_database.list_cases()
+            return web.json_response({"ok": True, "records": records})
+        except Exception as exc:
+            logger.exception("Failed to read High Court records")
             return web.json_response({"ok": False, "error": str(exc)}, status=500)
 
     from dataclasses import asdict
@@ -715,10 +732,10 @@ async def serve_ai_router(port: int = 5008):
     app.router.add_post("/swarm/heartbeat", handle_swarm_heartbeat)
     app.router.add_post("/swarm/tasks", handle_swarm_task)
     app.router.add_post("/swarm/approvals", handle_swarm_approval)
-    app.router.add_get("/tirupati/workflow/state", handle_tirupati_workflow_state)
-    app.router.add_post("/tirupati/workflow/start", handle_tirupati_workflow_start)
-    app.router.add_get("/tirupati/workflow/events", handle_tirupati_workflow_events)
+    register_court_workflow_routes("/tirupati/workflow", tirupati_workflow, "Tirupati")
+    register_court_workflow_routes("/high-court/workflow", high_court_workflow, "High Court")
     app.router.add_get("/tpty/court-cases", handle_tpty_court_cases)
+    app.router.add_get("/high-court/court-cases", handle_high_court_cases)
     runner = web.AppRunner(app)
     await runner.setup()
     site = web.TCPSite(runner, "127.0.0.1", port)

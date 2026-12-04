@@ -8995,19 +8995,12 @@ fn get_swarm_db_path(root: &std::path::Path) -> std::path::PathBuf {
     root.join("data").join("swarm_state.db")
 }
 
-#[tauri::command]
-fn get_tpty_court_cases() -> Result<Vec<serde_json::Value>, String> {
-    let root = swarm::resolve_project_root();
-    let db_path = root
-        .join("JarvisDB")
-        .join("AgentMode")
-        .join("agents")
-        .join("legal")
-        .join("Tpty Court Update")
-        .join("tpty_court.db");
-
-    let connection = rusqlite::Connection::open(&db_path)
-        .map_err(|error| format!("Could not open Tpty court database: {}", error))?;
+fn read_court_cases_from_db(
+    db_path: &std::path::Path,
+    label: &str,
+) -> Result<Vec<serde_json::Value>, String> {
+    let connection = rusqlite::Connection::open(db_path)
+        .map_err(|error| format!("Could not open {} database: {}", label, error))?;
 
     let mut statement = connection
         .prepare(
@@ -9019,10 +9012,10 @@ fn get_tpty_court_cases() -> Result<Vec<serde_json::Value>, String> {
         .query_map([], |row| {
             Ok(serde_json::json!({
                 "id": row.get::<_, i64>(0)?,
-                "type": row.get::<_, String>(1)?,
-                "number": row.get::<_, i64>(2)?,
-                "year": row.get::<_, i64>(3)?,
-                "opponent": row.get::<_, String>(4)?,
+                "type": row.get::<_, Option<String>>(1)?,
+                "number": row.get::<_, Option<i64>>(2)?,
+                "year": row.get::<_, Option<i64>>(3)?,
+                "opponent": row.get::<_, Option<String>>(4)?,
                 "next": row.get::<_, Option<String>>(5)?,
                 "status": row.get::<_, Option<String>>(6)?
             }))
@@ -9034,6 +9027,34 @@ fn get_tpty_court_cases() -> Result<Vec<serde_json::Value>, String> {
         records.push(row.map_err(|error| error.to_string())?);
     }
     Ok(records)
+}
+
+#[tauri::command]
+fn get_tpty_court_cases() -> Result<Vec<serde_json::Value>, String> {
+    let root = swarm::resolve_project_root();
+    let db_path = root
+        .join("JarvisDB")
+        .join("AgentMode")
+        .join("agents")
+        .join("legal")
+        .join("Tpty Court Update")
+        .join("tpty_court.db");
+
+    read_court_cases_from_db(&db_path, "Tpty court")
+}
+
+#[tauri::command]
+fn get_high_court_cases() -> Result<Vec<serde_json::Value>, String> {
+    let root = swarm::resolve_project_root();
+    let db_path = root
+        .join("JarvisDB")
+        .join("AgentMode")
+        .join("agents")
+        .join("legal")
+        .join("High Court Case")
+        .join("high_court_cases.db");
+
+    read_court_cases_from_db(&db_path, "High Court")
 }
 
 #[tauri::command]
@@ -9205,6 +9226,7 @@ pub fn run() {
             run_direct_action,
             get_system_telemetry,
             get_tpty_court_cases,
+            get_high_court_cases,
             get_bluetooth_watch_status,
             dial_phone_call,
             end_phone_call,

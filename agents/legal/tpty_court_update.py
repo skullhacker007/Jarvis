@@ -328,6 +328,8 @@ def _empty_summary(discovered: int) -> dict:
 
 
 class TptyCourtUpdateBackend:
+    keep_open_on_failure: bool = False
+
     def __init__(
         self,
         database: Optional[TptyCourtDatabase] = None,
@@ -379,7 +381,7 @@ class TptyCourtUpdateBackend:
             progress("07", "Running", "Checking the court search response")
             progress("07", "Success", "No CAPTCHA pause was required")
             progress("08", "Running", "Verifying the opponent against the selected case")
-            if not contains_whole_name(case["opponent"], result.opponent or ""):
+            if not self._verify_opponent(case["opponent"], result.opponent or ""):
                 raise CaseVerificationError("Opponent name does not match the database record.")
             progress("08", "Success", "Opponent identity verified")
 
@@ -390,14 +392,14 @@ class TptyCourtUpdateBackend:
 
             active_stage = "10"
             progress("10", "Running", "Validating the extracted hearing date")
-            hearing = validate_hearing_date(extracted_hearing)
+            hearing = self._validate_hearing_date(extracted_hearing)
             status = " ".join(str(result.status or "").split())
             if not status:
                 raise ValueError("Case status is missing.")
             progress("10", "Success", "Hearing date and case status validated")
 
             changes: dict[str, str] = {}
-            if not same_hearing_date(case["next"], hearing):
+            if not self._same_hearing_date(case["next"], hearing):
                 changes["next"] = hearing
             if status != str(case["status"] or "").strip():
                 changes["status"] = status
@@ -416,7 +418,7 @@ class TptyCourtUpdateBackend:
             active_stage = "12"
             progress("12", "Running", "Reading back the selected court record")
             stored = self.database.get_case_by_id(case["id"])
-            if stored is None or stored.get("next") != hearing or stored.get("status") != status:
+            if stored is None or (stored.get("next") or "") != hearing or (stored.get("status") or "") != status:
                 raise RuntimeError("Database read-back did not match the verified court details.")
             progress("12", "Success", "Court record read-back verified")
 
@@ -465,10 +467,13 @@ class TptyCourtUpdateBackend:
         else:
             if on_progress:
                 on_progress("05", "Success", "Court portal opened", None, None)
+            results = []
             try:
                 results = [self.process_case(case, on_progress=on_progress) for case in cases]
             finally:
-                self._stop_browser()
+                has_failure = not results or any(item["status"] != "updated" for item in results)
+                if not (self.keep_open_on_failure and has_failure):
+                    self._stop_browser()
 
         summary = _empty_summary(len(cases))
         for item in results:
@@ -482,6 +487,15 @@ class TptyCourtUpdateBackend:
             else:
                 summary["failed_records"] += 1
         return {"summary": summary, "results": results}
+
+    def _verify_opponent(self, expected_opponent: str, actual_text: str) -> bool:
+        return contains_whole_name(expected_opponent, actual_text)
+
+    def _validate_hearing_date(self, value: Optional[str]) -> str:
+        return validate_hearing_date(value)
+
+    def _same_hearing_date(self, stored, extracted: str) -> bool:
+        return same_hearing_date(stored, extracted)
 
     def _start_browser(self) -> None:
         if self.ecourts_client is None:
