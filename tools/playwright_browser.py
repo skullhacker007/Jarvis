@@ -12,7 +12,7 @@ if _PROJECT_ROOT not in sys.path:
 from core.local_auth import build_aiohttp_security_middleware
 from core.url_safety import validate_public_http_url
 
-PORT = int(sys.argv[1]) if len(sys.argv) > 1 else 5006
+PORT = int(sys.argv[1]) if len(sys.argv) > 1 and sys.argv[1].isdigit() else 5006
 PROJECT_ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
 PROFILE_DIR = os.path.join(PROJECT_ROOT, "data", "browser_profile")
 
@@ -74,6 +74,10 @@ class PlaywrightController:
                 if not ok:
                     return {"ok": False, "error": reason}
                 await page.goto(url, wait_until="domcontentloaded", timeout=20000)
+                ok_final, reason_final = validate_public_http_url(page.url)
+                if not ok_final:
+                    await page.goto("about:blank")
+                    return {"ok": False, "error": f"Redirect blocked: {reason_final}"}
                 await page.bring_to_front()
                 return {"ok": True, "message": f"Navigated to {page.url}", "url": page.url, "title": await page.title()}
 
@@ -89,6 +93,10 @@ class PlaywrightController:
                 self._active_idx = len(self._pages) - 1
                 if url:
                     await new_page.goto(url, wait_until="domcontentloaded", timeout=20000)
+                    ok_final, reason_final = validate_public_http_url(new_page.url)
+                    if not ok_final:
+                        await new_page.goto("about:blank")
+                        return {"ok": False, "error": f"Redirect blocked: {reason_final}"}
                 await new_page.bring_to_front()
                 return {"ok": True, "message": "Opened new Playwright tab.", "url": new_page.url}
 
