@@ -32,7 +32,7 @@ class RecordingECourtsClient:
     def search_case(self, case):
         self.searched_ids.append(case["id"])
         return ECourtsSearchResult(
-            next_hearing=case["next_hearing"] or "24-12-2026",
+            next=case["next"] or "24-12-2026",
             status=case["status"] or "Pending",
             opponent=case["opponent"],
         )
@@ -59,12 +59,12 @@ class FakeCourtSelect:
     def select_option(self, index):
         self.selected = self.options[index]
         if self.selector == "#est_code":
-            self.page.case_type.options = [
+            self.page.type_select.options = [
                 "--Select Case Type--",
                 "EP",
                 "EP - Execution Petition",
             ]
-            self.page.case_type.disabled = False
+            self.page.type_select.disabled = False
 
 
 class FakeCourtPage:
@@ -75,19 +75,19 @@ class FakeCourtPage:
             "#est_code",
             ["Select Court Complex", COURT_COMPLEX],
         )
-        self.case_type = FakeCourtSelect(
+        self.type_select = FakeCourtSelect(
             self,
             "#case_type",
             ["--Select Case Type--"],
         )
-        self.case_type.disabled = True
+        self.type_select.disabled = True
         self.waited_for = []
 
     def locator(self, selector):
         if selector == "#est_code":
             return self.complex
         if selector == "#case_type":
-            return self.case_type
+            return self.type_select
         raise AssertionError(f"Unexpected select: {selector}")
 
     def wait_for_function(self, _expression, *, arg, timeout):
@@ -95,8 +95,8 @@ class FakeCourtPage:
         if arg["selector"] == "#case_type":
             if self.complex.selected != COURT_COMPLEX:
                 raise AssertionError("Case Type was checked before Court Complex was selected.")
-            if self.case_type.disabled:
-                raise AssertionError("Case Type is still disabled.")
+            if self.type_select.disabled:
+                raise AssertionError("Type selector is still disabled.")
 
 
 class FakeCourtDetailsPage:
@@ -118,17 +118,17 @@ class TestTptyCourtUpdateBackend(unittest.TestCase):
     def tearDown(self):
         self.temp_dir.cleanup()
 
-    def get_case(self, case_type, case_number, year):
+    def get_case(self, type_value, number, year):
         return next(
             case for case in self.database.list_cases()
             if (
-                str(case["case_type"]),
-                str(case["case_number"]),
+                str(case["type"]),
+                str(case["number"]),
                 str(case["year"]),
-            ) == (str(case_type), str(case_number), str(year))
+            ) == (str(type_value), str(number), str(year))
         )
 
-    def test_case_type_waits_for_the_default_court_complex(self):
+    def test_type_selector_waits_for_the_default_court_complex(self):
         page = FakeCourtPage()
         client = ChittoorCourtClient(timeout_ms=1000)
 
@@ -137,7 +137,7 @@ class TestTptyCourtUpdateBackend(unittest.TestCase):
 
         self.assertEqual(page.waited_for, ["#est_code", "#case_type"])
         self.assertEqual(page.complex.selected, COURT_COMPLEX)
-        self.assertEqual(page.case_type.selected, "EP")
+        self.assertEqual(page.type_select.selected, "EP")
 
     def test_backend_reads_all_initial_records(self):
         backend = TptyCourtUpdateBackend(self.database, FakeECourtsClient(ECourtsSearchResult()))
@@ -163,7 +163,7 @@ class TestTptyCourtUpdateBackend(unittest.TestCase):
     def test_case_processing_reports_each_real_stage_transition(self):
         client = FakeECourtsClient(
             ECourtsSearchResult(
-                next_hearing="24-12-2026",
+                next="24-12-2026",
                 status="Listed",
                 opponent="Nirmala",
             )
@@ -195,16 +195,16 @@ class TestTptyCourtUpdateBackend(unittest.TestCase):
         with self.assertRaises(ValueError):
             validate_hearing_date("not-a-date")
 
-    def test_details_read_next_hearing_from_case_status_header_table(self):
+    def test_details_read_next_from_case_status_header_table(self):
         page = FakeCourtDetailsPage([
-            ["First Hearing Date", "Next Hearing Date", "Case Status", "Stage of Case", "Court Number and Judge"],
+            ["First Hearing Date", "Next Date", "Case Status", "Stage of Case", "Court Number and Judge"],
             ["11-April-2022", "23-December-2026", "Pending", "SP AND EC", "1-III ADDL. DISTRICT JUDGE"],
         ])
 
         details = ChittoorCourtClient._read_details(page)
 
-        self.assertEqual(details["next_hearing"], "23-December-2026")
-        self.assertEqual(validate_hearing_date(details["next_hearing"]), "23-12-2026")
+        self.assertEqual(details["next"], "23-December-2026")
+        self.assertEqual(validate_hearing_date(details["next"]), "23-12-2026")
         self.assertEqual(details["status"], "Pending")
 
     def test_opponent_verification_is_required(self):
@@ -214,7 +214,7 @@ class TestTptyCourtUpdateBackend(unittest.TestCase):
     def test_verified_update_is_read_back(self):
         client = FakeECourtsClient(
             ECourtsSearchResult(
-                next_hearing="24-12-2026",
+                next="24-12-2026",
                 status="Listed",
                 opponent="Nirmala",
             )
@@ -224,16 +224,17 @@ class TestTptyCourtUpdateBackend(unittest.TestCase):
         result = backend.process_case(case)
         self.assertEqual(result["status"], "updated")
         self.assertTrue(result["verified"])
+        self.assertEqual((result["type"], result["number"], result["next"]), ("EP", 100038, "24-12-2026"))
         updated = self.get_case("EP", "100038", "2022")
-        self.assertEqual(updated["next_hearing"], "24-12-2026")
+        self.assertEqual(updated["next"], "24-12-2026")
         self.assertEqual(updated["status"], "Listed")
 
     def test_opponent_mismatch_never_overwrites_dates(self):
         case = self.get_case("EP", "100038", "2022")
-        original_hearing = case["next_hearing"]
+        original_hearing = case["next"]
         client = FakeECourtsClient(
             ECourtsSearchResult(
-                next_hearing="01-01-2030",
+                next="01-01-2030",
                 status="Listed",
                 opponent="Wrong Opponent",
             )
@@ -241,16 +242,16 @@ class TestTptyCourtUpdateBackend(unittest.TestCase):
         result = TptyCourtUpdateBackend(self.database, client).process_case(case)
         self.assertEqual(result["status"], "failed")
         updated = self.get_case("EP", "100038", "2022")
-        self.assertEqual(updated["next_hearing"], original_hearing)
+        self.assertEqual(updated["next"], original_hearing)
 
     def test_captcha_pauses_without_overwrite(self):
         case = self.get_case("EP", "100038", "2022")
-        original_hearing = case["next_hearing"]
+        original_hearing = case["next"]
         client = FakeECourtsClient(ECourtsSearchResult(captcha_required=True))
         result = TptyCourtUpdateBackend(self.database, client).process_case(case)
         self.assertEqual(result["status"], "paused")
         updated = self.get_case("EP", "100038", "2022")
-        self.assertEqual(updated["next_hearing"], original_hearing)
+        self.assertEqual(updated["next"], original_hearing)
 
     def test_paused_case_can_resume_after_captcha_result(self):
         case = self.get_case("EP", "100038", "2022")
@@ -260,7 +261,7 @@ class TestTptyCourtUpdateBackend(unittest.TestCase):
 
         resume_client = FakeECourtsClient(
             ECourtsSearchResult(
-                next_hearing="24-12-2026",
+                next="24-12-2026",
                 status="Listed",
                 opponent="Nirmala",
             )
@@ -269,7 +270,7 @@ class TestTptyCourtUpdateBackend(unittest.TestCase):
         resumed = backend.resume_pending_cases()
         self.assertEqual(resumed["summary"]["processed_records"], 1)
         updated = self.get_case("EP", "100038", "2022")
-        self.assertEqual(updated["next_hearing"], "24-12-2026")
+        self.assertEqual(updated["next"], "24-12-2026")
         self.assertEqual(updated["status"], "Listed")
 
 

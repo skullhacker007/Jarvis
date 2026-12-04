@@ -1,8 +1,8 @@
 """Chittoor District Courts case-status updater.
 
 For each database record: open the case-number search, select the fixed court
-complex, case type, case number and year, wait for a person to type the CAPTCHA
-and press Search, verify the matching row, open View, read the next hearing date
+complex, Type, Number and year, wait for a person to type the CAPTCHA and press
+Search, verify the matching row, open View, read the next date
 and case status, and write only those two columns when they changed.
 """
 from __future__ import annotations
@@ -27,7 +27,8 @@ COURT_COMPLEX = "III Addl. District Court,, Tirupathi (Taluka)"
 DATE_FORMATS = ("%d-%m-%Y", "%d/%m/%Y", "%Y-%m-%d", "%d.%m.%Y", "%d %B %Y", "%d %b %Y", "%d-%b-%Y", "%d-%B-%Y")
 DETAIL_LABELS = {
     "firsthearingdate": "first_hearing",
-    "nexthearingdate": "next_hearing",
+    "nexthearingdate": "next",
+    "nextdate": "next",
     "casestatus": "status",
     "stageofcase": "stage",
     "casestage": "stage",
@@ -35,7 +36,7 @@ DETAIL_LABELS = {
 }
 NOT_FOUND_TEXT = re.compile(r"no records? found|record not found", re.IGNORECASE)
 VIEW_TEXT = re.compile(r"^\s*view\s*$", re.IGNORECASE)
-DETAIL_HINT = re.compile(r"next hearing date", re.IGNORECASE)
+DETAIL_HINT = re.compile(r"next(?:\W+\w+)?\W+date", re.IGNORECASE)
 
 
 class CaseVerificationError(RuntimeError):
@@ -44,7 +45,7 @@ class CaseVerificationError(RuntimeError):
 
 @dataclass
 class ECourtsSearchResult:
-    next_hearing: Optional[str] = None
+    next: Optional[str] = None
     status: Optional[str] = None
     opponent: Optional[str] = None
     captcha_required: bool = False
@@ -81,7 +82,7 @@ def parse_date(value) -> Optional[date]:
 def validate_hearing_date(value) -> str:
     parsed = parse_date(value)
     if parsed is None:
-        raise ValueError(f"Next hearing date is missing or unreadable: {value!r}")
+        raise ValueError(f"Next date is missing or unreadable: {value!r}")
     return parsed.strftime("%d-%m-%Y")
 
 
@@ -138,21 +139,21 @@ class ChittoorCourtClient:
         if self._page is None:
             raise RuntimeError("Browser session is not started.")
         page = self._page
-        case_type = str(case["case_type"]).strip()
-        number = str(case["case_number"]).strip()
+        type_value = str(case["type"]).strip()
+        number = str(case["number"]).strip()
         year = str(case["year"]).strip()
 
         page.goto(self.url, wait_until="domcontentloaded")
         self._open_case_number_search(page)
         page.get_by_label("Court Complex", exact=True).check()
         self._choose_option(page, "Court Complex", self.court_complex)
-        self._choose_option(page, "Case Type", case_type)
+        self._choose_option(page, "Case Type", type_value)
         self._fill(page, "Case Number", number)
         self._fill(page, "Year", year)
         self._field(page, "Captcha").focus()
         logger.info(
             "Waiting up to %ss for manual CAPTCHA and Search: %s/%s/%s",
-            self.captcha_timeout_s, case_type, number, year,
+            self.captcha_timeout_s, type_value, number, year,
         )
 
         state = self._wait_for_result(page, number, year)
@@ -164,7 +165,7 @@ class ChittoorCourtClient:
         matches = page.locator("tr:visible").filter(has_text=self._identity(number, year)).all()
         if len(matches) != 1:
             raise CaseVerificationError(f"Expected 1 matching result row, found {len(matches)}.")
-        party_text = self._verify_row(matches[0].inner_text(), case_type, number, year)
+        party_text = self._verify_row(matches[0].inner_text(), type_value, number, year)
 
         matches[0].get_by_text(VIEW_TEXT).click()
         page.get_by_text(DETAIL_HINT).first.wait_for(state="visible")
@@ -174,7 +175,7 @@ class ChittoorCourtClient:
 
         details = self._read_details(page)
         return ECourtsSearchResult(
-            next_hearing=details["next_hearing"],
+            next=details["next"],
             status=details["status"],
             opponent=party_text,
         )
@@ -260,15 +261,15 @@ class ChittoorCourtClient:
         return "timeout"
 
     @staticmethod
-    def _verify_row(row_text: str, case_type: str, number: str, year: str) -> str:
+    def _verify_row(row_text: str, type_value: str, number: str, year: str) -> str:
         match = re.search(r"([A-Za-z]+)\s*/\s*0*(\d+)\s*/\s*(\d{4})", row_text)
         if not match:
             raise CaseVerificationError("Result row has no case type, number and year.")
         mismatches = []
-        if normalize_text(match.group(1)) != normalize_text(case_type):
+        if normalize_text(match.group(1)) != normalize_text(type_value):
             mismatches.append("case type")
         if int(match.group(2)) != int(number):
-            mismatches.append("case number")
+            mismatches.append("Number")
         if int(match.group(3)) != int(year):
             mismatches.append("year")
         if mismatches:
@@ -285,7 +286,7 @@ class ChittoorCourtClient:
         found: dict[str, set[str]] = {}
         for index, cells in enumerate(rows):
             keys = [normalize_text(cell).replace(" ", "") for cell in cells]
-            # Label and value side by side: "Next Hearing Date | 23-12-2026".
+            # Label and value side by side.
             for col, key in enumerate(keys):
                 if key in DETAIL_LABELS and col + 1 < len(cells):
                     value_key = keys[col + 1]
@@ -304,13 +305,13 @@ class ChittoorCourtClient:
                 raise CaseVerificationError(f"Conflicting {name} values on the case page: {sorted(values)}")
             return next(iter(values), None)
 
-        next_hearing = single("next_hearing")
+        next_date = single("next")
         status = single("status") or single("stage")
-        if not next_hearing:
-            raise ValueError("Next hearing date was not found on the case page.")
+        if not next_date:
+            raise ValueError("Next date was not found on the case page.")
         if not status:
             raise ValueError("Case status was not found on the case page.")
-        return {"next_hearing": next_hearing, "status": status}
+        return {"next": next_date, "status": status}
 
 
 def _empty_summary(discovered: int) -> dict:
@@ -353,7 +354,7 @@ class TptyCourtUpdateBackend:
                 on_progress(stage_id, status, message, error_message, details)
 
         try:
-            missing = [k for k in ("case_type", "case_number", "year", "opponent") if not str(case.get(k) or "").strip()]
+            missing = [k for k in ("type", "number", "year", "opponent") if not str(case.get(k) or "").strip()]
             if missing:
                 raise ValueError(f"Database fields are empty: {', '.join(missing)}")
             if self.ecourts_client is None:
@@ -383,9 +384,9 @@ class TptyCourtUpdateBackend:
             progress("08", "Success", "Opponent identity verified")
 
             active_stage = "09"
-            progress("09", "Running", "Extracting the next hearing date")
-            extracted_hearing = result.next_hearing
-            progress("09", "Success", "Next hearing date extracted", details={"next_hearing": extracted_hearing})
+            progress("09", "Running", "Extracting the next date")
+            extracted_hearing = result.next
+            progress("09", "Success", "Next date extracted", details={"next": extracted_hearing})
 
             active_stage = "10"
             progress("10", "Running", "Validating the extracted hearing date")
@@ -396,8 +397,8 @@ class TptyCourtUpdateBackend:
             progress("10", "Success", "Hearing date and case status validated")
 
             changes: dict[str, str] = {}
-            if not same_hearing_date(case["next_hearing"], hearing):
-                changes["next_hearing"] = hearing
+            if not same_hearing_date(case["next"], hearing):
+                changes["next"] = hearing
             if status != str(case["status"] or "").strip():
                 changes["status"] = status
 
@@ -415,13 +416,13 @@ class TptyCourtUpdateBackend:
             active_stage = "12"
             progress("12", "Running", "Reading back the selected court record")
             stored = self.database.get_case_by_id(case["id"])
-            if stored is None or stored.get("next_hearing") != hearing or stored.get("status") != status:
+            if stored is None or stored.get("next") != hearing or stored.get("status") != status:
                 raise RuntimeError("Database read-back did not match the verified court details.")
             progress("12", "Success", "Court record read-back verified")
 
             return self._record(
                 case, "updated", outcome,
-                next_hearing=hearing, case_status=status, changes=changes,
+                next=hearing, case_status=status, changes=changes,
             )
         except Exception as exc:
             reason = str(exc).strip() or type(exc).__name__
@@ -495,24 +496,24 @@ class TptyCourtUpdateBackend:
             stop()
 
     @staticmethod
-    def _record(case, status, outcome, error=None, next_hearing=None, case_status=None, changes=None) -> dict:
+    def _record(case, status, outcome, error=None, next=None, case_status=None, changes=None) -> dict:
         item = {
             "id": case.get("id"),
-            "case_type": case.get("case_type"),
-            "case_number": case.get("case_number"),
+            "type": case.get("type"),
+            "number": case.get("number"),
             "year": case.get("year"),
             "status": status,
             "outcome": outcome,
             "error": error,
             "verified": status == "updated" and error is None,
             "message": error or outcome,
-            "next_hearing": next_hearing,
+            "next": next,
             "case_status": case_status,
             "changes": changes or {},
         }
         line = "id=%s %s/%s/%s | hearing=%s | status=%s | %s" % (
-            item["id"], item["case_type"], item["case_number"], item["year"],
-            next_hearing, case_status, outcome,
+            item["id"], item["type"], item["number"], item["year"],
+            next, case_status, outcome,
         )
         (logger.error if status == "failed" else logger.info)("%s", line)
         return item

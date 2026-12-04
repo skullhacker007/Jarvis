@@ -90,10 +90,10 @@ export const TptyCourtTableUI = (() => {
         <div class="tirupati-case-controls">
           <label for="tirupati-case-select">Select case</label>
           <select id="tirupati-case-select" ${records.length ? "" : "disabled"}>
-            <option value="">Choose by S.No and Case Number</option>
+            <option value="">Choose by S.No and Number</option>
             ${records.map((record) => `
               <option value="${escapeHtml(record.id)}" ${selectedCaseId === String(record.id) ? "selected" : ""}>
-                S.No ${escapeHtml(record.id)} · Case No. ${escapeHtml(record.case_number)} (${escapeHtml(record.case_type)}/${escapeHtml(record.year)})
+                S.No ${escapeHtml(record.id)} · Case No. ${escapeHtml(record.number)} (${escapeHtml(record.type)}/${escapeHtml(record.year)})
               </option>
             `).join("")}
           </select>
@@ -122,11 +122,11 @@ export const TptyCourtTableUI = (() => {
     return records.map((record) => `
       <tr>
         <td>${escapeHtml(record.id)}</td>
-        <td>${escapeHtml(record.case_type)}</td>
-        <td>${escapeHtml(record.case_number)}</td>
+        <td>${escapeHtml(record.type)}</td>
+        <td>${escapeHtml(record.number)}</td>
         <td>${escapeHtml(record.year)}</td>
         <td>${escapeHtml(record.opponent)}</td>
-        <td>${escapeHtml(record.next_hearing)}</td>
+        <td>${escapeHtml(record.next)}</td>
         <td>${escapeHtml(record.status)}</td>
       </tr>
     `).join("");
@@ -141,11 +141,11 @@ export const TptyCourtTableUI = (() => {
           <thead>
             <tr>
               <th>ID</th>
-              <th>Case Type</th>
-              <th>Case Number</th>
+              <th>Type</th>
+              <th>Number</th>
               <th>Year</th>
               <th>Opponent</th>
-              <th>Next Hearing</th>
+              <th>Next</th>
               <th>Status</th>
             </tr>
           </thead>

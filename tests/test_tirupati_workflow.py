@@ -42,8 +42,8 @@ class ReadyAgent:
     def __init__(self, case=None):
         self.case = case or {
             "id": 7,
-            "case_type": "CC",
-            "case_number": "123",
+            "type": "CC",
+            "number": "123",
             "year": "2026",
             "opponent": "Test Opponent",
         }
@@ -60,7 +60,7 @@ class ReadyAgent:
             ("06", "Court search returned a result"),
             ("07", "No CAPTCHA pause was required"),
             ("08", "Opponent identity verified"),
-            ("09", "Next hearing date extracted"),
+            ("09", "Next date extracted"),
             ("10", "Hearing date and case status validated"),
             ("11", "Court record update step completed"),
             ("12", "Court record read-back verified"),
@@ -151,7 +151,7 @@ class TestTirupatiWorkflowMonitor(unittest.TestCase):
                 "Case Search",
                 "CAPTCHA Verification",
                 "Case Verification",
-                "Hearing Date Extraction",
+                "Next Date Extraction",
                 "Date Validation",
                 "Court Record Update",
                 "Update Verification",
@@ -169,7 +169,7 @@ class TestTirupatiWorkflowMonitor(unittest.TestCase):
 
             self.assertEqual(agent.processed_case_ids, [7])
             self.assertEqual(workflow["case"]["id"], 7)
-            self.assertEqual(workflow["case_reference"], "S.No 7 · Case No. 123")
+            self.assertEqual(workflow["case_reference"], "S.No 7 · Number 123")
             self.assertEqual(workflow["status"], "Complete")
             self.assertTrue(all(stage["status"] == "Success" for stage in workflow["stages"]))
 
@@ -215,8 +215,8 @@ class TestTirupatiWorkflowMonitor(unittest.TestCase):
         with tempfile.TemporaryDirectory() as temp_dir:
             agent = ReadyAgent(case={
                 "id": 7,
-                "case_type": "CC",
-                "case_number": "123",
+                "type": "CC",
+                "number": "123",
                 "year": "2026",
                 "opponent": "",
             })
@@ -239,8 +239,8 @@ class TestTirupatiWorkflowMonitor(unittest.TestCase):
         invalid_headers = [
             EXPECTED_HEADERS[:-1],
             (*EXPECTED_HEADERS, "Status"),
-            (*EXPECTED_HEADERS, "", "Next Hearing"),
-            ("S.NO", "Case Type", "Court", "Case No", "Year", "Opponent", "Next Hearing", "Status"),
+            (*EXPECTED_HEADERS, "", "Next"),
+            ("S.NO", "Court", "Number", "Type", "Year", "Opponent", "Next", "Status"),
         ]
         for headers in invalid_headers:
             with self.subTest(headers=headers), self.assertRaises(GoogleSheetsHeaderError):
@@ -280,7 +280,9 @@ class TestTirupatiWorkflowMonitor(unittest.TestCase):
         dataset = api.sheets_client().read_all_records()
         self.assertEqual(dataset["worksheet_title"], "Case Log")
         self.assertEqual([row["row_number"] for row in dataset["records"]], [2, 3])
-        self.assertEqual(dataset["records"][1]["case_no"], "13")
+        self.assertEqual(dataset["records"][1]["type"], "CC")
+        self.assertEqual(dataset["records"][1]["number"], "13")
+        self.assertEqual(dataset["records"][1]["next"], "11-12-2026")
 
     def test_columns_a_to_f_are_blocked_before_any_google_api_call(self):
         api = MockSheetsAPI()
@@ -343,7 +345,7 @@ class TestTirupatiWorkflowMonitor(unittest.TestCase):
         row = dataset["records"][0]
         validated, _ = validate_case_records(dataset["records"])
         self.assertEqual(validated[0]["processing_status"], "Eligible")
-        original_g, original_h = row["next_hearing"], row["status"]
+        original_g, original_h = row["next"], row["status"]
         test_date, test_status = "SHEETS-ROUNDTRIP-TEST", "TEST ONLY"
         try:
             client.update_cell(
@@ -356,14 +358,14 @@ class TestTirupatiWorkflowMonitor(unittest.TestCase):
                 item for item in client.read_all_records()["records"]
                 if item["row_number"] == row["row_number"]
             )
-            self.assertEqual(verify["next_hearing"], test_date)
+            self.assertEqual(verify["next"], test_date)
             self.assertEqual(verify["status"], test_status)
         finally:
             latest = next(
                 item for item in client.read_all_records()["records"]
                 if item["row_number"] == row["row_number"]
             )
-            if latest["next_hearing"] == test_date:
+            if latest["next"] == test_date:
                 client.update_cell(
                     dataset["worksheet_title"], row["row_number"], "G", original_g, row["values"][:6], test_date
                 )

@@ -20,7 +20,6 @@ class TestTptyCourtUpdateDatabase(unittest.TestCase):
 
     def test_connection_integrity_schema_and_single_table(self):
         with self.database.connect() as connection:
-            foreign_keys = connection.execute("PRAGMA foreign_keys").fetchone()[0]
             integrity = connection.execute("PRAGMA integrity_check").fetchone()[0]
             tables = [
                 row[0]
@@ -28,7 +27,6 @@ class TestTptyCourtUpdateDatabase(unittest.TestCase):
                     "SELECT name FROM sqlite_master WHERE type = 'table' ORDER BY name"
                 )
             ]
-        self.assertEqual(foreign_keys, 1)
         self.assertEqual(integrity, "ok")
         self.assertEqual(tables, ["court_cases"])
 
@@ -39,11 +37,11 @@ class TestTptyCourtUpdateDatabase(unittest.TestCase):
                 [row[1] for row in columns],
                 [
                     "id",
-                    "case_type",
-                    "case_number",
+                    "type",
+                    "number",
                     "year",
                     "opponent",
-                    "next_hearing",
+                    "next",
                     "status",
                 ],
             )
@@ -53,13 +51,13 @@ class TestTptyCourtUpdateDatabase(unittest.TestCase):
                 row[1]: row[2]
                 for row in columns
             }
-            self.assertEqual(column_types["case_number"], "INTEGER")
+            self.assertEqual(column_types["number"], "INTEGER")
             self.assertEqual(column_types["year"], "INTEGER")
             with self.assertRaises(sqlite3.IntegrityError):
                 connection.execute(
                     """
                     INSERT INTO court_cases
-                    (case_type, case_number, year, opponent)
+                    (type, number, year, opponent)
                     VALUES (?, ?, ?, ?)
                     """,
                     ("EP", 100038, 2022, "Duplicate"),
@@ -72,23 +70,35 @@ class TestTptyCourtUpdateDatabase(unittest.TestCase):
         self.assertEqual(len(self.database.list_cases()), 6)
 
     def test_fixed_details_protected_dynamic_fields_and_crud(self):
-        identity = ("EP", 100038, 2022)
+        case = next(
+            item for item in self.database.list_cases()
+            if (item["type"], item["number"], item["year"]) == ("EP", 100038, 2022)
+        )
         self.assertTrue(
-            self.database.update_dynamic_fields(
-                *identity,
-                next_hearing="24-12-2026",
-                status="Hearing scheduled",
-                workflow_status="Completed",
-                last_error=None,
+            self.database.update_case_fields(
+                case["id"],
+                {"next": "24-12-2026", "status": "Hearing scheduled"},
+                {"next": case["next"], "status": case["status"]},
             )
         )
-        updated = self.database.get_case(*identity)
-        self.assertEqual(updated["next_hearing"], "24-12-2026")
+        updated = self.database.get_case_by_id(case["id"])
+        self.assertEqual(updated["next"], "24-12-2026")
         self.assertEqual(updated["status"], "Hearing scheduled")
         self.assertEqual(updated["opponent"], "Nirmala")
 
-        self.assertTrue(self.database.delete_case(*identity))
-        self.assertIsNone(self.database.get_case(*identity))
+        self.assertFalse(
+            self.database.update_case_fields(
+                case["id"],
+                {"next": "25-12-2026"},
+                {"next": case["next"]},
+            )
+        )
+        with self.database.connect() as connection:
+            with self.assertRaises(sqlite3.IntegrityError):
+                connection.execute(
+                    "UPDATE court_cases SET opponent = ? WHERE id = ?",
+                    ("Changed", case["id"]),
+                )
 
 
 

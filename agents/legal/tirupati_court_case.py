@@ -28,7 +28,7 @@ WORKFLOW_STAGES = (
     ("06", "Case Search", "Search the selected case by type, number and year"),
     ("07", "CAPTCHA Verification", "Pause when manual CAPTCHA verification is required"),
     ("08", "Case Verification", "Verify the court result against the selected case"),
-    ("09", "Hearing Date Extraction", "Extract the actual next hearing date"),
+    ("09", "Next Date Extraction", "Extract the next date"),
     ("10", "Date Validation", "Validate the extracted hearing date"),
     ("11", "Court Record Update", "Update only the selected record's hearing and status"),
     ("12", "Update Verification", "Read back and verify the selected record"),
@@ -37,7 +37,7 @@ WORKFLOW_STAGES = (
 )
 
 IST = timezone(timedelta(hours=5, minutes=30), name="IST")
-EXPECTED_HEADERS = ("S.NO", "Court", "Case Type", "Case No", "Year", "Opponent", "Next Hearing", "Status")
+EXPECTED_HEADERS = ("S.NO", "Court", "Type", "Number", "Year", "Opponent", "Next", "Status")
 GOOGLE_SHEETS_SCOPE = "https://www.googleapis.com/auth/spreadsheets"
 
 
@@ -286,11 +286,11 @@ class GoogleSheetsClient:
                 "values": values,
                 "s_no": values[0],
                 "court": values[1],
-                "case_type": values[2],
-                "case_no": values[3],
+                "type": values[2],
+                "number": values[3],
                 "year": values[4],
                 "opponent": values[5],
-                "next_hearing": values[6],
+                "next": values[6],
                 "status": values[7],
             })
         validated_headers = validate_case_headers(headers)
@@ -564,15 +564,15 @@ class TirupatiWorkflowMonitor:
 
             workflow = {
                 "workflow_id": str(uuid.uuid4()),
-                "case_reference": f"S.No {case_id} · Case No. {case['case_number']}",
+                "case_reference": f"S.No {case_id} · Number {case['number']}",
                 "started_at": _ist_now(),
                 "updated_at": _ist_now(),
                 "status": "Running",
                 "current_stage_id": None,
                 "case": {
                     "id": case["id"],
-                    "case_type": case["case_type"],
-                    "case_number": case["case_number"],
+                    "type": case["type"],
+                    "number": case["number"],
                     "year": case["year"],
                     "opponent": case["opponent"],
                 },
@@ -625,7 +625,7 @@ class TirupatiWorkflowMonitor:
 
             await self._transition(workflow, "03", "Running", "Validating required case details")
             missing = [
-                key for key in ("case_type", "case_number", "year", "opponent")
+                key for key in ("type", "number", "year", "opponent")
                 if not str(case.get(key) or "").strip()
             ]
             if missing:

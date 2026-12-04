@@ -1,6 +1,6 @@
 """SQLite access for the Tpty court_cases table.
 
-Only next_hearing and status are ever written. Fixed columns are also guarded by
+Only next and status are ever written. Fixed columns are also guarded by
 the database trigger protect_court_fixed_details.
 """
 from __future__ import annotations
@@ -23,8 +23,8 @@ DEFAULT_DB_PATH = (
 )
 
 TABLE = "court_cases"
-REQUIRED_COLUMNS = frozenset({"id", "case_type", "case_number", "year", "opponent", "next_hearing", "status"})
-UPDATABLE_COLUMNS = ("next_hearing", "status")
+REQUIRED_COLUMNS = frozenset({"id", "type", "number", "year", "opponent", "next", "status"})
+UPDATABLE_COLUMNS = ("next", "status")
 
 
 class TptyCourtDatabase:

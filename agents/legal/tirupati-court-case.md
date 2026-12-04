@@ -22,6 +22,6 @@ Manages Tirupati court case information, local court proceedings, hearing schedu
 
 ## Workflow Monitor
 
-The Tirupati case view lets an operator select one record by S.No and case number, then run that case only. The workflow panel shows all stages, the current stage, completed-stage progress, and live execution events from the local Python router.
+The Tirupati case view lets an operator select one record by S.No and Number, then run that case only. The workflow panel shows all stages, the current stage, completed-stage progress, and live execution events from the local Python router.
 
-The court updater writes only the selected SQLite record's next hearing date and status. It verifies the case identity before processing and reads the record back after an update. A CAPTCHA pause or case-verification failure stops the selected-case workflow without processing other records.
+The Google Sheets case worksheet uses the headers Type, Number, and Next. The court updater writes only the selected SQLite record's Next date and status. It verifies the case identity before processing and reads the record back after an update. A CAPTCHA pause or case-verification failure stops the selected-case workflow without processing other records.

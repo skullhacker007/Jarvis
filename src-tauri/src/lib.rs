@@ -9011,7 +9011,7 @@ fn get_tpty_court_cases() -> Result<Vec<serde_json::Value>, String> {
 
     let mut statement = connection
         .prepare(
-            "SELECT id, case_type, case_number, year, opponent, next_hearing, status FROM court_cases ORDER BY id",
+            "SELECT id, type, number, year, opponent, next, status FROM court_cases ORDER BY id",
         )
         .map_err(|error| format!("Could not query court_cases: {}", error))?;
 
@@ -9019,11 +9019,11 @@ fn get_tpty_court_cases() -> Result<Vec<serde_json::Value>, String> {
         .query_map([], |row| {
             Ok(serde_json::json!({
                 "id": row.get::<_, i64>(0)?,
-                "case_type": row.get::<_, String>(1)?,
-                "case_number": row.get::<_, i64>(2)?,
+                "type": row.get::<_, String>(1)?,
+                "number": row.get::<_, i64>(2)?,
                 "year": row.get::<_, i64>(3)?,
                 "opponent": row.get::<_, String>(4)?,
-                "next_hearing": row.get::<_, Option<String>>(5)?,
+                "next": row.get::<_, Option<String>>(5)?,
                 "status": row.get::<_, Option<String>>(6)?
             }))
         })
