@@ -18,7 +18,7 @@ use std::sync::{
 };
 use tauri::{AppHandle, Emitter, Manager};
 
-use windows::Win32::Foundation::{BOOL, HWND, LPARAM, POINT, RECT, WPARAM};
+use windows::Win32::Foundation::{BOOL, FILETIME, HANDLE, HWND, LPARAM, POINT, RECT, WPARAM};
 use windows::Win32::Graphics::Direct3D::D3D_DRIVER_TYPE_HARDWARE;
 use windows::Win32::Graphics::Direct3D11::{
     D3D11_CPU_ACCESS_READ, D3D11_CREATE_DEVICE_BGRA_SUPPORT, D3D11_MAP_READ, D3D11_SDK_VERSION,
@@ -33,13 +33,17 @@ use windows::Win32::Graphics::Gdi::{
     MonitorFromPoint, ReleaseDC, SRCCOPY, SelectObject,
 };
 use windows::Win32::Security::{
-    GetTokenInformation, TOKEN_ELEVATION, TOKEN_QUERY, TokenElevation,
+    GetSidSubAuthority, GetSidSubAuthorityCount, GetTokenInformation, TOKEN_ELEVATION,
+    TOKEN_MANDATORY_LABEL, TOKEN_QUERY, TokenElevation, TokenIntegrityLevel,
 };
 use windows::Win32::System::Com::{
     CLSCTX_ALL, COINIT_APARTMENTTHREADED, COINIT_MULTITHREADED, CoCreateInstance, CoInitializeEx,
     CoTaskMemFree, CoUninitialize,
 };
-use windows::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
+use windows::Win32::System::Threading::{
+    GetCurrentProcess, GetProcessTimes, OpenProcess, OpenProcessToken,
+    PROCESS_QUERY_LIMITED_INFORMATION,
+};
 use windows::Win32::System::WinRT::Direct3D11::{
     CreateDirect3D11DeviceFromDXGIDevice, IDirect3DDxgiInterfaceAccess,
 };
@@ -47,8 +51,8 @@ use windows::Win32::System::WinRT::Graphics::Capture::IGraphicsCaptureItemIntero
 use windows::Win32::UI::Accessibility::{
     CUIAutomation, HWINEVENTHOOK, IUIAutomation, IUIAutomationElement,
     IUIAutomationExpandCollapsePattern, IUIAutomationInvokePattern,
-    IUIAutomationSelectionItemPattern, IUIAutomationTogglePattern, SetWinEventHook,
-    TreeScope_Subtree, UIA_ExpandCollapsePatternId, UIA_InvokePatternId,
+    IUIAutomationSelectionItemPattern, IUIAutomationTogglePattern, IUIAutomationTreeWalker,
+    SetWinEventHook, TreeScope_Subtree, UIA_ExpandCollapsePatternId, UIA_InvokePatternId,
     UIA_SelectionItemPatternId, UIA_TogglePatternId, UnhookWinEvent,
 };
 use windows::Win32::UI::Input::KeyboardAndMouse::{
@@ -61,11 +65,11 @@ use windows::Win32::UI::Shell::{
     SHGetKnownFolderPath, ShellExecuteW,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    DispatchMessageW, EVENT_OBJECT_FOCUS, EVENT_SYSTEM_FOREGROUND, GetForegroundWindow,
-    GetSystemMetrics, GetWindowTextW, IsZoomed, MSG, PM_REMOVE, PeekMessageW, PostMessageW,
-    SM_CXSCREEN, SM_CYSCREEN, SW_MAXIMIZE, SW_MINIMIZE, SW_SHOWNORMAL, SetCursorPos,
-    SetWindowDisplayAffinity, ShowWindow, TranslateMessage, WDA_EXCLUDEFROMCAPTURE,
-    WINEVENT_OUTOFCONTEXT, WM_CLOSE,
+    DispatchMessageW, EVENT_OBJECT_FOCUS, EVENT_SYSTEM_FOREGROUND, GetClassNameW,
+    GetForegroundWindow, GetSystemMetrics, GetWindowTextW, GetWindowThreadProcessId,
+    IsWindowVisible, IsZoomed, MSG, PM_REMOVE, PeekMessageW, PostMessageW, SM_CXSCREEN,
+    SM_CYSCREEN, SW_MAXIMIZE, SW_MINIMIZE, SW_SHOWNORMAL, SetCursorPos, SetWindowDisplayAffinity,
+    ShowWindow, TranslateMessage, WDA_EXCLUDEFROMCAPTURE, WINEVENT_OUTOFCONTEXT, WM_CLOSE,
 };
 use windows::core::{Interface, PCWSTR};
 
@@ -95,6 +99,10 @@ pub struct DesktopElement {
     pub control_type: String,
     pub source: String, // "uia" | "ocr" | "cdp"
     pub rect: ScreenRect,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub automation_id: Option<String>,
+    #[serde(default)]
+    pub is_password: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -180,6 +188,7 @@ static PS_CWD: OnceLock<Mutex<String>> = OnceLock::new();
 #[derive(Default)]
 struct UiaCache {
     hwnd: isize,
+    proc_start_time: u64,
     title: String,
     captured_at: Option<std::time::Instant>,
     elements: Vec<DesktopElement>,
@@ -368,6 +377,168 @@ pub fn check_is_elevated() -> bool {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct WindowIdentity {
+    hwnd: isize,
+    pid: u32,
+    proc_start_time: u64,
+}
+
+fn get_process_start_time(pid: u32) -> Option<u64> {
+    if pid == 0 {
+        return None;
+    }
+    unsafe {
+        let handle = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid).ok()?;
+        let mut created = FILETIME::default();
+        let mut exited = FILETIME::default();
+        let mut kernel = FILETIME::default();
+        let mut user = FILETIME::default();
+        let ok = GetProcessTimes(handle, &mut created, &mut exited, &mut kernel, &mut user).is_ok();
+        let _ = windows::Win32::Foundation::CloseHandle(handle);
+        if ok {
+            Some(((created.dwHighDateTime as u64) << 32) | (created.dwLowDateTime as u64))
+        } else {
+            None
+        }
+    }
+}
+
+fn get_window_identity(hwnd: HWND) -> Option<WindowIdentity> {
+    if hwnd.0.is_null() {
+        return None;
+    }
+    unsafe {
+        let mut pid = 0u32;
+        GetWindowThreadProcessId(hwnd, Some(&mut pid));
+        if pid == 0 {
+            return None;
+        }
+        let proc_start_time = get_process_start_time(pid).unwrap_or(0);
+        Some(WindowIdentity {
+            hwnd: hwnd.0 as isize,
+            pid,
+            proc_start_time,
+        })
+    }
+}
+
+fn token_integrity_rid(token: HANDLE) -> Option<u32> {
+    unsafe {
+        let mut needed = 0u32;
+        let _ = GetTokenInformation(token, TokenIntegrityLevel, None, 0, &mut needed);
+        if needed == 0 {
+            return None;
+        }
+        let mut buf = vec![0u8; needed as usize];
+        if GetTokenInformation(
+            token,
+            TokenIntegrityLevel,
+            Some(buf.as_mut_ptr() as *mut std::ffi::c_void),
+            needed,
+            &mut needed,
+        )
+        .is_err()
+        {
+            return None;
+        }
+        let tml = &*(buf.as_ptr() as *const TOKEN_MANDATORY_LABEL);
+        let sid = tml.Label.Sid;
+        if sid.is_invalid() {
+            return None;
+        }
+        let count_ptr = GetSidSubAuthorityCount(sid);
+        if count_ptr.is_null() || *count_ptr == 0 {
+            return None;
+        }
+        let sub_auth_ptr = GetSidSubAuthority(sid, (*count_ptr as u32) - 1);
+        if sub_auth_ptr.is_null() {
+            return None;
+        }
+        Some(*sub_auth_ptr)
+    }
+}
+
+fn current_process_integrity_rid() -> Option<u32> {
+    unsafe {
+        let mut token = HANDLE::default();
+        if OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut token).is_err() {
+            return None;
+        }
+        let rid = token_integrity_rid(token);
+        let _ = windows::Win32::Foundation::CloseHandle(token);
+        rid
+    }
+}
+
+fn process_integrity_rid(pid: u32) -> Option<u32> {
+    if pid == 0 {
+        return None;
+    }
+    unsafe {
+        let proc_handle = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid).ok()?;
+        let mut token = HANDLE::default();
+        let rid = if OpenProcessToken(proc_handle, TOKEN_QUERY, &mut token).is_ok() {
+            let r = token_integrity_rid(token);
+            let _ = windows::Win32::Foundation::CloseHandle(token);
+            r
+        } else {
+            None
+        };
+        let _ = windows::Win32::Foundation::CloseHandle(proc_handle);
+        rid
+    }
+}
+
+fn integrity_permits_input(caller_rid: Option<u32>, target_rid: Option<u32>) -> bool {
+    match (caller_rid, target_rid) {
+        (Some(caller), Some(target)) => target <= caller,
+        _ => true,
+    }
+}
+
+fn ensure_foreground_integrity_allows_input() -> Result<(), String> {
+    let hwnd = unsafe { GetForegroundWindow() };
+    if let Some(ident) = get_window_identity(hwnd) {
+        let caller = current_process_integrity_rid();
+        let target = process_integrity_rid(ident.pid);
+        if !integrity_permits_input(caller, target) {
+            return Err(
+                "Target window runs at a higher integrity level (UIPI); run JARVIS as administrator or target a non-elevated window.".to_string()
+            );
+        }
+    }
+    Ok(())
+}
+
+fn is_chromium_window(hwnd: HWND) -> bool {
+    if hwnd.0.is_null() {
+        return false;
+    }
+    unsafe {
+        let mut buf = [0u16; 128];
+        let len = GetClassNameW(hwnd, &mut buf);
+        if len <= 0 {
+            return false;
+        }
+        let cls = String::from_utf16_lossy(&buf[..len as usize]);
+        cls.starts_with("Chrome_WidgetWin_")
+    }
+}
+
+fn is_transparent_web_wrapper(
+    ct: i32,
+    name: &str,
+    automation_id: &str,
+    focusable: bool,
+) -> bool {
+    // UIA Group (50026), Custom (50025), Pane (50033)
+    matches!(ct, 50025 | 50026 | 50033)
+        && name.trim().is_empty()
+        && automation_id.trim().is_empty()
+        && !focusable
+}
+
 // ============================================================================
 // TIER 1: WIN32 WINDOW AFFINITY, KNOWN FOLDERS, & INPUT CONTROL
 // ============================================================================
@@ -421,6 +592,7 @@ pub fn shell_open(target: &str) -> Result<(), String> {
 }
 
 pub fn send_mouse_click_at(x: i32, y: i32, button: &str, double_click: bool) -> Result<(), String> {
+    ensure_foreground_integrity_allows_input()?;
     let (sw, sh) = get_screen_size();
     let norm_x = ((x.clamp(0, sw) as i64 * 65535) / sw as i64) as i32;
     let norm_y = ((y.clamp(0, sh) as i64 * 65535) / sh as i64) as i32;
@@ -487,6 +659,7 @@ pub fn send_mouse_scroll_at(x: i32, y: i32, delta: i32) -> Result<(), String> {
 }
 
 pub fn send_unicode_text(text: &str) -> Result<(), String> {
+    ensure_foreground_integrity_allows_input()?;
     let mut inputs = Vec::with_capacity(text.len() * 2);
     for ch in text.encode_utf16() {
         inputs.push(INPUT {
@@ -826,10 +999,151 @@ pub fn ensure_external_target_window() -> ActiveWindowInfo {
     info
 }
 
+fn collect_uia_element(
+    el: &IUIAutomationElement,
+    next_id: &mut usize,
+    items: &mut Vec<DesktopElement>,
+) -> Option<(i32, String, String, bool)> {
+    unsafe {
+        let ct = el.CurrentControlType().map(|c| c.0).unwrap_or(0);
+        let raw_name = el
+            .CurrentName()
+            .map(|b| b.to_string())
+            .unwrap_or_default()
+            .trim()
+            .to_string();
+        let auto_id = el
+            .CurrentAutomationId()
+            .map(|b| b.to_string())
+            .unwrap_or_default()
+            .trim()
+            .to_string();
+        let focusable = el
+            .CurrentIsKeyboardFocusable()
+            .map(|b| b.as_bool())
+            .unwrap_or(false);
+
+        let offscreen = el.CurrentIsOffscreen().map(|b| b.as_bool()).unwrap_or(true);
+        if offscreen {
+            return Some((ct, raw_name, auto_id, focusable));
+        }
+        let Ok(rect) = el.CurrentBoundingRectangle() else {
+            return Some((ct, raw_name, auto_id, focusable));
+        };
+        let w = rect.right - rect.left;
+        let h = rect.bottom - rect.top;
+        if w < 8 || h < 8 || rect.left < -10 || rect.top < -10 {
+            return Some((ct, raw_name, auto_id, focusable));
+        }
+
+        // Focus on interactive / meaningful elements (including TreeItem, RadioButton, Menu, DataItem, SplitButton, Custom)
+        let interesting = matches!(
+            ct,
+            50000 | 50002 | 50003 | 50004 | 50005 | 50007 | 50009 | 50011 | 50013 | 50019 | 50020 | 50024 | 50025 | 50029 | 50031
+        );
+        if !interesting {
+            return Some((ct, raw_name, auto_id, focusable));
+        }
+
+        let is_password = el.CurrentIsPassword().map(|b| b.as_bool()).unwrap_or(false);
+        let display_name = if !raw_name.is_empty() {
+            raw_name.clone()
+        } else if is_password {
+            "Password Field".to_string()
+        } else if !auto_id.is_empty() {
+            auto_id.clone()
+        } else {
+            return Some((ct, raw_name, auto_id, focusable));
+        };
+
+        items.push(DesktopElement {
+            id: *next_id,
+            name: display_name,
+            control_type: control_type_label(ct).to_string(),
+            source: "uia".to_string(),
+            rect: ScreenRect {
+                x: rect.left,
+                y: rect.top,
+                w,
+                h,
+            },
+            automation_id: if auto_id.is_empty() {
+                None
+            } else {
+                Some(auto_id.clone())
+            },
+            is_password,
+        });
+        *next_id += 1;
+        Some((ct, raw_name, auto_id, focusable))
+    }
+}
+
+fn walk_uia_subtree(
+    walker: &IUIAutomationTreeWalker,
+    node: &IUIAutomationElement,
+    logical_depth: usize,
+    max_depth: usize,
+    is_chromium: bool,
+    raw_visited: &mut usize,
+    max_raw: usize,
+    max_elements: usize,
+    next_id: &mut usize,
+    items: &mut Vec<DesktopElement>,
+) {
+    if *raw_visited >= max_raw || items.len() >= max_elements || logical_depth > max_depth {
+        return;
+    }
+    *raw_visited += 1;
+
+    let info = collect_uia_element(node, next_id, items);
+    if items.len() >= max_elements {
+        return;
+    }
+
+    let child_depth = match info {
+        Some((ct, ref name, ref auto_id, focusable))
+            if is_chromium && is_transparent_web_wrapper(ct, name, auto_id, focusable) =>
+        {
+            logical_depth
+        }
+        _ => logical_depth + 1,
+    };
+
+    if child_depth > max_depth {
+        return;
+    }
+
+    if let Ok(mut child) = unsafe { walker.GetFirstChildElement(node) } {
+        loop {
+            walk_uia_subtree(
+                walker,
+                &child,
+                child_depth,
+                max_depth,
+                is_chromium,
+                raw_visited,
+                max_raw,
+                max_elements,
+                next_id,
+                items,
+            );
+            if *raw_visited >= max_raw || items.len() >= max_elements {
+                break;
+            }
+            match unsafe { walker.GetNextSiblingElement(&child) } {
+                Ok(next) => child = next,
+                Err(_) => break,
+            }
+        }
+    }
+}
+
 /// Event-driven UIA scan of the current foreground window (never called per-frame).
 pub fn scan_foreground_uia(max_elements: usize) -> Result<Vec<DesktopElement>, String> {
     unsafe {
         let com_ok = CoInitializeEx(None, COINIT_APARTMENTTHREADED).is_ok();
+        let mut scanned_ident: Option<WindowIdentity> = None;
         let result = (|| -> Result<Vec<DesktopElement>, String> {
             let uia: IUIAutomation = CoCreateInstance(&CUIAutomation, None, CLSCTX_ALL)
                 .map_err(|e| format!("CoCreateInstance CUIAutomation failed: {}", e))?;
@@ -838,9 +1152,31 @@ pub fn scan_foreground_uia(max_elements: usize) -> Result<Vec<DesktopElement>, S
             if hwnd.0.is_null() {
                 return Ok(Vec::new());
             }
+            scanned_ident = get_window_identity(hwnd);
             let root: IUIAutomationElement = uia
                 .ElementFromHandle(hwnd)
                 .map_err(|e| format!("ElementFromHandle failed: {}", e))?;
+
+            let mut items = Vec::new();
+            let mut next_id = 1usize;
+            let is_chromium = is_chromium_window(hwnd);
+
+            if let Ok(walker) = uia.ControlViewWalker() {
+                let mut raw_visited = 0usize;
+                walk_uia_subtree(
+                    &walker,
+                    &root,
+                    0,
+                    24,
+                    is_chromium,
+                    &mut raw_visited,
+                    6000,
+                    max_elements,
+                    &mut next_id,
+                    &mut items,
+                );
+                return Ok(items);
+            }
 
             let true_cond = uia
                 .CreateTrueCondition()
@@ -851,60 +1187,12 @@ pub fn scan_foreground_uia(max_elements: usize) -> Result<Vec<DesktopElement>, S
                 .map_err(|e| format!("FindAll failed: {}", e))?;
 
             let count = arr.Length().unwrap_or(0).min(4000);
-            let mut items = Vec::new();
-            let mut next_id = 1usize;
-
             for i in 0..count {
                 if items.len() >= max_elements {
                     break;
                 }
                 let Ok(el) = arr.GetElement(i) else { continue };
-                let offscreen = el.CurrentIsOffscreen().map(|b| b.as_bool()).unwrap_or(true);
-                if offscreen {
-                    continue;
-                }
-                let Ok(rect) = el.CurrentBoundingRectangle() else {
-                    continue;
-                };
-                let w = rect.right - rect.left;
-                let h = rect.bottom - rect.top;
-                if w < 8 || h < 8 || rect.left < -10 || rect.top < -10 {
-                    continue;
-                }
-
-                let ct = el.CurrentControlType().map(|c| c.0).unwrap_or(0);
-                // Focus on interactive / meaningful elements (including TreeItem, RadioButton, Menu, DataItem, SplitButton, Custom)
-                let interesting = matches!(
-                    ct,
-                    50000 | 50002 | 50003 | 50004 | 50005 | 50007 | 50009 | 50011 | 50013 | 50019 | 50020 | 50024 | 50025 | 50029 | 50031
-                );
-                if !interesting {
-                    continue;
-                }
-
-                let name = el
-                    .CurrentName()
-                    .map(|b| b.to_string())
-                    .unwrap_or_default()
-                    .trim()
-                    .to_string();
-                if name.is_empty() {
-                    continue;
-                }
-
-                items.push(DesktopElement {
-                    id: next_id,
-                    name,
-                    control_type: control_type_label(ct).to_string(),
-                    source: "uia".to_string(),
-                    rect: ScreenRect {
-                        x: rect.left,
-                        y: rect.top,
-                        w,
-                        h,
-                    },
-                });
-                next_id += 1;
+                let _ = collect_uia_element(&el, &mut next_id, &mut items);
             }
             Ok(items)
         })();
@@ -914,11 +1202,13 @@ pub fn scan_foreground_uia(max_elements: usize) -> Result<Vec<DesktopElement>, S
 
         if let Ok(ref list) = result {
             let win = get_active_window_details();
+            let proc_start = scanned_ident.map(|i| i.proc_start_time).unwrap_or(0);
             if let Ok(mut guard) = elements_store().lock() {
                 *guard = list.clone();
             }
             if let Ok(mut cache) = uia_cache().lock() {
                 cache.hwnd = win.hwnd;
+                cache.proc_start_time = proc_start;
                 cache.title = win.title;
                 cache.captured_at = Some(std::time::Instant::now());
                 cache.elements = list.clone();
@@ -928,13 +1218,16 @@ pub fn scan_foreground_uia(max_elements: usize) -> Result<Vec<DesktopElement>, S
     }
 }
 
-/// Cached UIA scan: reuses recent UIA elements if the foreground window hasn't changed within 2.5s.
+/// Cached UIA scan: reuses recent UIA elements if the foreground window & process generation haven't changed within 2.5s.
 pub fn scan_foreground_uia_cached(max_elements: usize, force_refresh: bool) -> Result<Vec<DesktopElement>, String> {
     if !force_refresh {
+        let hwnd = unsafe { GetForegroundWindow() };
         let win = get_active_window_details();
+        let proc_start = get_window_identity(hwnd).map(|i| i.proc_start_time).unwrap_or(0);
         if win.hwnd != 0 {
             if let Ok(cache) = uia_cache().lock() {
                 if cache.hwnd == win.hwnd
+                    && cache.proc_start_time == proc_start
                     && cache.title == win.title
                     && !cache.elements.is_empty()
                     && cache
@@ -963,29 +1256,45 @@ fn normalize_uia_label(raw: &str) -> String {
 
 fn score_element_match(el: &DesktopElement, q_lower: &str) -> i32 {
     let name_lower = normalize_uia_label(&el.name);
-    if name_lower.is_empty() {
+    let auto_lower = el
+        .automation_id
+        .as_deref()
+        .map(normalize_uia_label)
+        .unwrap_or_default();
+    if name_lower.is_empty() && auto_lower.is_empty() {
         return 0;
     }
-    let text_score = if name_lower == q_lower {
-        100
-    } else if name_lower.starts_with(q_lower) {
-        80
-    } else if name_lower
-        .split(|c: char| !c.is_alphanumeric())
-        .any(|w| w == q_lower)
-        || name_lower.contains(&format!(" {} ", q_lower))
-    {
-        70
-    } else if name_lower.contains(q_lower) {
-        55
-    } else {
-        let q_words: Vec<&str> = q_lower.split_whitespace().collect();
-        if q_words.len() > 1 && q_words.iter().all(|w| name_lower.contains(w)) {
-            50
-        } else {
+
+    let score_text = |candidate: &str| -> i32 {
+        if candidate.is_empty() {
             return 0;
         }
+        if candidate == q_lower {
+            100
+        } else if candidate.starts_with(q_lower) {
+            80
+        } else if candidate
+            .split(|c: char| !c.is_alphanumeric())
+            .any(|w| w == q_lower)
+            || candidate.contains(&format!(" {} ", q_lower))
+        {
+            70
+        } else if candidate.contains(q_lower) {
+            55
+        } else {
+            let q_words: Vec<&str> = q_lower.split_whitespace().collect();
+            if q_words.len() > 1 && q_words.iter().all(|w| candidate.contains(w)) {
+                50
+            } else {
+                0
+            }
+        }
     };
+
+    let text_score = score_text(&name_lower).max(score_text(&auto_lower));
+    if text_score == 0 {
+        return 0;
+    }
 
     let type_bonus = match el.control_type.as_str() {
         "Hyperlink" | "TreeItem" | "Button" | "MenuItem" | "TabItem" | "ListItem" | "DataItem" | "SplitButton" | "RadioButton" => 25,
@@ -1030,11 +1339,16 @@ fn try_uia_interact_element(target_name: &str, preferred_method: Option<&str>) -
             for i in 0..count {
                 if let Ok(el) = arr.GetElement(i) {
                     let offscreen = el.CurrentIsOffscreen().map(|b| b.as_bool()).unwrap_or(false);
-                    if offscreen {
+                    let enabled = el.CurrentIsEnabled().map(|b| b.as_bool()).unwrap_or(true);
+                    if offscreen || !enabled {
                         continue;
                     }
                     let name = el.CurrentName().map(|b| b.to_string()).unwrap_or_default();
-                    if name.trim().eq_ignore_ascii_case(target_name.trim()) {
+                    let auto_id = el.CurrentAutomationId().map(|b| b.to_string()).unwrap_or_default();
+                    let t_trim = target_name.trim();
+                    if name.trim().eq_ignore_ascii_case(t_trim)
+                        || (!auto_id.trim().is_empty() && auto_id.trim().eq_ignore_ascii_case(t_trim))
+                    {
                         let try_select = || -> Option<String> {
                             if let Ok(pat) = el.GetCurrentPattern(UIA_SelectionItemPatternId) {
                                 if let Ok(sel) = pat.cast::<IUIAutomationSelectionItemPattern>() {
@@ -1095,27 +1409,59 @@ fn try_uia_interact_element(target_name: &str, preferred_method: Option<&str>) -
     }
 }
 
-/// Try native UIA InvokePattern/SelectionItemPattern by name, otherwise click live bounding rect center.
+/// Try native UIA InvokePattern/SelectionItemPattern by name/AutomationId, otherwise click live bounding rect center.
 #[tauri::command]
 pub fn click_element_by_query(query: &str, double_click: bool) -> Result<String, String> {
+    let fg_hwnd = unsafe { GetForegroundWindow() };
+    let expected_ident = get_window_identity(fg_hwnd);
+
     let cached = elements_store()
         .lock()
         .map(|g| g.clone())
         .unwrap_or_default();
 
-    let list = if cached.is_empty() {
-        scan_foreground_uia(200).unwrap_or_default()
+    let mut matched = if !cached.is_empty() {
+        find_best_matching_element(&cached, query)
     } else {
-        cached
+        None
     };
 
-    if let Some(el) = find_best_matching_element(&list, query) {
+    // Bounded auto-wait poll (up to ~450ms) when element isn't in cache yet (e.g., newly opened dialog/menu).
+    if matched.is_none() {
+        for attempt in 0..4 {
+            let fresh = scan_foreground_uia(250).unwrap_or_default();
+            if let Some(found) = find_best_matching_element(&fresh, query) {
+                matched = Some(found);
+                break;
+            }
+            if attempt < 3 {
+                std::thread::sleep(std::time::Duration::from_millis(150));
+            }
+        }
+    }
+
+    if let Some(el) = matched {
         let cx = el.rect.x + el.rect.w / 2;
         let cy = el.rect.y + el.rect.h / 2;
 
         if !double_click && el.source == "uia" {
-            if let Ok(Some(method)) = try_uia_interact_element(&el.name, None) {
+            let lookup_key = el.automation_id.as_deref().unwrap_or(&el.name);
+            if let Ok(Some(method)) = try_uia_interact_element(lookup_key, None)
+                .or_else(|_| try_uia_interact_element(&el.name, None))
+            {
                 return Ok(format!("Activated '{}' (#{}) via {}.", el.name, el.id, method));
+            }
+        }
+
+        // Corroborate window identity before physical coordinate fallback.
+        let now_hwnd = unsafe { GetForegroundWindow() };
+        let now_ident = get_window_identity(now_hwnd);
+        if let (Some(exp), Some(cur)) = (expected_ident, now_ident) {
+            if exp != cur || !unsafe { IsWindowVisible(now_hwnd).as_bool() } {
+                return Err(format!(
+                    "Target window changed or closed before clicking '{}' (stale window identity).",
+                    el.name
+                ));
             }
         }
 
@@ -1326,6 +1672,8 @@ pub fn run_native_ocr_on_screen() -> Result<(String, Vec<DesktopElement>), Strin
                             w: max_x - min_x,
                             h: max_y - min_y,
                         },
+                        automation_id: None,
+                        is_password: false,
                     });
                     next_id += 1;
                 }
@@ -2791,6 +3139,8 @@ mod tests {
                 control_type: "Text".to_string(),
                 source: "uia".to_string(),
                 rect: ScreenRect { x: 10, y: 10, w: 50, h: 20 },
+                automation_id: None,
+                is_password: false,
             },
             DesktopElement {
                 id: 2,
@@ -2798,6 +3148,8 @@ mod tests {
                 control_type: "TreeItem".to_string(),
                 source: "uia".to_string(),
                 rect: ScreenRect { x: 10, y: 40, w: 120, h: 24 },
+                automation_id: None,
+                is_password: false,
             },
         ];
         let best = find_best_matching_element(&elements, "sent items").expect("Should match Sent Items");
@@ -2810,6 +3162,8 @@ mod tests {
                 control_type: "Button".to_string(),
                 source: "uia".to_string(),
                 rect: ScreenRect { x: 10, y: 10, w: 80, h: 28 },
+                automation_id: None,
+                is_password: false,
             },
             DesktopElement {
                 id: 2,
@@ -2817,9 +3171,39 @@ mod tests {
                 control_type: "Button".to_string(),
                 source: "uia".to_string(),
                 rect: ScreenRect { x: 100, y: 10, w: 80, h: 28 },
+                automation_id: None,
+                is_password: false,
             },
         ];
         assert_eq!(find_best_matching_element(&wizard_btns, "next").unwrap().id, 1);
         assert_eq!(find_best_matching_element(&wizard_btns, "finish").unwrap().id, 2);
+    }
+
+    #[test]
+    fn test_option_a_uia_safeguards() {
+        assert!(is_transparent_web_wrapper(50026, "", "", false));
+        assert!(is_transparent_web_wrapper(50033, "   ", "", false));
+        assert!(!is_transparent_web_wrapper(50026, "Toolbar", "", false));
+        assert!(!is_transparent_web_wrapper(50026, "", "nav-pane", false));
+        assert!(!is_transparent_web_wrapper(50026, "", "", true));
+        assert!(!is_transparent_web_wrapper(50000, "", "", false));
+
+        assert!(integrity_permits_input(Some(0x2000), Some(0x2000)));
+        assert!(integrity_permits_input(Some(0x3000), Some(0x2000)));
+        assert!(!integrity_permits_input(Some(0x2000), Some(0x3000)));
+        assert!(integrity_permits_input(None, Some(0x3000)));
+
+        let auto_id_el = vec![DesktopElement {
+            id: 7,
+            name: String::new(),
+            control_type: "Button".to_string(),
+            source: "uia".to_string(),
+            rect: ScreenRect { x: 0, y: 0, w: 40, h: 20 },
+            automation_id: Some("submit-order-btn".to_string()),
+            is_password: false,
+        }];
+        let matched = find_best_matching_element(&auto_id_el, "submit-order-btn")
+            .expect("Should match by AutomationId");
+        assert_eq!(matched.id, 7);
     }
 }
