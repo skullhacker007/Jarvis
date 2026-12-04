@@ -56,16 +56,24 @@ def test_mode_router():
         print(f"PASS: Mode Router ({len(cases)} cases + JSONL logging)")
 
 
+def _auth_headers() -> dict:
+    from core.local_auth import get_local_auth_token
+
+    return {"Authorization": f"Bearer {get_local_auth_token()}"}
+
+
 def _http_get(url: str, timeout: float = 10.0):
-    with urllib.request.urlopen(url, timeout=timeout) as resp:
+    req = urllib.request.Request(url, headers=_auth_headers())
+    with urllib.request.urlopen(req, timeout=timeout) as resp:
         return resp.status, dict(resp.headers), resp.read()
 
 
 def _http_post_json(url: str, payload: dict, timeout: float = 20.0):
+    headers = {"Content-Type": "application/json", **_auth_headers()}
     req = urllib.request.Request(
         url,
         data=json.dumps(payload).encode("utf-8"),
-        headers={"Content-Type": "application/json"},
+        headers=headers,
         method="POST",
     )
     with urllib.request.urlopen(req, timeout=timeout) as resp:
