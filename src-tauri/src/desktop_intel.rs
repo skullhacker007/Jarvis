@@ -63,8 +63,9 @@ use windows::Win32::UI::Shell::{
 use windows::Win32::UI::WindowsAndMessaging::{
     DispatchMessageW, EVENT_OBJECT_FOCUS, EVENT_SYSTEM_FOREGROUND, GetForegroundWindow,
     GetSystemMetrics, GetWindowTextW, IsZoomed, MSG, PM_REMOVE, PeekMessageW, PostMessageW,
-    SM_CXSCREEN, SM_CYSCREEN, SW_MAXIMIZE, SW_SHOWNORMAL, SetCursorPos, SetWindowDisplayAffinity,
-    ShowWindow, TranslateMessage, WDA_EXCLUDEFROMCAPTURE, WINEVENT_OUTOFCONTEXT, WM_CLOSE,
+    SM_CXSCREEN, SM_CYSCREEN, SW_MAXIMIZE, SW_MINIMIZE, SW_SHOWNORMAL, SetCursorPos,
+    SetWindowDisplayAffinity, ShowWindow, TranslateMessage, WDA_EXCLUDEFROMCAPTURE,
+    WINEVENT_OUTOFCONTEXT, WM_CLOSE,
 };
 use windows::core::{Interface, PCWSTR};
 
@@ -172,8 +173,84 @@ static EVENT_HOOK_RUNNING: AtomicBool = AtomicBool::new(false);
 static SELECTED_MONITOR_INDEX: AtomicUsize = AtomicUsize::new(0);
 static LATEST_ELEMENTS: OnceLock<Arc<Mutex<Vec<DesktopElement>>>> = OnceLock::new();
 static LATEST_FRAME_B64: OnceLock<Arc<Mutex<Option<String>>>> = OnceLock::new();
+static LATEST_FRAME_TS: OnceLock<Mutex<Option<std::time::Instant>>> = OnceLock::new();
 static EVENT_APP_HANDLE: OnceLock<Mutex<Option<AppHandle>>> = OnceLock::new();
 static PS_CWD: OnceLock<Mutex<String>> = OnceLock::new();
+
+#[derive(Default)]
+struct UiaCache {
+    hwnd: isize,
+    title: String,
+    captured_at: Option<std::time::Instant>,
+    elements: Vec<DesktopElement>,
+}
+
+#[derive(Default)]
+struct OcrCache {
+    hwnd: isize,
+    title: String,
+    captured_at: Option<std::time::Instant>,
+    full_text: String,
+    elements: Vec<DesktopElement>,
+}
+
+static UIA_CACHE: OnceLock<Mutex<UiaCache>> = OnceLock::new();
+static OCR_CACHE: OnceLock<Mutex<OcrCache>> = OnceLock::new();
+
+fn uia_cache() -> &'static Mutex<UiaCache> {
+    UIA_CACHE.get_or_init(|| Mutex::new(UiaCache::default()))
+}
+
+fn ocr_cache() -> &'static Mutex<OcrCache> {
+    OCR_CACHE.get_or_init(|| Mutex::new(OcrCache::default()))
+}
+
+fn frame_ts_store() -> &'static Mutex<Option<std::time::Instant>> {
+    LATEST_FRAME_TS.get_or_init(|| Mutex::new(None))
+}
+
+pub fn invalidate_ui_caches() {
+    if let Ok(mut u) = uia_cache().lock() {
+        u.captured_at = None;
+    }
+    if let Ok(mut o) = ocr_cache().lock() {
+        o.captured_at = None;
+    }
+}
+
+pub fn get_cached_frame_if_fresh(max_age_ms: u64) -> Option<String> {
+    let fresh = frame_ts_store()
+        .lock()
+        .ok()
+        .and_then(|g| *g)
+        .map(|ts| ts.elapsed().as_millis() <= max_age_ms as u128)
+        .unwrap_or(false);
+    if !fresh {
+        return None;
+    }
+    frame_store().lock().ok().and_then(|g| g.clone())
+}
+
+pub fn get_cached_ui_labels(max_labels: usize) -> Vec<String> {
+    let mut seen = std::collections::HashSet::new();
+    let mut out = Vec::new();
+    if let Ok(guard) = elements_store().lock() {
+        for el in guard.iter() {
+            let trimmed = el.name.trim();
+            if trimmed.is_empty() {
+                continue;
+            }
+            let short: String = trimmed.chars().take(60).collect();
+            if seen.insert(short.to_lowercase()) {
+                out.push(short);
+                if out.len() >= max_labels {
+                    break;
+                }
+            }
+        }
+    }
+    out
+}
 
 fn ps_cwd_store() -> &'static Mutex<String> {
     PS_CWD.get_or_init(|| {
@@ -836,12 +913,41 @@ pub fn scan_foreground_uia(max_elements: usize) -> Result<Vec<DesktopElement>, S
         }
 
         if let Ok(ref list) = result {
+            let win = get_active_window_details();
             if let Ok(mut guard) = elements_store().lock() {
                 *guard = list.clone();
+            }
+            if let Ok(mut cache) = uia_cache().lock() {
+                cache.hwnd = win.hwnd;
+                cache.title = win.title;
+                cache.captured_at = Some(std::time::Instant::now());
+                cache.elements = list.clone();
             }
         }
         result
     }
+}
+
+/// Cached UIA scan: reuses recent UIA elements if the foreground window hasn't changed within 2.5s.
+pub fn scan_foreground_uia_cached(max_elements: usize, force_refresh: bool) -> Result<Vec<DesktopElement>, String> {
+    if !force_refresh {
+        let win = get_active_window_details();
+        if win.hwnd != 0 {
+            if let Ok(cache) = uia_cache().lock() {
+                if cache.hwnd == win.hwnd
+                    && cache.title == win.title
+                    && !cache.elements.is_empty()
+                    && cache
+                        .captured_at
+                        .map(|t| t.elapsed().as_millis() < 2500)
+                        .unwrap_or(false)
+                {
+                    return Ok(cache.elements.iter().take(max_elements).cloned().collect());
+                }
+            }
+        }
+    }
+    scan_foreground_uia(max_elements)
 }
 
 fn normalize_uia_label(raw: &str) -> String {
@@ -1227,7 +1333,38 @@ pub fn run_native_ocr_on_screen() -> Result<(String, Vec<DesktopElement>), Strin
         }
     }
 
+    let win = get_active_window_details();
+    if let Ok(mut cache) = ocr_cache().lock() {
+        cache.hwnd = win.hwnd;
+        cache.title = win.title;
+        cache.captured_at = Some(std::time::Instant::now());
+        cache.full_text = full_text.clone();
+        cache.elements = elements.clone();
+    }
+
     Ok((full_text, elements))
+}
+
+/// Cached Windows Native OCR: avoids redundant full-screen captures when the active window is unchanged within 2.5s.
+pub fn run_native_ocr_cached(force_refresh: bool) -> Result<(String, Vec<DesktopElement>), String> {
+    if !force_refresh {
+        let win = get_active_window_details();
+        if win.hwnd != 0 {
+            if let Ok(cache) = ocr_cache().lock() {
+                if cache.hwnd == win.hwnd
+                    && cache.title == win.title
+                    && !cache.full_text.is_empty()
+                    && cache
+                        .captured_at
+                        .map(|t| t.elapsed().as_millis() < 2500)
+                        .unwrap_or(false)
+                {
+                    return Ok((cache.full_text.clone(), cache.elements.clone()));
+                }
+            }
+        }
+    }
+    run_native_ocr_on_screen()
 }
 
 // ============================================================================
@@ -1476,6 +1613,9 @@ pub fn start_mirror_loop(app: AppHandle) {
                 {
                     if let Ok(mut guard) = frame_store().lock() {
                         *guard = Some(jpeg_b64.clone());
+                    }
+                    if let Ok(mut ts) = frame_ts_store().lock() {
+                        *ts = Some(std::time::Instant::now());
                     }
                     let _ = app.emit(
                         "desktop-frame",
@@ -1863,6 +2003,57 @@ pub async fn desktop_smart_command(
         });
     }
 
+    if lower.contains("minimize this window") || lower == "minimize window" || lower == "minimize" {
+        let mut info = get_active_window_details();
+        if info.title.eq_ignore_ascii_case("JARVIS") || info.hwnd == 0 {
+            let _ = crate::win32_system_agent::restore_external_focus(None);
+            std::thread::sleep(std::time::Duration::from_millis(60));
+            info = get_active_window_details();
+        }
+        if info.hwnd != 0 && !info.title.eq_ignore_ascii_case("JARVIS") {
+            let hwnd = HWND(info.hwnd as _);
+            unsafe {
+                let _ = ShowWindow(hwnd, SW_MINIMIZE);
+            }
+            invalidate_ui_caches();
+            return Ok(SmartCommandResult {
+                handled: true,
+                tier: "Tier 1 (Win32 Window)".to_string(),
+                message: format!("Minimized '{}'.", info.title),
+                elements: Vec::new(),
+                needs_ai_vision: false,
+                screen_summary: String::new(),
+                frame_b64: None,
+            });
+        }
+        return Ok(SmartCommandResult {
+            handled: false,
+            tier: "Tier 1 (Win32 Window)".to_string(),
+            message: "No external window active to minimize.".to_string(),
+            elements: Vec::new(),
+            needs_ai_vision: false,
+            screen_summary: String::new(),
+            frame_b64: None,
+        });
+    }
+
+    if lower == "scroll down" || lower == "scroll up" {
+        let _ = ensure_external_target_window();
+        let (sw, sh) = get_screen_size();
+        let delta = if lower == "scroll up" { 360 } else { -360 };
+        send_mouse_scroll_at(sw / 2, sh / 2, delta)?;
+        invalidate_ui_caches();
+        return Ok(SmartCommandResult {
+            handled: true,
+            tier: "Tier 1 (Win32 Scroll)".to_string(),
+            message: format!("Scrolled {}.", if delta > 0 { "up" } else { "down" }),
+            elements: Vec::new(),
+            needs_ai_vision: false,
+            screen_summary: String::new(),
+            frame_b64: None,
+        });
+    }
+
     if lower.contains("close this application") || lower.contains("close this window") || lower == "close app" {
         let mut info = get_active_window_details();
         if info.title.eq_ignore_ascii_case("JARVIS") || info.hwnd == 0 {
@@ -1917,10 +2108,26 @@ pub async fn desktop_smart_command(
         });
     }
 
-    // TIER 2: UIA Element Scan + CDP Check for "read my screen"
+    // TIER 2: Smart-routed Browser DOM (Playwright) / UIA Element Scan + CDP Check for "read my screen"
     if lower.contains("read my screen") || lower.contains("what is on my screen") || lower.contains("read screen") {
         let win = ensure_external_target_window();
-        let uia_els = scan_foreground_uia(80).unwrap_or_default();
+        let win_lower = win.title.to_lowercase();
+        if (win_lower.contains("chromium") || win_lower.contains("chrome"))
+            && crate::playwright_bridge::is_running_fast()
+        {
+            if let Ok(dom_summary) = crate::playwright_bridge::execute_action("browser_read", "") {
+                return Ok(SmartCommandResult {
+                    handled: true,
+                    tier: "Tier 2 (Playwright DOM)".to_string(),
+                    message: dom_summary.chars().take(500).collect(),
+                    elements: Vec::new(),
+                    needs_ai_vision: false,
+                    screen_summary: dom_summary,
+                    frame_b64: None,
+                });
+            }
+        }
+        let uia_els = scan_foreground_uia_cached(80, false).unwrap_or_default();
         let cdp_tabs = query_browser_cdp().await.unwrap_or_default();
 
         if !uia_els.is_empty() || !cdp_tabs.is_empty() {
@@ -1959,8 +2166,8 @@ pub async fn desktop_smart_command(
             });
         }
 
-        // TIER 3: Fallback to Windows Native OCR
-        if let Ok((ocr_text, ocr_els)) = run_native_ocr_on_screen() {
+        // TIER 3: Fallback to Windows Native OCR (cached)
+        if let Ok((ocr_text, ocr_els)) = run_native_ocr_cached(false) {
             if !ocr_text.trim().is_empty() {
                 let snippet: String = ocr_text.chars().take(360).collect();
                 if let Ok(mut guard) = elements_store().lock() {
@@ -2176,8 +2383,25 @@ pub async fn desktop_smart_command(
     if lower.starts_with("type ") {
         let text_to_type = cmd[5..].trim();
         if !text_to_type.is_empty() {
-            let _ = ensure_external_target_window();
+            let win = ensure_external_target_window();
+            let win_lower = win.title.to_lowercase();
+            if (win_lower.contains("chromium") || win_lower.contains("chrome"))
+                && crate::playwright_bridge::is_running_fast()
+            {
+                if let Ok(msg) = crate::playwright_bridge::execute_action("browser_type", text_to_type) {
+                    return Ok(SmartCommandResult {
+                        handled: true,
+                        tier: "Tier 2 (Playwright DOM)".to_string(),
+                        message: msg,
+                        elements: Vec::new(),
+                        needs_ai_vision: false,
+                        screen_summary: String::new(),
+                        frame_b64: None,
+                    });
+                }
+            }
             send_unicode_text(text_to_type)?;
+            invalidate_ui_caches();
             return Ok(SmartCommandResult {
                 handled: true,
                 tier: "Tier 1 (Win32 Text Input)".to_string(),
@@ -2264,23 +2488,52 @@ pub async fn desktop_smart_command(
         }
 
         let win_before = ensure_external_target_window();
-        let app_key = normalize_app_key(&win_before.title);
-        let intent_key = normalize_intent_key(&target);
-        let pre_els = scan_foreground_uia(500).unwrap_or_default();
-        let pre_sig: Vec<String> = pre_els.iter().take(15).map(|e| e.name.clone()).collect();
+        let win_lower = win_before.title.to_lowercase();
         let click_btn = if is_right_click { "right" } else { "left" };
         let use_double_click = is_open_file || is_double_click;
 
-        // Helper closure to execute and verify an element interaction
+        // Smart Routing: If Playwright Chromium is active in foreground, try DOM click first for click/select
+        if !use_double_click
+            && !is_right_click
+            && (lower.starts_with("click ") || lower.starts_with("select "))
+            && (win_lower.contains("chromium") || win_lower.contains("chrome"))
+            && crate::playwright_bridge::is_running_fast()
+        {
+            if let Ok(msg) = crate::playwright_bridge::execute_action("browser_click", &target) {
+                invalidate_ui_caches();
+                return Ok(SmartCommandResult {
+                    handled: true,
+                    tier: "Tier 2 (Playwright DOM)".to_string(),
+                    message: msg,
+                    elements: Vec::new(),
+                    needs_ai_vision: false,
+                    screen_summary: win_before.title,
+                    frame_b64: None,
+                });
+            }
+        }
+
+        let app_key = normalize_app_key(&win_before.title);
+        let intent_key = normalize_intent_key(&target);
+        let pre_els = scan_foreground_uia_cached(500, false).unwrap_or_default();
+        let pre_sig: Vec<String> = pre_els.iter().take(15).map(|e| e.name.clone()).collect();
+
+        // Helper closure to execute and verify an element interaction efficiently
         let verify_post_action = |pattern_ok: bool| -> (bool, String) {
-            std::thread::sleep(std::time::Duration::from_millis(220));
+            invalidate_ui_caches();
+            if pattern_ok {
+                let win_after = get_active_window_details();
+                return (true, win_after.title);
+            }
+            std::thread::sleep(std::time::Duration::from_millis(80));
             let win_after = get_active_window_details();
-            let post_els = scan_foreground_uia(40).unwrap_or_default();
+            if !win_after.title.is_empty() && win_after.title != win_before.title {
+                return (true, win_after.title);
+            }
+            let post_els = scan_foreground_uia(25).unwrap_or_default();
             let post_sig: Vec<String> = post_els.iter().take(15).map(|e| e.name.clone()).collect();
-            let title_changed = !win_after.title.is_empty() && win_after.title != win_before.title;
             let ui_changed = post_sig != pre_sig;
-            let verified = title_changed || ui_changed || pattern_ok;
-            (verified, win_after.title)
+            (ui_changed, win_after.title)
         };
 
         // Tier 1: Learned Action Memory (dynamic element lookup, never fixed coordinates)
@@ -2360,8 +2613,8 @@ pub async fn desktop_smart_command(
             }
         }
 
-        // Tier 3: Windows Native OCR Fallback + Verification
-        if let Ok((_, ocr_els)) = run_native_ocr_on_screen() {
+        // Tier 3: Windows Native OCR Fallback (cached) + Verification
+        if let Ok((_, ocr_els)) = run_native_ocr_cached(false) {
             if let Ok(mut guard) = elements_store().lock() {
                 *guard = ocr_els.clone();
             }

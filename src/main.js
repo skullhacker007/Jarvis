@@ -7485,7 +7485,7 @@ const NaviDesktopIntelligence = (() => {
       return false;
     }
     return (
-      /^(?:(?:run\s+)?powershell\s+.+|ps\s+.+|go\s+to\s+.+|navigate\s+to\s+.+|select\s+.+|open\s+.+|launch\s+browser|read\s+(?:my\s+)?screen|what\s+is\s+on\s+my\s+screen|scan\s+(?:my\s+)?screen|click\s+.+|double[\s-]+click\s+.+|right[\s-]+click\s+.+|check\s+.+|uncheck\s+.+|uninstall\s+.+|remove\s+.+|change\s+.+|repair\s+.+|press\s+.+|type\s+.+|switch\s+window|next\s+window|maximize\s+(?:this\s+)?window|close\s+(?:this\s+)?(?:application|window|app))$/i.test(
+      /^(?:(?:run\s+)?powershell\s+.+|ps\s+.+|go\s+to\s+.+|navigate\s+to\s+.+|select\s+.+|open\s+.+|launch\s+browser|read\s+(?:my\s+)?screen|what\s+is\s+on\s+my\s+screen|scan\s+(?:my\s+)?screen|click\s+.+|double[\s-]+click\s+.+|right[\s-]+click\s+.+|check\s+.+|uncheck\s+.+|uninstall\s+.+|remove\s+.+|change\s+.+|repair\s+.+|press\s+.+|type\s+.+|scroll\s+(?:up|down)|switch\s+window|next\s+window|maximize\s+(?:this\s+)?window|minimize\s+(?:this\s+)?window|minimize|close\s+(?:this\s+)?(?:application|window|app))$/i.test(
         t
       )
     );

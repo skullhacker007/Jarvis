@@ -16,6 +16,7 @@ class PlaywrightController:
         self._pages = []
         self._active_idx = 0
         self._lock = asyncio.Lock()
+        self._dom_cache = {}  # url -> {"title": str, "sig": str, "content": str, "ts": float}
 
     async def ensure_browser(self):
         if self._context is not None:
@@ -113,25 +114,45 @@ class PlaywrightController:
                 sel = selector or target
                 if not sel:
                     return {"ok": False, "error": "Missing selector or text"}
-                try:
-                    await page.locator(sel).first.click(timeout=5000)
-                except Exception:
-                    await page.get_by_text(sel, exact=False).first.click(timeout=5000)
+                is_css_or_xpath = any(ch in sel for ch in ("#", ".", "[", ">", ":", "=", "/"))
+                if is_css_or_xpath:
+                    try:
+                        await page.locator(sel).first.click(timeout=2500)
+                    except Exception:
+                        await page.get_by_text(sel, exact=False).first.click(timeout=2500)
+                else:
+                    try:
+                        await page.get_by_text(sel, exact=False).first.click(timeout=2000)
+                    except Exception:
+                        await page.locator(sel).first.click(timeout=2000)
+                self._dom_cache.pop(page.url, None)
                 return {"ok": True, "message": f"Clicked '{sel}'."}
 
             if action in ("browser_type", "type"):
                 sel = selector
                 val = text or target
                 if sel:
-                    await page.locator(sel).first.fill(val, timeout=5000)
+                    await page.locator(sel).first.fill(val, timeout=3000)
                 else:
                     await page.keyboard.type(val)
+                self._dom_cache.pop(page.url, None)
                 return {"ok": True, "message": f"Typed into '{sel or 'focused element'}'."}
 
             if action in ("browser_read", "read", "get_content"):
+                import time as _time
                 title = await page.title()
-                body_text = await page.evaluate("() => document.body ? document.body.innerText.slice(0, 2000) : ''")
-                return {"ok": True, "url": page.url, "title": title, "content": body_text}
+                url = page.url
+                sig = await page.evaluate(
+                    "() => document.body ? `${document.body.innerText.length}:${document.body.childElementCount}` : '0:0'"
+                )
+                cached = self._dom_cache.get(url)
+                if cached and cached["sig"] == sig and (_time.monotonic() - cached["ts"]) < 3.0:
+                    return {"ok": True, "url": url, "title": cached["title"], "content": cached["content"], "cached": True}
+                body_text = await page.evaluate(
+                    "() => document.body ? document.body.innerText.replace(/\\s+/g, ' ').trim().slice(0, 1600) : ''"
+                )
+                self._dom_cache[url] = {"title": title, "sig": sig, "content": body_text, "ts": _time.monotonic()}
+                return {"ok": True, "url": url, "title": title, "content": body_text, "cached": False}
 
             return {"ok": False, "error": f"Unknown browser action: {action}"}
 

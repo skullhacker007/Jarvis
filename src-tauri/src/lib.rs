@@ -765,6 +765,21 @@ pub mod local_file_search {
 pub mod playwright_bridge {
     use super::*;
 
+    /// Fast non-spawning health check to see if Playwright service is already active.
+    pub fn is_running_fast() -> bool {
+        let Ok(client) = reqwest::blocking::Client::builder()
+            .timeout(Duration::from_millis(150))
+            .build()
+        else {
+            return false;
+        };
+        client
+            .get("http://127.0.0.1:5006/health")
+            .send()
+            .map(|r| r.status().is_success())
+            .unwrap_or(false)
+    }
+
     pub fn ensure_service_running() -> bool {
         let client = match reqwest::blocking::Client::builder()
             .timeout(Duration::from_millis(500))
@@ -7662,21 +7677,37 @@ async fn handle_screen_vision(
     use base64::Engine;
 
     let foreground = get_foreground_window_title();
+    let cached_labels = desktop_intel::get_cached_ui_labels(20);
     #[cfg(windows)]
-    let ui_elements = win32_system_agent::get_foreground_ui_elements();
+    let ui_elements: Vec<String> = if !cached_labels.is_empty() {
+        cached_labels
+    } else {
+        win32_system_agent::get_foreground_ui_elements()
+            .into_iter()
+            .take(20)
+            .map(|s| s.chars().take(60).collect())
+            .collect()
+    };
     #[cfg(not(windows))]
-    let ui_elements: Vec<String> = Vec::new();
-    #[cfg(windows)]
-    let screen = win32_system_agent::capture_screen_ram();
-    #[cfg(not(windows))]
-    let screen: Option<Vec<u8>> = None;
+    let ui_elements: Vec<String> = cached_labels;
+
+    // Reuse a fresh (<1.5s) cached frame from Desktop Intel before capturing a new screenshot.
+    let cached_b64 = desktop_intel::get_cached_frame_if_fresh(1500);
+    let image_b64 = if cached_b64.is_some() {
+        cached_b64
+    } else {
+        #[cfg(windows)]
+        let screen = win32_system_agent::capture_screen_ram();
+        #[cfg(not(windows))]
+        let screen: Option<Vec<u8>> = None;
+        screen.map(|bytes| base64::engine::general_purpose::STANDARD.encode(bytes))
+    };
 
     let ui_summary = if ui_elements.is_empty() {
         String::new()
     } else {
-        format!("\nDetected UI elements: {}", ui_elements.join(", "))
+        format!("\nRelevant UI elements: {}", ui_elements.join(", "))
     };
-    let image_b64 = screen.map(|bytes| base64::engine::general_purpose::STANDARD.encode(bytes));
     let user_prompt = format!(
         "Foreground window: {}. User request: {}. Use the attached screen image when available.{}",
         foreground, prompt, ui_summary
