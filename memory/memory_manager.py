@@ -386,6 +386,7 @@ class MemoryManager:
             ("source_id", "TEXT"),
             ("content_hash", "TEXT"),
             ("status", "TEXT DEFAULT 'active'"),
+            ("expires_at", "REAL"),
         ]
         for col, col_def in migrations:
             if col not in existing_cols:
@@ -687,6 +688,7 @@ class MemoryManager:
         risk_level: str | None = None,
         source_id: str | None = None,
         status: str = "active",
+        ttl_seconds: float | None = None,
     ) -> dict[str, Any]:
         """
         Store an entry in one of the 5 stores with mandatory safeguards.
@@ -779,13 +781,19 @@ class MemoryManager:
                     }
 
                 entry_id = f"{store_norm[:3]}_{uuid.uuid4().hex[:12]}"
+                protected_cat = (effective_category or "").strip().lower() in {"explicit_fact", "project_decision", "decision"}
+                expires_at = (
+                    (now + float(ttl_seconds))
+                    if (ttl_seconds is not None and store_norm not in {"explicit", "project"} and not protected_cat)
+                    else None
+                )
                 conn.execute(
                     """
                     INSERT INTO memories(
                         id, store, category, content, embedding, embedding_model, embedding_dim,
-                        source_id, content_hash, status, risk_level, confirmed, version, created_at, updated_at, deleted_at
+                        source_id, content_hash, status, risk_level, confirmed, version, created_at, updated_at, deleted_at, expires_at
                     )
-                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?, NULL)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?, NULL, ?)
                     """,
                     (
                         entry_id,
@@ -802,6 +810,7 @@ class MemoryManager:
                         1 if confirmed else 0,
                         now,
                         now,
+                        expires_at,
                     ),
                 )
                 conn.execute(
@@ -1057,17 +1066,86 @@ class MemoryManager:
             try:
                 if store and store in PERSISTENT_STORES:
                     rows = conn.execute(
-                        "SELECT id, store, category, content, risk_level, confirmed, version, created_at, updated_at FROM memories WHERE deleted_at IS NULL AND store = ? ORDER BY updated_at DESC LIMIT ?",
+                        "SELECT id, store, category, content, status, risk_level, confirmed, version, created_at, updated_at, expires_at FROM memories WHERE deleted_at IS NULL AND store = ? ORDER BY updated_at DESC LIMIT ?",
                         (store, limit),
                     ).fetchall()
                 else:
                     rows = conn.execute(
-                        "SELECT id, store, category, content, risk_level, confirmed, version, created_at, updated_at FROM memories WHERE deleted_at IS NULL ORDER BY updated_at DESC LIMIT ?",
+                        "SELECT id, store, category, content, status, risk_level, confirmed, version, created_at, updated_at, expires_at FROM memories WHERE deleted_at IS NULL ORDER BY updated_at DESC LIMIT ?",
                         (limit,),
                     ).fetchall()
                 return [dict(r) for r in rows]
             finally:
                 conn.close()
+
+    def expire_temporary_memories(self, now: float | None = None) -> int:
+        """Expire temporary items whose TTL elapsed; never expire explicit facts or project decisions."""
+        ts = time.time() if now is None else float(now)
+        with self._lock:
+            conn = self._connect()
+            try:
+                rows = conn.execute(
+                    """
+                    SELECT id FROM memories
+                    WHERE deleted_at IS NULL
+                      AND expires_at IS NOT NULL
+                      AND expires_at <= ?
+                      AND store NOT IN ('explicit', 'project')
+                      AND LOWER(COALESCE(category, '')) NOT IN ('explicit_fact', 'project_decision', 'decision')
+                    """,
+                    (ts,),
+                ).fetchall()
+                ids = [str(r["id"]) for r in rows]
+                if not ids:
+                    return 0
+                placeholders = ",".join("?" for _ in ids)
+                conn.execute(f"UPDATE memories SET deleted_at = ?, updated_at = ? WHERE id IN ({placeholders})", [ts, ts, *ids])
+                conn.execute(f"DELETE FROM memories_fts WHERE id IN ({placeholders})", ids)
+                conn.commit()
+                return len(ids)
+            finally:
+                conn.close()
+
+    def supersede_memory(self, old_id: str, new_content: str, category: str | None = None) -> dict[str, Any]:
+        """Resolve conflicting memory by superseding old_id and storing the updated active entry."""
+        with self._lock:
+            conn = self._connect()
+            try:
+                row = conn.execute(
+                    "SELECT store, category, risk_level, confirmed FROM memories WHERE id = ? AND deleted_at IS NULL",
+                    (old_id,),
+                ).fetchone()
+                if not row:
+                    return {"ok": False, "error": "Original memory not found"}
+                now = time.time()
+                conn.execute(
+                    "UPDATE memories SET status = 'superseded', updated_at = ? WHERE id = ?",
+                    (now, old_id),
+                )
+                conn.execute("DELETE FROM memories_fts WHERE id = ?", (old_id,))
+                conn.commit()
+            finally:
+                conn.close()
+        return self.store(
+            store=row["store"],
+            content=new_content,
+            category=category or row["category"],
+            confirmed=bool(row["confirmed"]),
+            risk_level=row["risk_level"],
+        )
+
+    def summarize_memories(self, store: str | None = None, limit: int = 10) -> dict[str, Any]:
+        """Return a concise summary of active (non-superseded) memories."""
+        items = [
+            m for m in self.list_memories(store=store, limit=limit)
+            if str(m.get("status", "active")) == "active"
+        ]
+        summary_lines = [f"- [{m['store']}] {m['content'][:120]}" for m in items]
+        return {
+            "count": len(items),
+            "summary": "\n".join(summary_lines),
+            "items": items,
+        }
 
     def health(self) -> dict[str, Any]:
         with self._lock:
