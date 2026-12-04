@@ -127,7 +127,7 @@ class Config:
     ENABLE_CARTESIA = _cfg("JARVIS_ENABLE_CARTESIA", "false").lower() in ("1", "true", "yes")
     DEFAULT_LOCAL_LLM = _cfg("JARVIS_DEFAULT_LOCAL_LLM", "llama3.2:3b")
     DEFAULT_LOCAL_STT = _cfg("JARVIS_DEFAULT_LOCAL_STT", "base.en")
-    DEFAULT_LOCAL_TTS = _cfg("JARVIS_DEFAULT_LOCAL_TTS", "kokoro")
+    DEFAULT_LOCAL_TTS = _cfg("JARVIS_DEFAULT_LOCAL_TTS", "piper")
 
     # Optional / legacy subsystems disabled by default (Phase 6)
     ENABLE_SPECULATIVE = _cfg("JARVIS_ENABLE_SPECULATIVE", "false").lower() in ("1", "true", "yes")

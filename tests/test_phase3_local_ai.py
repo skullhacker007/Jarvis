@@ -33,8 +33,12 @@ class TestPhase3LocalAI(unittest.TestCase):
         self.assertEqual(stt.provider, "faster-whisper")
         self.assertIsNone(stt.fallback_provider)
 
-        self.assertEqual(tts.provider, "kokoro")
-        self.assertEqual(tts.fallback_provider, "piper")
+        self.assertEqual(tts.provider, "piper")
+        self.assertEqual(tts.fallback_provider, "kokoro")
+
+        tts_kokoro = router.route_tts(use_kokoro=True)
+        self.assertEqual(tts_kokoro.provider, "kokoro")
+        self.assertEqual(tts_kokoro.fallback_provider, "piper")
 
     def test_manual_cloud_fallback_opt_in(self):
         router = LocalFirstRouter(local_first=True, allow_cloud_fallback=False)

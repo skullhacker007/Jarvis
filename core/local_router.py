@@ -59,10 +59,16 @@ class LocalFirstRouter:
             return RouteDecision(modality="stt", provider="deepgram", model="flux-general-en", is_cloud=True)
         return RouteDecision(modality="stt", provider="faster-whisper", model=Config.DEFAULT_LOCAL_STT, is_cloud=False)
 
-    def route_tts(self, *, manual_cloud_fallback: bool = False, kokoro_available: bool = True) -> RouteDecision:
+    def route_tts(
+        self,
+        *,
+        manual_cloud_fallback: bool = False,
+        use_kokoro: bool = False,
+        kokoro_available: bool = True,
+    ) -> RouteDecision:
         if not self.local_first and (self.enable_cartesia or manual_cloud_fallback) and Config.CARTESIA_API_KEY:
             return RouteDecision(modality="tts", provider="cartesia", model="sonic", fallback_provider="piper", is_cloud=True)
-        if kokoro_available:
+        if (use_kokoro or Config.DEFAULT_LOCAL_TTS.lower() == "kokoro") and kokoro_available:
             return RouteDecision(
                 modality="tts",
                 provider="kokoro",
@@ -70,7 +76,13 @@ class LocalFirstRouter:
                 fallback_provider="piper",
                 is_cloud=False,
             )
-        return RouteDecision(modality="tts", provider="piper", model="en_GB-alan-medium.onnx", is_cloud=False)
+        return RouteDecision(
+            modality="tts",
+            provider="piper",
+            model="en_GB-alan-medium.onnx",
+            fallback_provider="kokoro" if kokoro_available else None,
+            is_cloud=False,
+        )
 
     def synthesize_with_fallback(
         self,
