@@ -129,6 +129,13 @@ class Config:
     DEFAULT_LOCAL_STT = _cfg("JARVIS_DEFAULT_LOCAL_STT", "base.en")
     DEFAULT_LOCAL_TTS = _cfg("JARVIS_DEFAULT_LOCAL_TTS", "kokoro")
 
+    # Optional / legacy subsystems disabled by default (Phase 6)
+    ENABLE_SPECULATIVE = _cfg("JARVIS_ENABLE_SPECULATIVE", "false").lower() in ("1", "true", "yes")
+    ENABLE_PGVECTOR = _cfg("JARVIS_ENABLE_PGVECTOR", "false").lower() in ("1", "true", "yes")
+    ENABLE_LLAMAINDEX = _cfg("JARVIS_ENABLE_LLAMAINDEX", "false").lower() in ("1", "true", "yes")
+    ENABLE_MEDIAPIPE = _cfg("JARVIS_ENABLE_MEDIAPIPE", "false").lower() in ("1", "true", "yes")
+    ENABLE_EXPLABS_COARENA = _cfg("JARVIS_ENABLE_EXPLABS_COARENA", "false").lower() in ("1", "true", "yes")
+
     # Optional local model services
     OLLAMA_BASE_URL = (_cfg("OLLAMA_BASE_URL") or "http://127.0.0.1:11434").rstrip("/")
     MOONSHINE_MODEL = _cfg("MOONSHINE_MODEL")
