@@ -860,3 +860,74 @@ class SwarmEngine:
             conn.execute("UPDATE agents SET status = 'active', last_heartbeat_at = ? WHERE id = ?", (now, row["agent_id"]))
             self._log_activity(conn, "operator", f"approval_{decision_norm}", f"{row['action_summary']} ({decision_norm})")
         return {"ok": True, "approvalId": approval_id, "status": decision_norm}
+
+    def execute_plan(
+        self,
+        plan: "TaskPlanModel",
+        executor: Any,
+        *,
+        approval_manager: Any = None,
+        approvals: Optional[Dict[int, str]] = None,
+        runner: Any = None,
+        telemetry: Any = None,
+        verifier: Any = None,
+        rollback: Any = None,
+    ) -> Dict[str, Any]:
+        """Single unified execution path: Security gate -> ReliableTaskRunner -> Swarm activity log."""
+        from core.permissions import get_approval_manager
+        from core.reliability import ReliableTaskRunner
+
+        mgr = approval_manager or get_approval_manager()
+        task_runner = runner or ReliableTaskRunner()
+        approval_map = approvals or {}
+
+        def _guarded_exec(step):
+            params = {"target": step.target, "description": step.description}
+            ok, reason = mgr.authorize_and_consume(
+                step.action,
+                params,
+                approval_id=approval_map.get(step.step_id),
+            )
+            if not ok:
+                raise PermissionError(reason)
+            return executor(step)
+
+        outcome = task_runner.execute_plan(
+            plan,
+            _guarded_exec,
+            verifier=verifier,
+            rollback=rollback,
+            telemetry=telemetry,
+        )
+        with self._connect() as conn:
+            status_label = "completed" if outcome.get("ok") else f"failed:{outcome.get('error_category', 'unknown')}"
+            self._log_activity(conn, "orchestrator", "plan_execution", f"{plan.task_id} -> {status_label}")
+        return outcome
+
+    def execute_directive(
+        self,
+        prompt: str,
+        executor: Any,
+        *,
+        task_id: str = "directive-1",
+        approval_manager: Any = None,
+        approvals: Optional[Dict[int, str]] = None,
+        runner: Any = None,
+        telemetry: Any = None,
+        verifier: Any = None,
+        rollback: Any = None,
+    ) -> Dict[str, Any]:
+        """Plan via TaskPlanner and execute through SwarmEngine.execute_plan."""
+        from core.task_planner import TaskPlanner
+
+        plan = TaskPlanner.to_validated_plan(prompt, task_id=task_id)
+        return self.execute_plan(
+            plan,
+            executor,
+            approval_manager=approval_manager,
+            approvals=approvals,
+            runner=runner,
+            telemetry=telemetry,
+            verifier=verifier,
+            rollback=rollback,
+        )
