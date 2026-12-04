@@ -120,8 +120,17 @@ class Config:
     PG_USER = _cfg("PG_USER")
     PG_PASSWORD = _cfg("PG_PASSWORD")
 
+    # Local-first AI defaults (cloud providers off by default, manual fallback)
+    LOCAL_FIRST_MODE = _cfg("JARVIS_LOCAL_FIRST", "true").lower() in ("1", "true", "yes")
+    ALLOW_CLOUD_FALLBACK = _cfg("JARVIS_ALLOW_CLOUD_FALLBACK", "false").lower() in ("1", "true", "yes")
+    ENABLE_DEEPGRAM = _cfg("JARVIS_ENABLE_DEEPGRAM", "false").lower() in ("1", "true", "yes")
+    ENABLE_CARTESIA = _cfg("JARVIS_ENABLE_CARTESIA", "false").lower() in ("1", "true", "yes")
+    DEFAULT_LOCAL_LLM = _cfg("JARVIS_DEFAULT_LOCAL_LLM", "llama3.2:3b")
+    DEFAULT_LOCAL_STT = _cfg("JARVIS_DEFAULT_LOCAL_STT", "base.en")
+    DEFAULT_LOCAL_TTS = _cfg("JARVIS_DEFAULT_LOCAL_TTS", "kokoro")
+
     # Optional local model services
-    OLLAMA_BASE_URL = _cfg("OLLAMA_BASE_URL").rstrip("/")
+    OLLAMA_BASE_URL = (_cfg("OLLAMA_BASE_URL") or "http://127.0.0.1:11434").rstrip("/")
     MOONSHINE_MODEL = _cfg("MOONSHINE_MODEL")
     OFFLINE_STT_MODEL = _cfg("OFFLINE_STT_MODEL")
     PIPER_MODEL_PATH = _discover_piper_model()
