@@ -157,6 +157,41 @@ class ComponentDiagnostics:
             report["components"][name] = entry
         return report
 
+
+class TelemetryTracker:
+    """Tracks per-stage latencies and classified error counts."""
+
+    def __init__(self):
+        self.latencies_ms: dict[str, list[float]] = {}
+        self.error_counts: dict[str, int] = {}
+        self.last_errors: list[dict[str, Any]] = []
+
+    def record_latency(self, stage: str, latency_ms: float) -> None:
+        self.latencies_ms.setdefault(stage, []).append(round(float(latency_ms), 2))
+
+    def record_error(self, stage: str, category: str, message: str = "") -> None:
+        key = f"{stage}:{category}"
+        self.error_counts[key] = self.error_counts.get(key, 0) + 1
+        self.last_errors.append({"stage": stage, "category": category, "message": str(message)[:200]})
+        if len(self.last_errors) > 50:
+            self.last_errors = self.last_errors[-50:]
+
+    def get_summary(self) -> Dict[str, Any]:
+        latency_summary = {}
+        for stage, vals in self.latencies_ms.items():
+            if vals:
+                sorted_v = sorted(vals)
+                latency_summary[stage] = {
+                    "count": len(vals),
+                    "avg_ms": round(sum(vals) / len(vals), 2),
+                    "max_ms": sorted_v[-1],
+                }
+        return {
+            "latencies": latency_summary,
+            "error_counts": dict(self.error_counts),
+            "total_errors": sum(self.error_counts.values()),
+        }
+
     @staticmethod
     def _probe_once(url: str, timeout_sec: float) -> tuple[str, Any]:
         try:
