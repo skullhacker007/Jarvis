@@ -19,7 +19,7 @@
     <link rel="stylesheet" href="styles.css" />
     <link rel="preconnect" href="https://fonts.googleapis.com">
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-    <link href="https://fonts.googleapis.com/css2?family=Orbitron:wght@500;700;800;900&family=Rajdhani:wght@500;600;700&family=JetBrains+Mono:wght@400;500;600&display=swap" rel="stylesheet">
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=Orbitron:wght@500;600;700;800&family=Rajdhani:wght@500;600;700&family=JetBrains+Mono:wght@400;500;600;700&display=swap" rel="stylesheet">
     <!-- Official Google AI Edge MediaPipe Tasks Vision Bundle -->
     <script src="vendor/mediapipe/vision_bundle.js"></script>
   </head>
@@ -363,10 +363,6 @@
         <div class="gadget-panel models-roster-panel">
           <div class="gadget-top">
             <span class="gadget-title">AVAILABLE AI MODELS</span>
-            <div style="display:flex;align-items:center;gap:6px;">
-              <button type="button" id="btn-refresh-models" title="Refresh Models (Live Probe)" style="background:rgba(0,229,255,0.1);border:1px solid rgba(0,229,255,0.35);color:#00e5ff;border-radius:6px;padding:2px 7px;font-size:11px;cursor:pointer;line-height:1.2;">↻</button>
-              <span class="gadget-sub-pill pulse-emerald" id="model-roster-pill">TOP 5 • PRIMARY</span>
-            </div>
           </div>
           <div class="models-list" id="models-list">
             <!-- Populated dynamically with live metrics & priority -->
@@ -610,7 +606,7 @@
             <span id="call-btn-text">INITIATE CALL</span>
           </button>
           <button class="btn-dialer-link" id="btn-dialer-link" title="Hang Up / Disconnect Call">
-            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" style="width: 14px; height: 14px; margin-right: 4px;">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2">
               <path d="M10.68 13.31a16 16 0 0 0 3.41 2.6l1.27-1.27a2 2 0 0 1 2.11-.45 12.84 12.84 0 0 0 2.81.7 2 2 0 0 1 1.72 2v3a2 2 0 0 1-2.18 2 19.79 19.79 0 0 1-8.63-3.07 19.42 19.42 0 0 1-3.33-2.67m-2.67-3.34a19.79 19.79 0 0 1-3.07-8.63A2 2 0 0 1 4.11 2h3a2 2 0 0 1 2 1.72 12.84 12.84 0 0 0 .7 2.81 2 2 0 0 1-.45 2.11L8.09 9.91"/>
               <line x1="23" y1="1" x2="1" y2="23"/>
             </svg>

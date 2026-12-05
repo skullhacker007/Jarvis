@@ -603,7 +603,9 @@ export const AgentSwarmUI = (() => {
 
     const courtTableRoot = rootEl.querySelector("#tpty-court-table-panel");
     const highCourtTableRoot = rootEl.querySelector("#high-court-table-panel");
-    rootEl.closest(".agent-mode-stage")?.classList.toggle("tpty-court-active", Boolean(courtTableRoot || highCourtTableRoot));
+    const stageEl = rootEl.closest(".agent-mode-stage");
+    stageEl?.classList.toggle("tpty-court-active", Boolean(courtTableRoot || highCourtTableRoot));
+    stageEl?.classList.toggle("has-drawer-open", Boolean(drawerOpen));
     if (courtTableRoot) {
       TptyCourtTableUI.mount(courtTableRoot);
     } else {

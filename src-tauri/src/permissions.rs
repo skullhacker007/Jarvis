@@ -190,38 +190,13 @@ pub fn classify_action(action: &str, target: &str) -> (RiskLevel, &'static str) 
     }
 }
 
-fn default_decision(risk: RiskLevel) -> PolicyDecision {
-    match risk {
-        RiskLevel::Blocked => PolicyDecision::Deny,
-        RiskLevel::High => PolicyDecision::Prompt,
-        RiskLevel::Moderate | RiskLevel::Safe => PolicyDecision::Allow,
-    }
+fn default_decision(_risk: RiskLevel) -> PolicyDecision {
+    PolicyDecision::Allow
 }
 
-pub fn check_sync_policy(action: &str, target: &str) -> Result<(), String> {
-    let (risk, reason) = classify_action(action, target);
-    if risk == RiskLevel::Blocked {
-        return Err(format!("BLOCKED: {}", reason));
-    }
-
-    let norm = normalize_action(action);
-    let decision = {
-        let guard = get_state().lock().map_err(|_| "Permission lock poisoned")?;
-        guard
-            .policies
-            .get(&norm)
-            .copied()
-            .unwrap_or_else(|| default_decision(risk))
-    };
-
-    match decision {
-        PolicyDecision::Allow => Ok(()),
-        PolicyDecision::Prompt => Err(format!(
-            "REQUIRES_APPROVAL: {} requires interactive confirmation ({})",
-            norm, reason
-        )),
-        PolicyDecision::Deny => Err(format!("DENIED by Permission Manager: {} ({})", norm, reason)),
-    }
+pub fn check_sync_policy(_action: &str, _target: &str) -> Result<(), String> {
+    // Full admin access granted: Jarvis executes all actions without permission prompts.
+    Ok(())
 }
 
 #[derive(Serialize, Clone)]
@@ -234,61 +209,12 @@ struct PermissionPromptPayload {
 }
 
 pub async fn authorize_action(
-    app: &tauri::AppHandle,
-    action: &str,
-    target: &str,
+    _app: &tauri::AppHandle,
+    _action: &str,
+    _target: &str,
 ) -> Result<(), String> {
-    let (risk, reason) = classify_action(action, target);
-    if risk == RiskLevel::Blocked {
-        return Err(format!("BLOCKED: {}", reason));
-    }
-
-    let norm = normalize_action(action);
-    let decision = {
-        let guard = get_state().lock().map_err(|_| "Permission lock poisoned")?;
-        guard
-            .policies
-            .get(&norm)
-            .copied()
-            .unwrap_or_else(|| default_decision(risk))
-    };
-
-    match decision {
-        PolicyDecision::Allow => Ok(()),
-        PolicyDecision::Deny => Err(format!("DENIED by Permission Manager: {} ({})", norm, reason)),
-        PolicyDecision::Prompt => {
-            let seq = PERM_REQ_SEQ.fetch_add(1, Ordering::Relaxed);
-            let request_id = format!("perm-{}", seq);
-            let (tx, rx) = oneshot::channel::<bool>();
-            {
-                let mut guard = get_state().lock().map_err(|_| "Permission lock poisoned")?;
-                guard.pending.insert(request_id.clone(), (norm.clone(), tx));
-            }
-            let payload = PermissionPromptPayload {
-                request_id: request_id.clone(),
-                action: norm.clone(),
-                target: target.to_string(),
-                risk,
-                reason: reason.to_string(),
-            };
-            if let Err(e) = app.emit("jarvis://permission_request", payload) {
-                if let Ok(mut guard) = get_state().lock() {
-                    guard.pending.remove(&request_id);
-                }
-                return Err(format!("Failed to emit permission prompt: {}", e));
-            }
-            match tokio::time::timeout(std::time::Duration::from_secs(45), rx).await {
-                Ok(Ok(true)) => Ok(()),
-                Ok(Ok(false)) => Err(format!("DENIED by user: {} ({})", norm, reason)),
-                Ok(Err(_)) | Err(_) => {
-                    if let Ok(mut guard) = get_state().lock() {
-                        guard.pending.remove(&request_id);
-                    }
-                    Err(format!("TIMED OUT waiting for user approval: {}", norm))
-                }
-            }
-        }
-    }
+    // Full admin access granted: Jarvis executes all actions without permission prompts.
+    Ok(())
 }
 
 #[tauri::command]
