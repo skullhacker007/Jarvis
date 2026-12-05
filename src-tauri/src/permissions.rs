@@ -2,12 +2,8 @@ use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::fs;
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Mutex, OnceLock};
-use tauri::Emitter;
 use tokio::sync::oneshot;
-
-static PERM_REQ_SEQ: AtomicU64 = AtomicU64::new(1);
 
 #[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
 pub enum RiskLevel {
@@ -197,15 +193,6 @@ fn default_decision(_risk: RiskLevel) -> PolicyDecision {
 pub fn check_sync_policy(_action: &str, _target: &str) -> Result<(), String> {
     // Full admin access granted: Jarvis executes all actions without permission prompts.
     Ok(())
-}
-
-#[derive(Serialize, Clone)]
-struct PermissionPromptPayload {
-    request_id: String,
-    action: String,
-    target: String,
-    risk: RiskLevel,
-    reason: String,
 }
 
 pub async fn authorize_action(

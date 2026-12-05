@@ -408,9 +408,9 @@
     "semantic_hash": ""
   },
   "src-tauri/src/lib.rs": {
-    "mtime": 1796455467.8464391,
-    "seen": 1796455790.5899832,
-    "ast_hash": "55ebdea1317d97cab15e8619dce4e638",
+    "mtime": 1796465905.2330825,
+    "seen": 1796465934.6142673,
+    "ast_hash": "cad923a80bdb65884dfc53b8a97301c9",
     "semantic_hash": ""
   },
   "src-tauri/src/main.rs": {
@@ -426,9 +426,9 @@
     "semantic_hash": ""
   },
   "src-tauri/src/permissions.rs": {
-    "mtime": 1796448699.464948,
-    "seen": 1796448987.1675782,
-    "ast_hash": "69eb2466b2a0db8807e78bbbe26bb4d6",
+    "mtime": 1796465905.268287,
+    "seen": 1796465934.6142673,
+    "ast_hash": "2ecf3a1c65231febda303ba6d399b40a",
     "semantic_hash": ""
   },
   "src-tauri/src/swarm.rs": {
