@@ -1,17 +1,17 @@
 # Graph Report - Jarvis  (2026-12-06)
 
 ## Corpus Check
-- 136 files · ~1,216,573 words
+- 136 files · ~1,216,892 words
 - Verdict: corpus is large enough that graph structure adds value.
 - Unclassified: 18 file(s) not represented in the graph (top: (none) 4, .bat 2, .migrated 2)
 
 ## Summary
-- 3273 nodes · 7271 edges · 146 communities (100 shown, 46 thin omitted)
+- 3272 nodes · 7271 edges · 140 communities (98 shown, 42 thin omitted)
 - Extraction: 92% EXTRACTED · 8% INFERRED · 0% AMBIGUOUS · INFERRED: 563 edges (avg confidence: 0.87)
 - Token cost: 0 input · 0 output
 
 ## Graph Freshness
-- Built from commit: `695a343d`
+- Built from commit: `a5c8b713`
 - Run `git rev-parse HEAD` and compare to check if the graph is stale.
 - Run `graphify update .` after code changes (no API cost).
 
@@ -29,7 +29,7 @@
 - h
 - pathlib
 - HighCourtDatabase
-- SKILLS.md
+- pipecat_voice_agent.py
 - DynamicModelSelector
 - AppState
 - silent_command
@@ -56,16 +56,15 @@
 - store
 - r
 - SwarmEngine
-- swarm_engine.py
+- HybridRAGEngine
 - desktop_smart_command_inner
 - tpty_court_update.py
 - HighCourtCaseAgent
 - paste_text
 - ur
 - Mutex
-- TestPhase2Reliability
+- reliability.py
 - numpy
-- TaskStep
 - HumanParticleSystem
 - 🤖 3. Multi-Agent Orchestration Roster
 - test_smoke_baseline.py
@@ -77,13 +76,11 @@
 - segment
 - AudioDeviceBinding
 - package.json
-- reliability.py
 - EcapaAndSttProcessor
 - 🧠 2. Core Architectural Pillars
 - evaluate
 - hotkey_ptt.rs
 - 🛠️ 4. Specialized Capability Modules
-- CheckpointStore
 - capture_screen_bgra_gdi
 - n
 - abort
@@ -94,7 +91,6 @@
 - PipelineTelemetry
 - token_integrity_rid
 - MemoryManager
-- SpeculativeTurnAgent
 - main
 - copy-exe.js
 - setup-env.js
@@ -110,7 +106,6 @@
 - entries
 - createWasm
 - createWasm
-- ComponentDiagnostics
 - JarvisNeuralClient
 - Value
 - Tirupati Court Case
@@ -127,7 +122,6 @@
 - makeVertexAttributes
 - makeBlendState
 - makeVertexAttributes
-- ChittoorCourtClient
 - agentRing.js
 - getFullscreenElement
 - run
@@ -184,7 +178,7 @@
 ## Import Cycles
 - 1-file cycle: `src-tauri/src/lib.rs -> src-tauri/src/lib.rs`
 
-## Communities (146 total, 46 thin omitted)
+## Communities (140 total, 42 thin omitted)
 
 ### Community 1 - "desktop_intel.rs"
 Cohesion: 0.01
@@ -211,11 +205,11 @@ Cohesion: 0.06
 Nodes (64): battery_info_op(), check_fast_path(), clear_field(), click_left(), click_right(), close_windows_app_or_process(), copy_dir_recursive(), copy_path_op() (+56 more)
 
 ### Community 8 - "playwright_browser.py"
-Cohesion: 0.15
-Nodes (10): get_approval_manager(), _is_unsafe_ip(), resolve_and_pin_public_url(), validate_public_http_url(), handle_action(), handle_health(), handle_security(), main() (+2 more)
+Cohesion: 0.25
+Nodes (7): get_approval_manager(), handle_action(), handle_health(), handle_security(), main(), on_cleanup(), PlaywrightController
 
 ### Community 9 - "time"
-Cohesion: 0.16
+Cohesion: 0.17
 Nodes (11): TestToolAccuracy, _auth_headers(), benchmark_6_vs_12_threads(), _http_get(), _http_post_json(), test_mode_router(), test_stt_and_fallbacks(), test_tts_and_fallbacks() (+3 more)
 
 ### Community 10 - "h"
@@ -223,16 +217,20 @@ Cohesion: 0.12
 Nodes (44): Ac(), ar(), at(), bc(), Be(), bi(), Bt(), cr() (+36 more)
 
 ### Community 11 - "pathlib"
-Cohesion: 0.13
-Nodes (5): classify_rust_memory(), format_learned_action(), main(), run_migration(), verify_recalls()
+Cohesion: 0.12
+Nodes (6): classify_rust_memory(), format_learned_action(), main(), run_migration(), verify_recalls(), test_all()
 
 ### Community 12 - "HighCourtDatabase"
-Cohesion: 0.11
-Nodes (8): HighCourtDatabase, HighCourtCaseAgent, HighCourtWorkflowMonitor, HighCourtUpdateBackend, ECourtsSearchResult, _create_temp_high_court_db(), StubHighCourtClient, TestHighCourtWorkflow
+Cohesion: 0.10
+Nodes (9): HighCourtDatabase, HighCourtWorkflowMonitor, _clean_cell_value(), contains_name_tokens(), HighCourtUpdateBackend, ECourtsSearchProtocol, _create_temp_high_court_db(), StubHighCourtClient (+1 more)
+
+### Community 13 - "pipecat_voice_agent.py"
+Cohesion: 0.12
+Nodes (8): apply_custom_vocabulary(), _find_best_match(), _levenshtein(), load_custom_vocabulary(), _match_key(), postprocess_transcript(), remove_filler_words(), _soundex()
 
 ### Community 14 - "DynamicModelSelector"
-Cohesion: 0.09
-Nodes (10): _apply_failure_cooldown(), DynamicModelSelector, _extract_param_size(), _extract_quantization(), _format_context(), _is_chat_candidate(), ModelCandidate, _positive_int() (+2 more)
+Cohesion: 0.06
+Nodes (12): LLMRouter, _apply_failure_cooldown(), DynamicModelSelector, encode_image_bytes(), _extract_param_size(), _extract_quantization(), _format_context(), _is_chat_candidate() (+4 more)
 
 ### Community 15 - "AppState"
 Cohesion: 0.08
@@ -247,16 +245,16 @@ Cohesion: 0.33
 Nodes (10): add_telephone_contact(), find_contact_by_query(), get_telephone_directory(), get_telephone_directory_path(), load_telephone_contacts(), lookup_telephone_contact(), normalize_contact_query(), parse_telephone_directory_json() (+2 more)
 
 ### Community 18 - "Config"
-Cohesion: 0.06
-Nodes (11): main(), _cfg(), Config, _discover_piper_model(), _parse_env_file(), PostgresManager, HybridRAGEngine, OfflineSyncQueue (+3 more)
+Cohesion: 0.08
+Nodes (10): main(), _cfg(), Config, _discover_piper_model(), _parse_env_file(), _probe_tcp(), get_page_pngs(), find_pngs() (+2 more)
 
 ### Community 19 - "permissions.rs"
-Cohesion: 0.11
+Cohesion: 0.10
 Nodes (27): test_permission_manager_policies(), authorize_action(), check_sync_policy(), classify_action(), default_decision(), get_permission_policies(), get_state(), load_policies_from_disk() (+19 more)
 
 ### Community 20 - "dispatch_task_with_db"
-Cohesion: 0.29
-Nodes (13): dispatch_task_with_db(), epoch_millis(), get_snapshot_with_db(), log_activity(), open_and_init_db(), resolve_approval_with_db(), resolve_project_root(), run_heartbeat_with_db() (+5 more)
+Cohesion: 0.50
+Nodes (8): dispatch_task_with_db(), log_activity(), open_and_init_db(), resolve_approval_with_db(), run_heartbeat_with_db(), seed_or_sync_roster(), test_native_swarm_heartbeat_and_approval_gate(), utc_now_iso()
 
 ### Community 21 - "KnowledgeGraphEngine"
 Cohesion: 0.06
@@ -272,7 +270,7 @@ Nodes (7): BizDevStore, utc_now(), FreelanceScout, JobScout, CompanyProjectManag
 
 ### Community 24 - "TptyCourtUpdateBackend"
 Cohesion: 0.12
-Nodes (5): _empty_summary(), TptyCourtUpdateBackend, FakeECourtsClient, RecordingECourtsClient, TestTptyCourtUpdateBackend
+Nodes (7): contains_whole_name(), ECourtsSearchResult, _empty_summary(), TptyCourtUpdateBackend, FakeECourtsClient, RecordingECourtsClient, TestTptyCourtUpdateBackend
 
 ### Community 25 - "escapeHtml"
 Cohesion: 0.15
@@ -292,7 +290,7 @@ Nodes (31): Ci(), cn(), d(), dn(), en(), F(), fn(), gn() (+23 more)
 
 ### Community 29 - "swarm.rs"
 Cohesion: 0.11
-Nodes (18): AgentDef, collect_files_recursive(), DEFAULT_AGENTS, DEFAULT_DEPARTMENTS, DeptDef, discover_integrations(), discover_mcp(), discover_resources() (+10 more)
+Nodes (23): AgentDef, collect_files_recursive(), DEFAULT_AGENTS, DEFAULT_DEPARTMENTS, DeptDef, discover_integrations(), discover_mcp(), discover_resources() (+15 more)
 
 ### Community 30 - "VoicePipelineController"
 Cohesion: 0.11
@@ -303,8 +301,8 @@ Cohesion: 0.14
 Nodes (30): ao(), baseOptions(), br(), _e(), ec(), eh(), eu(), Fc() (+22 more)
 
 ### Community 32 - "permissions.py"
-Cohesion: 0.10
-Nodes (11): ApprovalManager, ApprovalRecord, _binding_hash(), classify_action(), normalize_action(), redact_audit_obj(), redact_audit_text(), ResourceLimits (+3 more)
+Cohesion: 0.07
+Nodes (16): ApprovalManager, ApprovalRecord, _binding_hash(), classify_action(), normalize_action(), redact_audit_obj(), redact_audit_text(), RedactedAuditLogger (+8 more)
 
 ### Community 33 - "neural_tts_service.py"
 Cohesion: 0.13
@@ -334,25 +332,25 @@ Nodes (23): A(), Ch(), constructor(), dh(), dt(), fh(), flush(), Ih (+15 more)
 Cohesion: 0.14
 Nodes (3): _probe_http(), SwarmEngine, _utc_now()
 
-### Community 40 - "swarm_engine.py"
-Cohesion: 0.13
-Nodes (11): _probe_tcp(), get_page_pngs(), find_pngs(), apply_custom_vocabulary(), _find_best_match(), _levenshtein(), load_custom_vocabulary(), _match_key() (+3 more)
+### Community 40 - "HybridRAGEngine"
+Cohesion: 0.10
+Nodes (4): PostgresManager, HybridRAGEngine, OfflineSyncQueue, TestMemoryEngine
 
 ### Community 41 - "desktop_smart_command_inner"
 Cohesion: 0.09
 Nodes (37): CdpTabInfo, collect_uia_element(), control_type_label(), desktop_scan_elements(), desktop_smart_command(), desktop_smart_command_inner(), DesktopElement, elements_store() (+29 more)
 
 ### Community 42 - "tpty_court_update.py"
-Cohesion: 0.11
-Nodes (7): _clean_cell_value(), contains_name_tokens(), contains_whole_name(), ECourtsSearchProtocol, parse_date(), same_hearing_date(), validate_hearing_date()
+Cohesion: 0.13
+Nodes (4): parse_date(), same_hearing_date(), validate_hearing_date(), FakeCourtDetailsPage
 
 ### Community 43 - "HighCourtCaseAgent"
-Cohesion: 0.10
-Nodes (9): LegalAgent, LegalAgentResult, CompanyPoliciesAgent, TirupatiCourtCaseAgent, StubRAG, StubRouter, TestLegalAgents, UnconfiguredSheetsClient (+1 more)
+Cohesion: 0.08
+Nodes (10): LegalAgent, LegalAgentResult, CompanyPoliciesAgent, HighCourtCaseAgent, TirupatiCourtCaseAgent, StubRAG, StubRouter, TestLegalAgents (+2 more)
 
 ### Community 44 - "paste_text"
-Cohesion: 0.23
-Nodes (23): CF_UNICODETEXT, CloseClipboard(), EmptyClipboard(), get_clipboard_text(), GetClipboardData(), GlobalAlloc(), GlobalFree(), GlobalLock() (+15 more)
+Cohesion: 0.25
+Nodes (21): CF_UNICODETEXT, CloseClipboard(), EmptyClipboard(), get_clipboard_text(), GetClipboardData(), GlobalAlloc(), GlobalFree(), GlobalLock() (+13 more)
 
 ### Community 45 - "ur"
 Cohesion: 0.17
@@ -362,12 +360,12 @@ Nodes (21): ae(), B(), ce(), de(), ee(), fe(), get(), he() (+13 more)
 Cohesion: 0.13
 Nodes (19): apply_capture_exclusion(), desktop_click_at(), desktop_scroll_at(), desktop_type_text(), EVENT_APP_HANDLE, frame_store(), frame_ts_store(), get_cached_frame_if_fresh() (+11 more)
 
-### Community 47 - "TestPhase2Reliability"
-Cohesion: 0.15
-Nodes (5): TaskPlanModel, TaskStepModel, TaskPlanner, TestPhase2Reliability, exec_fn()
+### Community 47 - "reliability.py"
+Cohesion: 0.06
+Nodes (14): CheckpointStore, classify_error(), ErrorCategory, is_retryable(), ReliableTaskRunner, run_with_timeout_and_retry(), TaskPlanModel, TaskStepModel (+6 more)
 
 ### Community 48 - "numpy"
-Cohesion: 0.22
+Cohesion: 0.24
 Nodes (7): main(), sample_particles(), sample_particles(), run_simulation(), sample_image_particles(), render_preview(), sample_particles()
 
 ### Community 50 - "HumanParticleSystem"
@@ -383,7 +381,7 @@ Cohesion: 0.15
 Nodes (14): capture_screen_bgra(), capture_screen_bgra_wgc_once(), desktop_list_monitors(), desktop_set_monitor(), encode_bgra_downscaled_jpeg(), enumerate_monitors(), get_selected_monitor(), MonitorInfo (+6 more)
 
 ### Community 57 - "test_security_and_regressions.py"
-Cohesion: 0.11
+Cohesion: 0.12
 Nodes (10): build_aiohttp_security_middleware(), security_middleware(), extract_token_from_headers_and_query(), get_local_auth_token(), is_allowed_origin(), verify_token(), CustomSkill, SkillsRegistry (+2 more)
 
 ### Community 58 - "segment"
@@ -394,10 +392,6 @@ Nodes (17): addGpuBufferToStream(), cb(), Cc(), Da(), eb(), Ga(), ha(), Na() (+9
 Cohesion: 0.14
 Nodes (15): dependencies, @mediapipe/tasks-vision@^1.2.3, devDependencies, @tauri-apps/cli@^2, name, private, scripts, build (+7 more)
 
-### Community 61 - "reliability.py"
-Cohesion: 0.22
-Nodes (4): classify_error(), ErrorCategory, is_retryable(), run_with_timeout_and_retry()
-
 ### Community 62 - "EcapaAndSttProcessor"
 Cohesion: 0.21
 Nodes (4): EcapaAndSttProcessor, _clean_stt_text(), _transcribe_moonshine_sync(), emit_event()
@@ -407,16 +401,12 @@ Cohesion: 0.13
 Nodes (14): 1. Dynamic Model Selection, ⚡ 1. Finalized Component Matrix, 1. Python Neural Backend Setup, 2. Configure Environment, 🧠 2. Core Architectural Pillars, 2. Real-Time Voice Engine, Audio Enhancement & ECAPA-TDNN, 3. Run Automated Tests, 3. Windows DPAPI Key Vault & Kernel Process Lifecycle (+6 more)
 
 ### Community 64 - "evaluate"
-Cohesion: 0.24
-Nodes (10): evaluate(), finishes_after_quiet_period_once_read(), finishes_on_ownership_lost(), ignores_eager_read_before_injection(), keeps_waiting_without_receipt_within_timeout(), state_after_publish(), TxState, WaitDecision (+2 more)
+Cohesion: 0.22
+Nodes (11): evaluate(), finishes_after_quiet_period_once_read(), finishes_on_ownership_lost(), ignores_eager_read_before_injection(), keeps_waiting_without_receipt_within_timeout(), reliable_paste_text(), state_after_publish(), TxState (+3 more)
 
 ### Community 66 - "🛠️ 4. Specialized Capability Modules"
 Cohesion: 0.12
 Nodes (16): 10. Speculative Generation, Task Planner & Kernel Job Objects, 11. Voice Mode Router, Global Push-to-Talk & Delayed-Render Clipboard, 12. Department & Swarm Agents (Legal & BizDev), 1. Dynamic Temporal & Geolocation Anchoring, ⚡ 1. Finalized Component Matrix, 🎯 2. Master Action Taxonomy, 2. Socratic Debate & Persona Logic, 🧩 3. Installed Dynamic Skills (`skills/*.json`) (+8 more)
-
-### Community 67 - "CheckpointStore"
-Cohesion: 0.16
-Nodes (4): RedactedAuditLogger, CheckpointStore, ReliableTaskRunner, TestPhase4Orchestrator
 
 ### Community 68 - "capture_screen_bgra_gdi"
 Cohesion: 0.33
@@ -431,8 +421,8 @@ Cohesion: 0.14
 Nodes (11): abort(), assert(), createLazyFile(), stream_ops, forceLoadFile(), getBinarySync(), getMouseWheelDelta(), getWasmBinary() (+3 more)
 
 ### Community 74 - "ChittoorCourtClient"
-Cohesion: 0.18
-Nodes (4): AndhraPradeshHighCourtClient, single(), CaseVerificationError, single()
+Cohesion: 0.11
+Nodes (6): AndhraPradeshHighCourtClient, single(), CaseVerificationError, ChittoorCourtClient, single(), normalize_text()
 
 ### Community 76 - "token_integrity_rid"
 Cohesion: 0.50
@@ -440,7 +430,7 @@ Nodes (3): current_process_integrity_rid(), process_integrity_rid(), token_integ
 
 ### Community 77 - "MemoryManager"
 Cohesion: 0.05
-Nodes (17): _compute_embedding(), _compute_embedding_with_meta(), _compute_hash_embedding(), _cosine_similarity(), _estimate_tokens(), _is_destructive_action(), _luhn_valid(), MemoryEntry (+9 more)
+Nodes (16): _compute_embedding(), _compute_embedding_with_meta(), _compute_hash_embedding(), _cosine_similarity(), _estimate_tokens(), _is_destructive_action(), _luhn_valid(), MemoryEntry (+8 more)
 
 ### Community 80 - "main"
 Cohesion: 0.29
@@ -467,16 +457,16 @@ Cohesion: 0.21
 Nodes (3): LocalFirstRouter, RouteDecision, TestPhase3LocalAI
 
 ### Community 89 - "paste_wnd_proc"
-Cohesion: 0.24
-Nodes (7): destroy_window_and_shared(), on_timer(), paste_wnd_proc(), PENDING, SavedFormat, shared_ptr(), WinTxShared
+Cohesion: 0.29
+Nodes (6): destroy_window_and_shared(), on_timer(), open_clipboard_with_retry(), paste_wnd_proc(), publish(), shared_ptr()
 
 ### Community 90 - "tirupati_court_case.py"
 Cohesion: 0.06
 Nodes (23): GoogleSheetsAccessError, GoogleSheetsAPIError, GoogleSheetsAuthenticationError, GoogleSheetsClient, GoogleSheetsConfigurationError, GoogleSheetsError, GoogleSheetsHeaderError, GoogleSheetsProtectedColumnError (+15 more)
 
 ### Community 92 - "pump_thread"
-Cohesion: 0.40
-Nodes (4): ensure_window_class(), flush_pending(), pump_thread(), reliable_paste_text()
+Cohesion: 0.28
+Nodes (6): ensure_window_class(), flush_pending(), PENDING, pump_thread(), SavedFormat, WinTxShared
 
 ### Community 93 - "entries"
 Cohesion: 0.25
@@ -542,10 +532,6 @@ Nodes (5): makeBlendComponent(), makeBlendState(), makeColorState(), makeColorSt
 Cohesion: 0.40
 Nodes (5): makeVertexAttribute(), makeVertexAttributes(), makeVertexBuffer(), makeVertexBuffers(), makeVertexState()
 
-### Community 115 - "ChittoorCourtClient"
-Cohesion: 0.16
-Nodes (3): ChittoorCourtClient, normalize_text(), FakeCourtDetailsPage
-
 ### Community 116 - "agentRing.js"
 Cohesion: 0.50
 Nodes (3): AgentVoiceRing, VALID_STATES, WAVE_LAYERS
@@ -571,8 +557,8 @@ Cohesion: 0.50
 Nodes (4): makeColorAttachment(), makeColorAttachments(), makeDepthStencilAttachment(), makeRenderPassDescriptor()
 
 ### Community 123 - "llm_client.py"
-Cohesion: 0.08
-Nodes (7): ContextCompressor, TemporalContext, LLMRouter, build_system_prompt(), get_memory_manager(), TestCoreModules, PiperTTSFallback
+Cohesion: 0.10
+Nodes (7): ContextCompressor, TemporalContext, build_system_prompt(), SpeculativeTurnAgent, get_memory_manager(), TestCoreModules, PiperTTSFallback
 
 ### Community 124 - "syncfs"
 Cohesion: 1.00
@@ -587,23 +573,23 @@ Cohesion: 0.16
 Nodes (16): ActiveWindowInfo, check_is_elevated(), desktop_get_active_window(), desktop_init_powershell(), desktop_run_powershell(), ensure_external_target_window(), get_active_window_details(), get_screen_size() (+8 more)
 
 ## Knowledge Gaps
-- **14 isolated node(s):** `Safe`, `Moderate`, `High`, `Blocked`, `Allow` (+9 more)
-  These have ≤1 connection - possible missing edges or undocumented components. (Counts symbols only; 1240 node(s) total have ≤1 connection when file, concept and rationale nodes are included.)
-- **46 thin communities (<3 nodes) omitted from report** — run `graphify query` to explore isolated nodes.
+- **14 isolated node(s):** `RFC-2279`, `RFC-3629`, `jarvis`, `Allow`, `Deny` (+9 more)
+  These have ≤1 connection - possible missing edges or undocumented components. (Counts symbols only; 1239 node(s) total have ≤1 connection when file, concept and rationale nodes are included.)
+- **42 thin communities (<3 nodes) omitted from report** — run `graphify query` to explore isolated nodes.
 
 ## Suggested Questions
 _Questions this graph is uniquely positioned to answer:_
 
-- **Why does `serve_ai_router()` connect `serve_ai_router` to `SwarmEngine`, `time`, `HighCourtDatabase`, `SpeculativeTurnAgent`, `Config`, `TptyCourtDatabase`, `KnowledgeGraphEngine`, `test_security_and_regressions.py`, `tirupati_court_case.py`, `llm_client.py`?**
-  _High betweenness centrality (0.024) - this node is a cross-community bridge._
+- **Why does `serve_ai_router()` connect `serve_ai_router` to `SwarmEngine`, `time`, `HighCourtDatabase`, `DynamicModelSelector`, `Config`, `TptyCourtDatabase`, `KnowledgeGraphEngine`, `test_security_and_regressions.py`, `tirupati_court_case.py`, `llm_client.py`?**
+  _High betweenness centrality (0.028) - this node is a cross-community bridge._
 - **Are the 70 inferred relationships involving `ModuleFactory()` (e.g. with `__asyncjs__mediapipe_map_buffer_jspi()` and `BeginGlQueryTiming()`) actually correct?**
   _`ModuleFactory()` has 70 INFERRED edges - model-reasoned connections that need verification._
-- **What connects `Safe`, `Moderate`, `High` to the rest of the system?**
+- **What connects `RFC-2279`, `RFC-3629`, `jarvis` to the rest of the system?**
   _14 weakly-connected nodes found - possible documentation gaps or missing edges._
 - **Should `vision_wasm_internal.js` be split into smaller, more focused modules?**
   _Cohesion score 0.009009009009009009 - nodes in this community are weakly interconnected._
-- **Why does `KnowledgeGraphEngine` connect `KnowledgeGraphEngine` to `Config`, `SKILLS.md`?**
-  _High betweenness centrality (0.024) - this node is a cross-community bridge._
+- **Why does `SwarmEngine` connect `SwarmEngine` to `permissions.py`, `serve_ai_router`, `pathlib`, `Config`, `test_security_and_regressions.py`, `llm_client.py`?**
+  _High betweenness centrality (0.023) - this node is a cross-community bridge._
 - **Are the 8 inferred relationships involving `U()` (e.g. with `de()` and `La()`) actually correct?**
   _`U()` has 8 INFERRED edges - model-reasoned connections that need verification._
 - **Should `desktop_intel.rs` be split into smaller, more focused modules?**

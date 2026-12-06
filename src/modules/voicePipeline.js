@@ -457,6 +457,13 @@ export class VoicePipelineController {
         this._lastPlayedText = chunkText || "";
         if (this.currentSourceNode === source) {
           this.currentSourceNode = null;
+          if (this.isPlaying) {
+            this.isPlaying = false;
+            this.onPlaybackEnd("completed");
+            if (this.micState === "listening") {
+              this.onStateChange(VOICE_STATES.LISTENING);
+            }
+          }
         }
         if (this._currentPlaybackDone === done) {
           this._currentPlaybackDone = null;
@@ -651,14 +658,9 @@ export class VoicePipelineController {
     }
 
     if (msg.type === "SpeechStarted") {
-      if (this.isPlaying || this.activeLlmController) {
-        if (this.interruptionEnabled) {
-          this.stopAllAudio("interrupted");
-          this.utteranceBuffer = "";
-          this.onStateChange(VOICE_STATES.INTERRUPTED);
-          this.onInterrupt();
-        }
-      } else if (this.micState === "listening") {
+      // Do not interrupt active playback on raw acoustic SpeechStarted (noise/clicks/echo);
+      // only update visual listening state when idle.
+      if (!(this.isPlaying || this.activeLlmController) && this.micState === "listening") {
         this.onStateChange(VOICE_STATES.LISTENING);
       }
       return;
@@ -683,22 +685,22 @@ export class VoicePipelineController {
         return;
       }
 
-      // Ignore speaker echo of JARVIS's own voice
+      // Ignore speaker echo of JARVIS's own voice before checking barge-in keywords
       if (this._isEchoOfJarvis(transcript)) {
         return;
       }
 
-      // If user is speaking while JARVIS is speaking/processing and SpeechStarted wasn't fired yet,
-      // require either final confirmation, >= 2 words, or >= 6 chars to avoid false-positive noise barge-ins
-      const wordCount = transcript.split(/\s+/).filter(Boolean).length;
-      if (
-        (this.isPlaying || this.activeLlmController) &&
-        this.interruptionEnabled &&
-        (msg.is_final || wordCount >= 2 || transcript.length >= 6)
-      ) {
-        this.stopAllAudio("interrupted");
-        this.onStateChange(VOICE_STATES.INTERRUPTED);
-        this.onInterrupt();
+      // While JARVIS is speaking/processing, only interrupt on explicit start-of-utterance
+      // "stop" or "wait" (including interim results). All other speech finishes normally.
+      if (this.isPlaying || this.activeLlmController) {
+        if (this.interruptionEnabled && /^(?:jarvis[, ]+)?(?:sir[, ]+)?(?:stop|wait)\b/i.test(transcript)) {
+          this.stopAllAudio("interrupted");
+          // Intentionally clear any half-finished words before "stop"/"wait" so they don't fire as a stray query.
+          this.utteranceBuffer = "";
+          this.onStateChange(VOICE_STATES.INTERRUPTED);
+          this.onInterrupt();
+        }
+        return;
       }
 
       if (msg.is_final) {

@@ -168,18 +168,76 @@ async function runTests() {
   assert.equal(ctrl.isRequestActive(req2), false, "Stale requestId must remain invalid");
   assert.equal(ctrl.isRequestActive(req3), true);
 
-  // Scenario 4: User interrupts JARVIS while speaking (barge-in)
+  // Scenario 4: Strict "stop"/"wait" barge-in (noise SpeechStarted, other speech, echo, and non-start "wait" must NOT interrupt)
   ttsDelayMs = 5;
   const req4 = ctrl.beginNewRequest();
-  const prep4 = await ctrl.prefetchSentenceAudio("This is a long sentence that will be interrupted.", req4);
+  const prep4 = await ctrl.prefetchSentenceAudio("Please wait a moment while I check that.", req4);
   const playPromise4 = ctrl.playPreparedAudio(prep4, req4);
   await new Promise((r) => setTimeout(r, 10));
-  // Simulate Deepgram SpeechStarted while speaking
+
+  // 4a. Noise-only SpeechStarted during playback must NOT interrupt
   ctrl._handleDeepgramMessage(JSON.stringify({ type: "SpeechStarted" }));
+  assert.equal(interruptedCount, 0, "Noise SpeechStarted must NOT interrupt");
+
+  // 4b. Other speech during playback must NOT interrupt
+  ctrl._handleDeepgramMessage(JSON.stringify({
+    type: "Results",
+    is_final: true,
+    channel: { alternatives: [{ transcript: "maybe check the weather later" }] },
+  }));
+  assert.equal(interruptedCount, 0, "Non-keyword speech must NOT interrupt");
+
+  // 4c. "I can't wait to hear" must NOT interrupt (not start-anchored)
+  ctrl._handleDeepgramMessage(JSON.stringify({
+    type: "Results",
+    is_final: false,
+    channel: { alternatives: [{ transcript: "I can't wait to hear" }] },
+  }));
+  assert.equal(interruptedCount, 0, "Mid-sentence 'wait' must NOT interrupt");
+
+  // 4d. JARVIS's own "wait" in its speech is filtered as echo and must NOT interrupt
+  ctrl._handleDeepgramMessage(JSON.stringify({
+    type: "Results",
+    is_final: false,
+    channel: { alternatives: [{ transcript: "wait" }] },
+  }));
+  assert.equal(interruptedCount, 0, "JARVIS's own echoed 'wait' must NOT interrupt");
+
+  // 4e. Explicit interim "stop" at start of utterance DOES interrupt immediately
+  ctrl._handleDeepgramMessage(JSON.stringify({
+    type: "Results",
+    is_final: false,
+    channel: { alternatives: [{ transcript: "Stop." }] },
+  }));
   await playPromise4;
-  assert.equal(interruptedCount, 1, "Barge-in must trigger onInterrupt");
+  assert.equal(interruptedCount, 1, "Explicit interim 'Stop.' must trigger onInterrupt");
   assert.equal(ctrl.isRequestActive(req4), false, "Interrupted request must never resume");
   assert.ok(states.includes(VOICE_STATES.INTERRUPTED));
+
+  // 4f. Idle "stop" does NOT trigger barge-in onInterrupt; it routes as a normal final transcript
+  ctrl._handleDeepgramMessage(JSON.stringify({
+    type: "Results",
+    is_final: true,
+    speech_final: true,
+    channel: { alternatives: [{ transcript: "stop" }] },
+  }));
+  assert.equal(interruptedCount, 1, "Idle 'stop' must NOT trigger barge-in");
+  assert.equal(finals[finals.length - 1], "stop");
+  finals.length = 0;
+
+  // 4g. After normal playback finishes (without barge-in), isPlaying resets to false and next command works
+  const req4g = ctrl.beginNewRequest();
+  const prep4g = await ctrl.prefetchSentenceAudio("Systems ready.", req4g);
+  await ctrl.playPreparedAudio(prep4g, req4g);
+  assert.equal(ctrl.isPlaying, false, "isPlaying must reset to false after normal playback completes");
+  ctrl._handleDeepgramMessage(JSON.stringify({
+    type: "Results",
+    is_final: true,
+    speech_final: true,
+    channel: { alternatives: [{ transcript: "open notepad" }] },
+  }));
+  assert.equal(finals[finals.length - 1], "open notepad", "Speech after playback must be processed normally");
+  finals.length = 0;
 
   // Scenario 5 & 6: Multiple microphone start/stop actions & repeated button clicks
   const startResults = await Promise.all([

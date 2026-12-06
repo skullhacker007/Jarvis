@@ -30,7 +30,7 @@ _GREETING_RE = re.compile(
     re.IGNORECASE,
 )
 _STOP_RE = re.compile(
-    r"^(?:stop|cancel|be\s+quiet|stop\s+talking|silence|shh|shut\s+up|hold\s+on|wait)(?:\s+jarvis)?[.!?]*$",
+    r"^(?:jarvis[, ]+)?(?:sir[, ]+)?(?:stop|wait)(?:\s+(?:jarvis|sir))?[.!?]*$",
     re.IGNORECASE,
 )
 _TIME_DATE_RE = re.compile(

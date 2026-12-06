@@ -5399,7 +5399,7 @@ async function classifyVoiceMode(transcript) {
     }
   } catch (e) {}
   // Unified JS fallback mirroring Python LocalModeRouter rules when :5008 is unreachable
-  if (/^(?:stop|cancel|be\s+quiet|stop\s+talking|silence|shh|shut\s+up|hold\s+on|wait)(?:\s+jarvis)?[.!?]*$/i.test(raw)) {
+  if (/^(?:jarvis[, ]+)?(?:sir[, ]+)?(?:stop|wait)(?:\s+(?:jarvis|sir))?[.!?]*$/i.test(raw)) {
     return { mode: "command", reason: "js_fallback_stop", fast_path: "stop", effective_text: raw };
   }
   if (/^(?:hi|hello|hey|good\s+(?:morning|afternoon|evening)|how\s+are\s+you|greetings)(?:\s+jarvis)?[.!?]*$/i.test(raw)) {
@@ -5594,7 +5594,7 @@ async function streamDiscussionAndSpeak(promptText, source = "voice") {
 
   const activeUiModeLabel = currentJarvisMode === "agent" ? "Agent Mode (Red Workspace)" : "System Mode (Blue HUD)";
   const discussionSysPrompt =
-    "You are JARVIS, a sharp, warm, natural conversational AI assistant with full Windows System Administrator access. Always address the user as sir. Speak in smooth, natural, flowing spoken English—use contractions, natural transitions, and conversational cadence, never sounding like a robotic readout, status log, or bulleted list. Keep conversational replies concise (1 to 3 sentences) unless the user asks for a full breakdown or list (such as agents, departments, models, skills, plugins, or system specs), in which case answer accurately using the live context below. Current Active UI Mode: " +
+    "You are JARVIS, a sharp, warm, natural conversational AI assistant with full Windows System Administrator access. Always address the user as sir. Speak in smooth, natural, flowing spoken English—use contractions, never sound like a robotic readout or bulleted list. Deliver only the core, important answer in 1 to 2 direct sentences with zero filler, preamble, or repetition, unless the user explicitly asks for a full breakdown or list (such as agents, departments, models, skills, plugins, or system specs), in which case answer accurately using the live context below. Current Active UI Mode: " +
     activeUiModeLabel +
     (liveSystemContext ? "\n\n" + liveSystemContext : "");
 
@@ -5995,8 +5995,8 @@ async function processDirective(prompt, shouldOpenInput = false, source = "text"
   // Fast-Path: Direct Phone Keypad / Dialer Matrix (100% Direct - No Microsoft Phone Link)
   const lowerDirective = clean.toLowerCase();
 
-  // Fast-Path: Direct Stop / Cancel (Never calls LLM)
-  if (/^(?:stop|cancel|hold\s+on|wait)(?:\s+jarvis)?[.!?]*$/i.test(lowerDirective)) {
+  // Fast-Path: Direct Stop / Wait (Never calls LLM or close_app)
+  if (/^(?:jarvis[, ]+)?(?:sir[, ]+)?(?:stop|wait)(?:\s+(?:jarvis|sir))?[.!?]*$/i.test(lowerDirective)) {
     stopAllSpokenAudio();
     isProcessingDirective = false;
     showJarvisFeedback("Standing by, sir.", "stop");

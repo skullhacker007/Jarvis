@@ -9,9 +9,11 @@ from voice.mode_router import LocalModeRouter
 TOOL_ACCURACY_CASES = [
     # (input_text, expected_mode, expected_fast_path)
     ("stop", "command", "stop"),
+    ("Stop.", "command", "stop"),
+    ("wait", "command", "stop"),
     ("stop jarvis", "command", "stop"),
-    ("be quiet", "command", "stop"),
-    ("silence", "command", "stop"),
+    ("be quiet", "discussion", None),
+    ("silence", "discussion", None),
     ("hello jarvis", "discussion", None),
     ("good morning", "discussion", None),
     ("hi", "discussion", None),
