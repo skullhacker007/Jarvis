@@ -54,12 +54,16 @@ kokoro_model_path = next((p for p in MODEL_CANDIDATES if p and os.path.exists(p)
 kokoro_voices_path = next((p for p in VOICES_CANDIDATES if p and os.path.exists(p)), None)
 piper_model_path = next((p for p in PIPER_MODEL_CANDIDATES if p and os.path.exists(p)), None)
 
-DEFAULT_KOKORO_VOICE = "bm_george"
+DEFAULT_KOKORO_VOICE = os.getenv("JARVIS_TTS_VOICE", "").strip() or "bm_george"
 KOKORO_VOICE_MAP = {
     "jarvis": DEFAULT_KOKORO_VOICE,
     "default": DEFAULT_KOKORO_VOICE,
-    "george": DEFAULT_KOKORO_VOICE,
-    "bm_george": DEFAULT_KOKORO_VOICE,
+    "george": "bm_george",
+    "bm_george": "bm_george",
+    "af_heart": "af_heart",
+    "am_adam": "am_adam",
+    "am_michael": "am_michael",
+    "bf_emma": "bf_emma",
 }
 
 kokoro_engine = None

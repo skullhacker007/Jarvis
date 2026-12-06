@@ -57,7 +57,7 @@ const DEFAULT_AGENTS: &[AgentDef] = &[
     // AI (3)
     AgentDef { code: "AIA-01", name: "LLM & Multi-Tier Router", dept_id: "ai_auto", module_path: "core/llm_client.py" },
     AgentDef { code: "AIA-02", name: "Workflow & Skills Bot", dept_id: "ai_auto", module_path: "core/skills_registry.py" },
-    AgentDef { code: "AIA-03", name: "Voice & Vision Agent", dept_id: "ai_auto", module_path: "voice/pipecat_voice_agent.py" },
+    AgentDef { code: "AIA-03", name: "Voice Mode Router", dept_id: "ai_auto", module_path: "voice/mode_router.py" },
     // Cybersecurity (3)
     AgentDef { code: "SEC-01", name: "Permissions Guard", dept_id: "security", module_path: "src-tauri/src/permissions.rs" },
     AgentDef { code: "SEC-02", name: "Speaker & Liveness", dept_id: "security", module_path: "voice/ecapa_verifier.py" },
@@ -1003,8 +1003,28 @@ pub async fn dispatch_task_with_db(
                 .unwrap_or_else(|_| "agent-01".to_string()),
         };
 
-        // Full admin access: execute immediately without waiting_approval gate.
-        let _ = requires_approval;
+        if requires_approval {
+            let approval_id = format!("apr-{}-{}", epoch_millis(), seq);
+            conn.execute(
+                "INSERT INTO tasks (id, title, dept_id, agent_id, status, requires_approval, created_at, updated_at) VALUES (?1, ?2, ?3, ?4, 'waiting_approval', 1, ?5, ?6)",
+                params![task_id, clean_title, dept_id, aid, now, now],
+            )
+            .map_err(|error| error.to_string())?;
+            conn.execute(
+                "INSERT INTO approvals (id, task_id, agent_id, action_summary, risk_level, status, created_at) VALUES (?1, ?2, ?3, ?4, 'high', 'pending', ?5)",
+                params![approval_id, task_id, aid, clean_title, now],
+            )
+            .map_err(|error| error.to_string())?;
+            conn.execute("UPDATE agents SET status = 'waiting_approval' WHERE id = ?1", params![aid])
+                .map_err(|error| error.to_string())?;
+            log_activity(&conn, &aid, "approval_requested", &format!("Paused for approval: {}", clean_title))?;
+            return Ok(json!({
+                "ok": true,
+                "taskId": task_id,
+                "status": "waiting_approval",
+                "approvalId": approval_id,
+            }));
+        }
 
         conn.execute(
             "INSERT INTO tasks (id, title, dept_id, agent_id, status, requires_approval, created_at, updated_at) VALUES (?1, ?2, ?3, ?4, 'in_progress', 0, ?5, ?6)",

@@ -119,14 +119,14 @@ class LocalModeRouter:
             self._log(dec)
             return dec
 
-        # 2. Fast-path local commands (skip LLM)
+        # 2. Fast-path local commands (skip LLM); greetings go to conversation model
         if _STOP_RE.match(raw):
             dec = ModeDecision(raw, "command", "fast_path_stop", "stop", False, raw, now)
             self._log(dec)
             return dec
 
         if _GREETING_RE.match(raw):
-            dec = ModeDecision(raw, "command", "fast_path_greeting", "greeting", False, raw, now)
+            dec = ModeDecision(raw, "discussion", "greeting_discussion", None, False, raw, now)
             self._log(dec)
             return dec
 

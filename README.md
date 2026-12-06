@@ -13,7 +13,7 @@
 
 | Component | Primary (Online) | Fallback (Offline / Failover) | Technical Role |
 | :--- | :--- | :--- | :--- |
-| **Real-Time Voice Pipeline** | **Pipecat Voice Agent** (`voice/pipecat_voice_agent.py`) | Local Audio Loop | Manages full-duplex audio streams, VAD, barge-in, and turn handling. |
+| **Real-Time Voice Pipeline** | **Voice Mode Router + Deepgram/Kokoro** (`voice/mode_router.py`, `src/modules/voicePipeline.js`) | Local Audio Loop | Manages full-duplex audio streams, barge-in, and deterministic command/discussion turn handling (`pipecat_voice_agent.py` archived). |
 | **Audio Enhancement** | **WebRTC AEC3 (`pyaec`) + RNNoise** (`voice/audio_enhancer.py`) | Direct PCM Pass-Through | Acoustic echo cancellation and noise suppression on 16 kHz mono PCM. |
 | **Speaker Verification** | **ECAPA-TDNN** (`voice/ecapa_verifier.py`) | Open Access (Unenrolled) | 192-d SpeechBrain speaker embeddings with anti-spoofing liveness checks. |
 | **Speech-to-Text (STT)** | **Deepgram Flux** | **Faster-Whisper / Web Speech** (Local) | Real-time streaming transcription with conversational boundary awareness. |
@@ -43,7 +43,7 @@ Configured provider catalogs are discovered at runtime. Candidates are probed an
 
 ### 3. Windows DPAPI Key Vault & Kernel Process Lifecycle
 * **Windows Credential Manager / DPAPI**: Directly interfaces with `crypt32.dll` (`CryptProtectData` & `CryptUnprotectData`) to encrypt API keys at rest in `data/vault.enc`.
-* **Kernel Job Object Binding**: Binds all child worker processes (`pipecat_voice_agent.py`, `neural_tts_service.py`, `playwright_browser.py`, `llm_client.py`) to Windows kernel Job Objects with `JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE`, ensuring zero orphan processes on exit.
+* **Kernel Job Object Binding**: Binds all child worker processes (`neural_tts_service.py`, `playwright_browser.py`, `llm_client.py`) to Windows kernel Job Objects with `JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE`, ensuring zero orphan processes on exit.
 * **Dynamic Permission Policies**: `src-tauri/src/permissions.rs` enforces configurable `Allow` / `Ask` / `Deny` rules across system actions.
 
 ### 4. Local Long-Term Memory & Optional RAG

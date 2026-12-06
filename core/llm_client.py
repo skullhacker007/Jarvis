@@ -271,6 +271,7 @@ async def serve_ai_router(port: int = 5008):
         return web.json_response({
             "status": "ok",
             "service": "unified-llm-router",
+            "speculative_enabled": os.getenv("JARVIS_ENABLE_SPECULATIVE", "0").strip().lower() in ("1", "true", "yes", "on"),
         })
 
     async def handle_models(req):
@@ -438,8 +439,27 @@ async def serve_ai_router(port: int = 5008):
     from dataclasses import asdict
     from voice.mode_router import LocalModeRouter
     from memory.memory_manager import get_memory_manager
+    from core.speculative import SpeculativeTurnAgent
     mode_router = LocalModeRouter()
     mem_mgr = get_memory_manager()
+    spec_enabled = os.getenv("JARVIS_ENABLE_SPECULATIVE", "0").strip().lower() in ("1", "true", "yes", "on")
+    spec_agent = SpeculativeTurnAgent(router) if spec_enabled else None
+
+    async def handle_speculative_draft(req):
+        if not spec_agent:
+            return web.json_response({"ok": False, "enabled": False})
+        data, err = await _parse_json_body(req)
+        if err:
+            return err
+        partial = str(data.get("partial_text", "")).strip()
+        history = data.get("history") if isinstance(data.get("history"), list) else None
+        await spec_agent.consider_speculative_draft(partial, history=history)
+        return web.json_response({"ok": True, "enabled": True, "drafting": spec_agent.is_drafting})
+
+    async def handle_speculative_abort(_req):
+        if spec_agent:
+            spec_agent.discard_draft()
+        return web.json_response({"ok": True})
 
     async def handle_memory_health(_req):
         return web.json_response(mem_mgr.health())
@@ -559,6 +579,12 @@ async def serve_ai_router(port: int = 5008):
 
         req_result: dict = {}
         try:
+            promoted_prefix = spec_agent.promote_draft_if_matches(prompt) if spec_agent else None
+            if promoted_prefix:
+                first_token_ms = round((time.perf_counter() - t_start) * 1000, 1)
+                token_count += 1
+                full_reply_chunks.append(promoted_prefix)
+                await resp.write((_json.dumps({"token": promoted_prefix, "first_token_ms": first_token_ms, "speculative": True}) + "\n").encode("utf-8"))
             async for tok in router.stream_reply(
                 prompt,
                 history=history,
@@ -628,12 +654,14 @@ async def serve_ai_router(port: int = 5008):
             }, status=503)
 
     async def handle_voice_capabilities(_req):
-        configured_voice = os.getenv("JARVIS_TTS_VOICE", "").strip()
+        configured_voice = os.getenv("JARVIS_TTS_VOICE", "").strip() or "bm_george"
         return web.json_response({
             "ok": True,
+            "tts_default": "kokoro",
+            "stt_default": "deepgram",
             "deepgram": bool(Config.DEEPGRAM_API_KEY),
             "kokoro": True,
-            "voice": configured_voice or "auto",
+            "voice": configured_voice,
             "groq": bool(Config.GROQ_API_KEY),
             "tavily": bool(Config.TAVILY_API_KEY),
             "interruption_supported": True,
@@ -651,13 +679,21 @@ async def serve_ai_router(port: int = 5008):
             await client_ws.close()
             return client_ws
 
-        dg_model = os.getenv("JARVIS_DEEPGRAM_MODEL", "flux-general-en").strip() or "flux-general-en"
-        dg_url = (
-            "wss://api.deepgram.com/v1/listen"
-            f"?model={dg_model}&language=en&encoding=linear16&sample_rate=16000&channels=1"
-            "&interim_results=true&endpointing=450&utterance_end_ms=1000"
-            "&vad_events=true&smart_format=true&punctuate=true"
-        )
+        dg_model = os.getenv("JARVIS_DEEPGRAM_MODEL", "nova-3").strip() or "nova-3"
+        dg_endpointing = int(os.getenv("DEEPGRAM_ENDPOINTING_MS", "400") or "400")
+        dg_utterance_end = int(os.getenv("DEEPGRAM_UTTERANCE_END_MS", "1000") or "1000")
+        if dg_model.lower().startswith("flux"):
+            dg_url = (
+                "wss://api.deepgram.com/v2/listen"
+                f"?model={dg_model}&encoding=linear16&sample_rate=16000"
+            )
+        else:
+            dg_url = (
+                "wss://api.deepgram.com/v1/listen"
+                f"?model={dg_model}&language=en&encoding=linear16&sample_rate=16000&channels=1"
+                f"&interim_results=true&endpointing={dg_endpointing}&utterance_end_ms={dg_utterance_end}"
+                "&vad_events=true&smart_format=true&punctuate=true"
+            )
         session = router.selector._get_session()
         dg_ws = None
         try:
@@ -790,6 +826,8 @@ async def serve_ai_router(port: int = 5008):
     app.router.add_post("/memory/restore", handle_memory_restore)
     app.router.add_get("/models", handle_models)
     app.router.add_post("/route_mode", handle_route_mode)
+    app.router.add_post("/speculative/draft", handle_speculative_draft)
+    app.router.add_post("/speculative/abort", handle_speculative_abort)
     app.router.add_post("/chat", handle_chat)
     app.router.add_post("/chat/stream", handle_chat_stream)
     app.router.add_post("/chat_tool", handle_chat_tool)

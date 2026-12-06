@@ -5303,6 +5303,7 @@ let lastAckKey = null;
 let discussionHistory = [];
 let lastProcessedVoice = "";
 let lastProcessedTime = 0;
+let speculativeDraftTimer = null;
 
 const voicePipeline = new VoicePipelineController({
   onStateChange: (state, detail) => {
@@ -5312,8 +5313,26 @@ const voicePipeline = new VoicePipelineController({
     if (visorStatusLabel && interimText) {
       visorStatusLabel.textContent = `LISTENING // "${interimText.slice(0, 64)}"`;
     }
+    if (speculativeDraftTimer) {
+      clearTimeout(speculativeDraftTimer);
+      speculativeDraftTimer = null;
+    }
+    if (window.__jarvisSpeculativeEnabled && interimText && interimText.trim().length >= 6) {
+      const snapshot = interimText.trim();
+      speculativeDraftTimer = setTimeout(() => {
+        authFetch("http://127.0.0.1:5008/speculative/draft", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ partial_text: snapshot, history: discussionHistory.slice(-10) }),
+        }).catch(() => {});
+      }, 350);
+    }
   },
   onFinalTranscript: (finalText) => {
+    if (speculativeDraftTimer) {
+      clearTimeout(speculativeDraftTimer);
+      speculativeDraftTimer = null;
+    }
     const normalized = normalizeVoiceTranscription(finalText);
     if (!normalized) return;
     const now = Date.now();
@@ -5365,24 +5384,42 @@ function stopAllSpokenAudio() {
 }
 
 async function classifyVoiceMode(transcript) {
+  const raw = (transcript || "").trim();
+  if (!raw) {
+    return { mode: "discussion", reason: "empty_default", fast_path: null, effective_text: "" };
+  }
   try {
     const resp = await authFetch("http://127.0.0.1:5008/route_mode", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ transcript }),
+      body: JSON.stringify({ transcript: raw }),
     });
     if (resp.ok) {
       return await resp.json();
     }
   } catch (e) {}
-  // Fast local JS fallback if port 5008 is unreachable
-  const lower = (transcript || "").toLowerCase().trim();
-  const isCmd = /^(?:please\s+)?(?:open|launch|start|run|close|quit|exit|kill|terminate|minimize|maximize|restore|snap|play|pause|resume|skip|next|prev(?:ious)?|navigate|go\s+(?:to|back|forward)|refresh|reload|new\s+tab|close\s+tab|create|make|new\s+(?:file|folder|directory|document|tab|note)|delete|remove|modify|edit|update|rename|save|mute|unmute|volume|screenshot|click|type|write|press|scroll|call|dial|remember|recall|forget|undo|redo|copy|paste|select\s+all|git\s+|find\s+file|switch\s+to|focus\s+|lock\s+screen|sleep|shutdown|restart)/i.test(lower);
+  // Unified JS fallback mirroring Python LocalModeRouter rules when :5008 is unreachable
+  if (/^(?:stop|cancel|be\s+quiet|stop\s+talking|silence|shh|shut\s+up|hold\s+on|wait)(?:\s+jarvis)?[.!?]*$/i.test(raw)) {
+    return { mode: "command", reason: "js_fallback_stop", fast_path: "stop", effective_text: raw };
+  }
+  if (/^(?:hi|hello|hey|good\s+(?:morning|afternoon|evening)|how\s+are\s+you|greetings)(?:\s+jarvis)?[.!?]*$/i.test(raw)) {
+    return { mode: "discussion", reason: "js_fallback_greeting_discussion", fast_path: null, effective_text: raw };
+  }
+  if (/^(?:what(?:\s+is|'s)?\s+(?:the\s+)?(?:current\s+)?time(?:\s+now)?|what\s+time(?:\s+is\s+it)?(?:\s+now)?|current\s+time|time\s+now|what(?:\s+is|'s)?\s+(?:the\s+|today's\s+)?(?:date|day)|what\s+(?:day|date)\s+is\s+(?:it|today)|today's\s+date)[.!?]*$/i.test(raw)) {
+    return { mode: "command", reason: "js_fallback_time_date", fast_path: "time_date", effective_text: raw };
+  }
+  if (/^(?:please\s+)?(?:open|launch|start)\s+(?:the\s+)?(notepad|calculator|calc|chrome|edge|vs\s*code|vscode|code|terminal|cmd|powershell|spotify|explorer|settings|paint|task\s+manager)[.!?]*$/i.test(raw)) {
+    return { mode: "command", reason: "js_fallback_launch_app", fast_path: "launch_app", effective_text: raw };
+  }
+  if (/^(?:why|how|what|who|when|where|which|explain|tell\s+me|describe|summarize|compare|analyze|debate|discuss|let's\s+talk|think\s+about|in\s+your\s+opinion|can\s+you\s+explain|could\s+you\s+tell|continue|go\s+on|keep\s+going|elaborate)\b/i.test(raw)) {
+    return { mode: "discussion", reason: "js_fallback_discussion_rule", fast_path: null, effective_text: raw };
+  }
+  const isCmd = /^(?:please\s+)?(?:open|launch|start|run|close|quit|exit|kill|terminate|minimize|maximize|restore|snap|play|pause|resume|skip|next|prev(?:ious)?|navigate|go\s+(?:to|back|forward)|refresh|reload|new\s+tab|close\s+tab|create|make|new\s+(?:file|folder|directory|document|tab|note)|delete|remove|modify|edit|update|rename|save|mute|unmute|volume|screenshot|click|type|write|press|scroll|call|dial|remember|recall|forget|undo|redo|copy|paste|select\s+all|git\s+|find\s+file|switch\s+to|focus\s+|lock\s+screen|sleep|shutdown|restart)/i.test(raw);
   return {
     mode: isCmd ? "command" : "discussion",
     reason: isCmd ? "js_fallback_command" : "js_fallback_discussion",
     fast_path: null,
-    effective_text: transcript,
+    effective_text: raw,
   };
 }
 
@@ -5569,6 +5606,10 @@ async function streamDiscussionAndSpeak(promptText, source = "voice") {
       const hResp = await authFetch("http://127.0.0.1:5008/health", { signal: healthCtrl.signal });
       clearTimeout(hTimer);
       if (hResp.ok) {
+        try {
+          const hJson = await hResp.clone().json();
+          window.__jarvisSpeculativeEnabled = Boolean(hJson?.speculative_enabled);
+        } catch (e) {}
         const resp = await authFetch("http://127.0.0.1:5008/chat/stream", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
@@ -6984,6 +7025,15 @@ async function setMicrophoneListening(shouldListen, announce = false) {
       if (started) {
         setSystemState("listening");
         if (announce) showJarvisFeedback("Microphone listening started.", "listening");
+      } else if (!announce) {
+        // Retry once after router warm-up if initial startup connection raced :5008
+        setTimeout(() => {
+          if (!voicePipeline.isListening() && !voiceMutedByUser) {
+            voicePipeline.startListening().then((ok) => {
+              if (ok) setSystemState("listening");
+            }).catch(() => {});
+          }
+        }, 2500);
       }
     } else {
       voicePipeline.stopListening();
@@ -6992,7 +7042,11 @@ async function setMicrophoneListening(shouldListen, announce = false) {
     }
   } finally {
     visorSttBtn.disabled = false;
-    setSystemState(currentState);
+    if (voicePipeline.isListening()) {
+      setSystemState("listening");
+    } else {
+      setSystemState(currentState);
+    }
   }
 }
 
@@ -7331,6 +7385,10 @@ async function runStartupReadinessAndGreeting() {
       probeEndpointWithDeadline("http://127.0.0.1:5008/probe", 45000),
       invoke("refresh_ai_models").catch(() => null),
     ]);
+    // Ensure voice agent is actively listening once :5008 router is online
+    if (!voicePipeline.isListening() && !voiceMutedByUser) {
+      setMicrophoneListening(true).catch(() => {});
+    }
     let res = probeRes.status === "fulfilled" ? probeRes.value : null;
     if (!res?.ok) {
       try {

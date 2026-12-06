@@ -49,6 +49,10 @@ data/documents/*
 data/uploads/
 data/browser_profile/
 data/swarm_state.db
+data/jarvis_memory.db
+data/backups/
+JarvisDB/
+tools/platform-tools/
 data/owner_ecapa_embedding.npy
 cartesia_voices.json
 local_perf.json

@@ -36,7 +36,7 @@ def test_mode_router():
         r = LocalModeRouter(log_path=log_file)
 
         cases = [
-            ("hello jarvis", "command", "greeting"),
+            ("hello jarvis", "discussion", None),
             ("what time is it", "command", "time_date"),
             ("open notepad", "command", "launch_app"),
             ("explain how quantum entanglement works", "discussion", None),
