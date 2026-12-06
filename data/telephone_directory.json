@@ -1,5 +1,0 @@
-{
-  "version": "1.0",
-  "description": "Centralized persistent telephone directory for JARVIS. Contacts are populated dynamically via runtime additions or phone sync.",
-  "contacts": []
-}

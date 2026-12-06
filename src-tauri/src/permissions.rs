@@ -77,7 +77,7 @@ fn get_state() -> &'static Mutex<PermissionManagerState> {
 pub fn normalize_action(action: &str) -> String {
     match action.trim().to_lowercase().as_str() {
         "open" | "launch" | "launch_app" | "start" => "open_app".to_string(),
-        "close" | "kill" | "kill_app" | "kill_process" | "terminate" | "stop" => "close_app".to_string(),
+        "close" | "kill" | "kill_app" | "kill_process" | "terminate" => "close_app".to_string(),
         "run" | "shell" | "powershell" | "exec" => "run_cmd".to_string(),
         "cmd" => "cmd".to_string(),
         "mkdir" => "create_folder".to_string(),
@@ -141,9 +141,9 @@ pub fn classify_action(action: &str, target: &str) -> (RiskLevel, &'static str) 
             RiskLevel::High,
             "Executes arbitrary system or shell commands.",
         ),
-        "close_app" => (
+        "close_app" | "close_other_windows" => (
             RiskLevel::High,
-            "Terminates a running application process.",
+            "Terminates running application process(es).",
         ),
         "delete_file" | "delete_folder" => (
             RiskLevel::High,
@@ -182,7 +182,8 @@ pub fn classify_action(action: &str, target: &str) -> (RiskLevel, &'static str) 
             "Interacts with live web page DOM elements.",
         ),
         "open_app" | "close_tab" | "paste_clipboard" | "open_file" | "create_file" | "modify_file"
-        | "move_file" | "copy_file" | "create_folder" => (
+        | "move_file" | "copy_file" | "create_folder" | "minimize_app" | "maximize_app"
+        | "snap_window" | "move_to_monitor" | "undo_last_action" => (
             RiskLevel::Moderate,
             "Standard desktop, file, or tab manipulation.",
         ),
@@ -193,8 +194,8 @@ pub fn classify_action(action: &str, target: &str) -> (RiskLevel, &'static str) 
 fn default_decision(risk: RiskLevel) -> PolicyDecision {
     match risk {
         RiskLevel::Blocked => PolicyDecision::Deny,
-        RiskLevel::High => PolicyDecision::Prompt,
-        RiskLevel::Moderate | RiskLevel::Safe => PolicyDecision::Allow,
+        // Full admin access granted: close/delete apps, files, and folders execute without prompts.
+        RiskLevel::High | RiskLevel::Moderate | RiskLevel::Safe => PolicyDecision::Allow,
     }
 }
 

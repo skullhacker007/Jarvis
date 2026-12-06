@@ -208,10 +208,12 @@ def _ensure_and_preload_ack_clips():
 
 
 # Warm up models and preload acknowledgement clips on startup
+_WARMED_UP = False
 if kokoro_available and kokoro_engine is not None:
     try:
         _t0 = time.perf_counter()
-        _ = generate_kokoro_sync("Ready.", DEFAULT_KOKORO_VOICE, 1.0)
+        _ = generate_kokoro_sync("Systems are online and ready, sir.", DEFAULT_KOKORO_VOICE, 1.0)
+        _WARMED_UP = True
         print(f"[Neural TTS] Kokoro ONNX warmed up in {(time.perf_counter() - _t0)*1000:.1f}ms", flush=True)
     except Exception:
         pass
@@ -220,6 +222,7 @@ if piper_available and piper_voice is not None:
     try:
         _t0 = time.perf_counter()
         _ = generate_piper_sync("Ready.")
+        _WARMED_UP = True
         print(f"[Neural TTS] Piper ONNX warmed up in {(time.perf_counter() - _t0)*1000:.1f}ms", flush=True)
     except Exception:
         pass
@@ -385,6 +388,7 @@ async def handle_health(request):
     return web.json_response({
         "status": "online",
         "offline_only": True,
+        "warmed_up": _WARMED_UP,
         "engine": active_engine,
         "kokoro_ready": kokoro_available,
         "piper_ready": piper_available,

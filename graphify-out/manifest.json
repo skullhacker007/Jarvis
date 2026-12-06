@@ -126,9 +126,9 @@
     "semantic_hash": ""
   },
   "core/llm_client.py": {
-    "mtime": 1796538311.6168947,
-    "seen": 1796538350.5924401,
-    "ast_hash": "a8c93b2e2af376480acea4a587b6dd4a",
+    "mtime": 1796544540.1566725,
+    "seen": 1796544628.0436153,
+    "ast_hash": "69dd68ab86efaab45deef170d7e1cbf6",
     "semantic_hash": ""
   },
   "core/local_auth.py": {
@@ -138,9 +138,9 @@
     "semantic_hash": ""
   },
   "core/model_selector.py": {
-    "mtime": 1796398404.4933681,
-    "seen": 1796405213.2554011,
-    "ast_hash": "ee780b642b538b41676babe5e471f171",
+    "mtime": 1796544557.693441,
+    "seen": 1796544628.0436153,
+    "ast_hash": "c84906d577de305f9e29b661291571b9",
     "semantic_hash": ""
   },
   "core/persona.py": {
@@ -162,9 +162,9 @@
     "semantic_hash": ""
   },
   "core/swarm_engine.py": {
-    "mtime": 1796536437.564132,
-    "seen": 1796536503.5813115,
-    "ast_hash": "048ab430689825876a2f88ecf36a7b09",
+    "mtime": 1796544518.3244188,
+    "seen": 1796544628.0436153,
+    "ast_hash": "d35797f6e5980904d1ec479620cbebed",
     "semantic_hash": ""
   },
   "core/task_planner.py": {
@@ -183,12 +183,6 @@
     "mtime": 1796533084.4582067,
     "seen": 1796536503.5813115,
     "ast_hash": "838222f741248cdb1ee6fb52220a6711",
-    "semantic_hash": ""
-  },
-  "data/telephone_directory.json": {
-    "mtime": 1795786246.03697,
-    "seen": 1796405213.2554011,
-    "ast_hash": "9120bdd1bcd07d7f0b84bc5c607c72d5",
     "semantic_hash": ""
   },
   "find_cartesia_voice.py": {
@@ -210,9 +204,9 @@
     "semantic_hash": ""
   },
   "memory/memory_manager.py": {
-    "mtime": 1796533084.53189,
-    "seen": 1796536503.5813115,
-    "ast_hash": "00ce899f847b886c655812aea1796744",
+    "mtime": 1796544421.5536654,
+    "seen": 1796544628.0436153,
+    "ast_hash": "9b13a4bafae37991e3df6e02f592f0f0",
     "semantic_hash": ""
   },
   "memory/rag_engine.py": {
@@ -300,9 +294,9 @@
     "semantic_hash": ""
   },
   "scripts/neural_tts_service.py": {
-    "mtime": 1796536437.3929613,
-    "seen": 1796536503.5813115,
-    "ast_hash": "2cef5a0d92f288642e3e1ae53ea092e8",
+    "mtime": 1796544315.6755123,
+    "seen": 1796544628.0436153,
+    "ast_hash": "d573bf1af90022767c977fdf5baac8bb",
     "semantic_hash": ""
   },
   "scripts/setup-env.js": {
@@ -384,9 +378,9 @@
     "semantic_hash": ""
   },
   "src-tauri/src/lib.rs": {
-    "mtime": 1796533084.5358758,
-    "seen": 1796536503.5813115,
-    "ast_hash": "cad923a80bdb65884dfc53b8a97301c9",
+    "mtime": 1796544582.5753202,
+    "seen": 1796544628.0436153,
+    "ast_hash": "d8ec9d28124f5cf6714665294c44e5e8",
     "semantic_hash": ""
   },
   "src-tauri/src/main.rs": {
@@ -402,9 +396,9 @@
     "semantic_hash": ""
   },
   "src-tauri/src/permissions.rs": {
-    "mtime": 1796536082.1150742,
-    "seen": 1796536503.5813115,
-    "ast_hash": "fd9a35d3a300884ff52292945b839829",
+    "mtime": 1796545421.418446,
+    "seen": 1796545426.65544,
+    "ast_hash": "aa61d723bb80f9dd81a37daceece8bd0",
     "semantic_hash": ""
   },
   "src-tauri/src/swarm.rs": {
@@ -666,9 +660,9 @@
     "semantic_hash": ""
   },
   "voice/mode_router.py": {
-    "mtime": 1796536297.058697,
-    "seen": 1796536503.5818143,
-    "ast_hash": "a34ee660f101d7f3a623a27f792d6291",
+    "mtime": 1796544274.6336193,
+    "seen": 1796544628.0436153,
+    "ast_hash": "6b057203986f1e15654edd09620164d0",
     "semantic_hash": ""
   },
   "voice/pipecat_voice_agent.py": {
@@ -1134,9 +1128,9 @@
     "semantic_hash": ""
   },
   "core/permissions.py": {
-    "mtime": 1796533084.454491,
-    "seen": 1796536503.5813115,
-    "ast_hash": "025b4eb3b86a523f4af36fb40ab976dc",
+    "mtime": 1796544465.7758956,
+    "seen": 1796544628.0436153,
+    "ast_hash": "1bcebe93d1c9e6a7ee0d2b4b8f1a8008",
     "semantic_hash": ""
   },
   "core/reliability.py": {
@@ -1197,6 +1191,18 @@
     "mtime": 1796533084.4626083,
     "seen": 1796536503.5818143,
     "ast_hash": "546842b4548e53a78ead093366d54a80",
+    "semantic_hash": ""
+  },
+  "tests/test_tool_accuracy.py": {
+    "mtime": 1796544287.6601336,
+    "seen": 1796544628.0436153,
+    "ast_hash": "ca0e22f14aa32e0416d4051a882dddf5",
+    "semantic_hash": ""
+  },
+  "tests/test_v2_phases.py": {
+    "mtime": 1796544660.9425704,
+    "seen": 1796545426.65544,
+    "ast_hash": "a015143e72a14ea64fc7006cd594ed7d",
     "semantic_hash": ""
   },
   "package-lock.json": {

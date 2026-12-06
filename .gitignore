@@ -50,6 +50,7 @@ data/uploads/
 data/browser_profile/
 data/swarm_state.db
 data/jarvis_memory.db
+data/telephone_directory.json
 data/backups/
 JarvisDB/
 tools/platform-tools/

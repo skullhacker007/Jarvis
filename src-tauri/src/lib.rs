@@ -1598,6 +1598,9 @@ mod win32_apps {
         fn BringWindowToTop(hWnd: HWND) -> BOOL;
         fn AttachThreadInput(idAttach: DWORD, idAttachTo: DWORD, fAttach: BOOL) -> BOOL;
         fn GetCurrentThreadId() -> DWORD;
+        fn SetWindowPos(hWnd: HWND, hWndInsertAfter: HWND, X: i32, Y: i32, cx: i32, cy: i32, uFlags: u32) -> BOOL;
+        fn GetSystemMetrics(nIndex: i32) -> i32;
+        fn PostMessageW(hWnd: HWND, Msg: u32, wParam: usize, lParam: isize) -> BOOL;
     }
 
     const GW_OWNER: u32 = 4;
@@ -1700,6 +1703,123 @@ mod win32_apps {
             EnumWindows(focus_enum_proc, &mut ft as *mut _ as LPARAM);
         }
         ft.found
+    }
+
+    pub fn verify_window_exists(target: &str) -> bool {
+        let tgt = target.trim().to_lowercase();
+        if tgt.is_empty() {
+            return false;
+        }
+        get_taskbar_windows().into_iter().any(|(_, title)| {
+            let tl = title.to_lowercase();
+            tl != "jarvis" && !tl.contains("navi holographic") && tl.contains(&tgt)
+        })
+    }
+
+    struct WindowOpTarget {
+        target: String,
+        cmd_show: i32,
+        found: bool,
+    }
+
+    extern "system" fn show_enum_proc(hwnd: HWND, lparam: LPARAM) -> BOOL {
+        unsafe {
+            if IsWindowVisible(hwnd) != 0 && GetWindowTextLengthW(hwnd) > 0 {
+                let mut buf = [0u16; 512];
+                let len = GetWindowTextW(hwnd, buf.as_mut_ptr(), 512);
+                if len > 0 {
+                    let title = String::from_utf16_lossy(&buf[..len as usize]).to_lowercase();
+                    if title == "jarvis" || title.contains("navi holographic") {
+                        return 1;
+                    }
+                    let op = &mut *(lparam as *mut WindowOpTarget);
+                    if title.contains(&op.target) {
+                        ShowWindow(hwnd, op.cmd_show);
+                        op.found = true;
+                        return 0;
+                    }
+                }
+            }
+            1
+        }
+    }
+
+    pub fn show_window_state(target: &str, cmd_show: i32) -> bool {
+        let mut op = WindowOpTarget {
+            target: target.trim().to_lowercase(),
+            cmd_show,
+            found: false,
+        };
+        if op.target.is_empty() {
+            return false;
+        }
+        unsafe {
+            EnumWindows(show_enum_proc, &mut op as *mut _ as LPARAM);
+        }
+        op.found
+    }
+
+    pub fn snap_window(target: &str, side: &str) -> bool {
+        let tgt = target.trim().to_lowercase();
+        let mut ft = FocusTarget { target: tgt, found: false };
+        unsafe {
+            EnumWindows(focus_enum_proc, &mut ft as *mut _ as LPARAM);
+            if !ft.found {
+                return false;
+            }
+            let hwnd = crate::win32_system_agent::LAST_EXTERNAL_HWND.load(std::sync::atomic::Ordering::SeqCst) as HWND;
+            if hwnd.is_null() {
+                return false;
+            }
+            let sw = GetSystemMetrics(0).max(800);
+            let sh = GetSystemMetrics(1).max(600);
+            let x = if side.eq_ignore_ascii_case("right") { sw / 2 } else { 0 };
+            SetWindowPos(hwnd, std::ptr::null_mut(), x, 0, sw / 2, sh - 40, 0x0040);
+        }
+        true
+    }
+
+    pub fn close_other_windows(keep_target: &str) -> usize {
+        let self_pid = std::process::id();
+        let keep = keep_target.trim().to_lowercase();
+        let mut closed = 0usize;
+        struct CloseCtx {
+            self_pid: u32,
+            keep: String,
+            closed: usize,
+        }
+        extern "system" fn close_enum_proc(hwnd: HWND, lparam: LPARAM) -> BOOL {
+            unsafe {
+                if IsWindowVisible(hwnd) != 0 && GetWindowTextLengthW(hwnd) > 0 {
+                    let mut pid: DWORD = 0;
+                    GetWindowThreadProcessId(hwnd, &mut pid);
+                    let ctx = &mut *(lparam as *mut CloseCtx);
+                    if pid == ctx.self_pid {
+                        return 1;
+                    }
+                    let mut buf = [0u16; 512];
+                    let len = GetWindowTextW(hwnd, buf.as_mut_ptr(), 512);
+                    if len > 0 {
+                        let title = String::from_utf16_lossy(&buf[..len as usize]).to_lowercase();
+                        if title == "jarvis" || title.contains("navi holographic") {
+                            return 1;
+                        }
+                        if !ctx.keep.is_empty() && title.contains(&ctx.keep) {
+                            return 1;
+                        }
+                        PostMessageW(hwnd, 0x0010, 0, 0); // WM_CLOSE
+                        ctx.closed += 1;
+                    }
+                }
+                1
+            }
+        }
+        let mut ctx = CloseCtx { self_pid, keep, closed: 0 };
+        unsafe {
+            EnumWindows(close_enum_proc, &mut ctx as *mut _ as LPARAM);
+        }
+        closed = ctx.closed;
+        closed
     }
 }
 
@@ -5014,6 +5134,8 @@ Write-Output "NOT_FOUND"
 }
 
 // Centralized Permission-Gated System Action Executor
+static SESSION_UNDO_STACK: std::sync::Mutex<Vec<(String, String)>> = std::sync::Mutex::new(Vec::new());
+
 fn execute_system_action(action: &str, target: &str) -> Result<String, String> {
     permissions::check_sync_policy(action, target)?;
     execute_system_action_unchecked(action, target)
@@ -5033,8 +5155,66 @@ fn execute_system_action_unchecked(action: &str, target: &str) -> Result<String,
             }
             execute_system_action("open_app", target)
         }
+        "minimize_app" => {
+            #[cfg(windows)]
+            {
+                if win32_apps::show_window_state(clean_target, 6) {
+                    if let Ok(mut u) = SESSION_UNDO_STACK.lock() {
+                        u.push(("focus_app".to_string(), clean_target.to_string()));
+                    }
+                    return Ok(format!("Minimized {}", clean_target));
+                }
+            }
+            Err(format!("No matching window found to minimize: {}", clean_target))
+        }
+        "maximize_app" => {
+            #[cfg(windows)]
+            {
+                if win32_apps::show_window_state(clean_target, 3) {
+                    if let Ok(mut u) = SESSION_UNDO_STACK.lock() {
+                        u.push(("minimize_app".to_string(), clean_target.to_string()));
+                    }
+                    return Ok(format!("Maximized {}", clean_target));
+                }
+            }
+            Err(format!("No matching window found to maximize: {}", clean_target))
+        }
+        "snap_window" => {
+            let (app_part, side) = clean_target.split_once('|').unwrap_or((clean_target, "left"));
+            #[cfg(windows)]
+            {
+                if win32_apps::snap_window(app_part, side) {
+                    return Ok(format!("Snapped {} to {}", app_part, side));
+                }
+            }
+            Err(format!("Could not snap window: {}", clean_target))
+        }
+        "close_other_windows" => {
+            #[cfg(windows)]
+            {
+                let count = win32_apps::close_other_windows(clean_target);
+                return Ok(format!("Closed {} other window(s) (excluding Jarvis).", count));
+            }
+            #[cfg(not(windows))]
+            Err("Unsupported platform".to_string())
+        }
+        "undo_last_action" => {
+            let popped = SESSION_UNDO_STACK.lock().ok().and_then(|mut u| u.pop());
+            if let Some((undo_act, undo_tgt)) = popped {
+                execute_system_action_unchecked(&undo_act, &undo_tgt)
+            } else {
+                Ok("Nothing to undo in this session.".to_string())
+            }
+        }
         "open" | "open_app" | "launch" | "launch_app" | "start" => {
-            win_sys_ops::launch_windows_app(clean_target)
+            let res = win_sys_ops::launch_windows_app(clean_target)?;
+            #[cfg(windows)]
+            {
+                if let Ok(mut u) = SESSION_UNDO_STACK.lock() {
+                    u.push(("close_app".to_string(), clean_target.to_string()));
+                }
+            }
+            Ok(res)
         }
         "close" | "close_app" | "kill" | "kill_process" | "terminate" | "stop" => {
             win_sys_ops::close_windows_app_or_process(clean_target)

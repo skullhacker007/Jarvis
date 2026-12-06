@@ -374,6 +374,15 @@ class MemoryManager:
                 deleted_at REAL NOT NULL,
                 version INTEGER NOT NULL
             );
+
+            -- Phase 7 key index so model/recall can locate stored facts by key
+            CREATE TABLE IF NOT EXISTS memory_keys (
+                key TEXT NOT NULL,
+                memory_id TEXT NOT NULL,
+                store TEXT NOT NULL,
+                PRIMARY KEY (key, memory_id)
+            );
+            CREATE INDEX IF NOT EXISTS idx_memory_keys_key ON memory_keys(key);
             """
         )
         # Safe schema migration for pre-existing databases
@@ -817,6 +826,18 @@ class MemoryManager:
                     "INSERT INTO memories_fts(id, store, category, content) VALUES (?, ?, ?, ?)",
                     (entry_id, store_norm, effective_category or "", scrubbed),
                 )
+                # Index extracted keys for fast exact-key fact lookup
+                key_tokens = {
+                    t for t in re.findall(r"[a-z0-9_]{3,}", scrubbed.lower())
+                    if t not in {"the", "and", "that", "this", "with", "from", "your", "have", "user", "assistant"}
+                }
+                if effective_category:
+                    key_tokens.add(effective_category.lower())
+                for k_tok in list(key_tokens)[:16]:
+                    conn.execute(
+                        "INSERT OR IGNORE INTO memory_keys(key, memory_id, store) VALUES (?, ?, ?)",
+                        (k_tok, entry_id, store_norm),
+                    )
                 conn.commit()
             finally:
                 conn.close()
@@ -988,6 +1009,15 @@ class MemoryManager:
                         persistent_targets,
                     ).fetchall()
 
+                    key_hits: dict[str, int] = {}
+                    if q_terms:
+                        k_placeholders = ",".join("?" for _ in q_terms)
+                        for kr in conn.execute(
+                            f"SELECT memory_id, COUNT(*) AS hits FROM memory_keys WHERE key IN ({k_placeholders}) GROUP BY memory_id",
+                            sorted(q_terms),
+                        ).fetchall():
+                            key_hits[str(kr["memory_id"])] = int(kr["hits"])
+
                     now = time.time()
                     for r in rows:
                         mid = str(r["id"])
@@ -999,7 +1029,7 @@ class MemoryManager:
                             cos = _cosine_similarity(q_vec_primary, vec)
                         else:
                             cos = 0.0
-                        fts_boost = fts_scores.get(mid, 0.0)
+                        fts_boost = fts_scores.get(mid, 0.0) + (0.6 * key_hits.get(mid, 0))
                         age_hours = max(0.0, (now - float(r["updated_at"])) / 3600.0)
                         recency = 0.25 / (1.0 + age_hours / 24.0)
                         store_weight = 0.35 if r["store"] == "explicit" else (0.25 if r["store"] == "project" else 0.15)

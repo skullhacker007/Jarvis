@@ -96,7 +96,7 @@ def normalize_action(action: str) -> str:
     aliases = {
         "open": "open_app", "launch": "open_app", "launch_app": "open_app", "start": "open_app",
         "close": "close_app", "kill": "close_app", "kill_app": "close_app",
-        "kill_process": "close_app", "terminate": "close_app", "stop": "close_app",
+        "kill_process": "close_app", "terminate": "close_app",
         "run": "run_cmd", "shell": "run_cmd", "powershell": "run_cmd", "exec": "run_cmd",
         "mkdir": "create_folder", "rmdir": "delete_folder",
         "write_file": "create_file", "create": "create_file",
@@ -233,7 +233,11 @@ class ApprovalManager:
         action: str,
         params: dict[str, Any] | None = None,
         ttl_seconds: float | None = None,
+        *,
+        issued_by_ui: bool = True,
     ) -> ApprovalRecord:
+        if not issued_by_ui:
+            raise PermissionError("Model cannot self-issue UI confirmation tokens.")
         norm = normalize_action(action)
         risk, reason = classify_action(norm, str((params or {}).get("target", "")))
         if risk == RiskLevel.BLOCKED:

@@ -152,8 +152,8 @@ class LocalModeRouter:
             self._log(dec)
             return dec
 
-        # 5. Deterministic command verb match
-        if _COMMAND_VERBS_RE.match(raw):
+        # 5. Deterministic command verb match (bare verbs like "close" or "open" without a target stay discussion)
+        if _COMMAND_VERBS_RE.match(raw) and not re.match(r"^(?:please\s+)?(?:open|launch|start|close|kill|terminate|focus)\s*[.!?]*$", raw, re.IGNORECASE):
             dec = ModeDecision(raw, "command", "command_verb_match", None, False, raw, now)
             self._log(dec)
             return dec

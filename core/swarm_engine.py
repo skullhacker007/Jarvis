@@ -287,6 +287,19 @@ class SwarmEngine:
                     resolved_at TEXT
                 );
 
+                CREATE TABLE IF NOT EXISTS routines (
+                    id TEXT PRIMARY KEY,
+                    title TEXT NOT NULL,
+                    dept_id TEXT NOT NULL DEFAULT 'ai_auto',
+                    interval_sec REAL NOT NULL,
+                    next_run_ts REAL NOT NULL,
+                    one_shot INTEGER NOT NULL DEFAULT 0,
+                    enabled INTEGER NOT NULL DEFAULT 1,
+                    last_run_ts REAL,
+                    run_count INTEGER NOT NULL DEFAULT 0,
+                    created_at TEXT NOT NULL
+                );
+
                 CREATE TABLE IF NOT EXISTS activity_log (
                     id INTEGER PRIMARY KEY AUTOINCREMENT,
                     ts TEXT NOT NULL,
@@ -931,3 +944,58 @@ class SwarmEngine:
             verifier=verifier,
             rollback=rollback,
         )
+
+    def schedule_routine(
+        self,
+        title: str,
+        interval_sec: float,
+        dept_id: str = "ai_auto",
+        one_shot: bool = False,
+    ) -> Dict[str, Any]:
+        clean = (title or "").strip()
+        if not clean:
+            return {"ok": False, "error": "Routine title cannot be empty"}
+        interval = max(0.05, float(interval_sec))
+        rid = f"rtn-{int(time.time() * 1000)}-{uuid.uuid4().hex[:6]}"
+        now_ts = time.time()
+        with self._connect() as conn:
+            conn.execute(
+                "INSERT INTO routines (id, title, dept_id, interval_sec, next_run_ts, one_shot, enabled, created_at) VALUES (?, ?, ?, ?, ?, ?, 1, ?)",
+                (rid, clean, dept_id, interval, now_ts + interval, 1 if one_shot else 0, _utc_now()),
+            )
+        return {"ok": True, "id": rid, "title": clean, "interval_sec": interval, "one_shot": one_shot}
+
+    def list_routines(self) -> List[Dict[str, Any]]:
+        with self._connect() as conn:
+            rows = conn.execute("SELECT * FROM routines ORDER BY next_run_ts ASC").fetchall()
+            return [dict(r) for r in rows]
+
+    async def run_due_routines(self, llm_router: Any = None) -> List[Dict[str, Any]]:
+        now_ts = time.time()
+        with self._connect() as conn:
+            due = conn.execute(
+                "SELECT * FROM routines WHERE enabled = 1 AND next_run_ts <= ? ORDER BY next_run_ts ASC",
+                (now_ts,),
+            ).fetchall()
+        fired: List[Dict[str, Any]] = []
+        for row in due:
+            rid = str(row["id"])
+            res = await self.dispatch_task(
+                title=str(row["title"]),
+                dept_id=str(row["dept_id"]),
+                requires_approval=False,
+                llm_router=llm_router,
+            )
+            with self._connect() as conn:
+                if int(row["one_shot"]):
+                    conn.execute(
+                        "UPDATE routines SET enabled = 0, last_run_ts = ?, run_count = run_count + 1 WHERE id = ?",
+                        (now_ts, rid),
+                    )
+                else:
+                    conn.execute(
+                        "UPDATE routines SET next_run_ts = ?, last_run_ts = ?, run_count = run_count + 1 WHERE id = ?",
+                        (now_ts + float(row["interval_sec"]), now_ts, rid),
+                    )
+            fired.append({"routineId": rid, "title": row["title"], "taskResult": res})
+        return fired

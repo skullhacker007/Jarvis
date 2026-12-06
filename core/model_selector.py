@@ -34,6 +34,10 @@ class ModelCandidate:
     quantization: str = "--"
     failures: int = 0
     last_tested: float = 0.0
+    cooldown_until: float = 0.0
+
+    def in_cooldown(self) -> bool:
+        return self.cooldown_until > time.monotonic()
 
     def public_dict(self, priority: int = 0, active: bool = False) -> dict[str, Any]:
         return {
@@ -140,6 +144,26 @@ def _voice_suitability_bonus(candidate: "ModelCandidate") -> float:
     return min(score, 1.0)
 
 
+def _apply_failure_cooldown(candidate: ModelCandidate, exc: Exception) -> None:
+    """Apply failure-type cooldowns: 429->5m, 503/504->30m, 404->6h."""
+    msg = str(exc).lower()
+    now = time.monotonic()
+    candidate.failures += 1
+    candidate.last_tested = now
+    if "429" in msg or "rate limit" in msg:
+        candidate.cooldown_until = now + 300.0
+        candidate.available = False
+    elif "503" in msg or "504" in msg:
+        candidate.cooldown_until = now + 1800.0
+        candidate.available = False
+    elif "404" in msg:
+        candidate.cooldown_until = now + 21600.0
+        candidate.available = False
+    elif candidate.failures >= 2:
+        candidate.cooldown_until = now + 60.0
+        candidate.available = False
+
+
 class DynamicModelSelector:
     """Discovers provider catalogs and selects from measured, task-suitable models."""
 
@@ -231,7 +255,8 @@ class DynamicModelSelector:
                     candidate.tokens_used = old.tokens_used
                     candidate.failures = old.failures
                     candidate.last_tested = old.last_tested
-                    candidate.available = old.available or now - old.last_tested >= 120
+                    candidate.cooldown_until = old.cooldown_until
+                    candidate.available = old.available or (now >= old.cooldown_until and now - old.last_tested >= 120)
             if not catalog and self._catalog:
                 logger.warning("Model discovery returned empty catalog; preserving %d cached models", len(self._catalog))
                 return list(self._catalog)
@@ -462,15 +487,18 @@ class DynamicModelSelector:
                                 first_token_at = time.perf_counter()
                             chunks.append(tok)
             else:
+                ollama_body: dict[str, Any] = {
+                    "model": candidate.id,
+                    "messages": messages,
+                    "stream": True,
+                    "options": {"num_predict": max_tokens, "temperature": temperature},
+                    "keep_alive": -1,
+                }
+                if "qwen3" in candidate.id.lower():
+                    ollama_body["think"] = False
                 async with session.post(
                     f"{candidate.base_url}/api/chat",
-                    json={
-                        "model": candidate.id,
-                        "messages": messages,
-                        "stream": True,
-                        "options": {"num_predict": max_tokens, "temperature": temperature},
-                        "keep_alive": -1,
-                    },
+                    json=ollama_body,
                 ) as response:
                     if response.status >= 400:
                         payload = await response.text()
@@ -569,15 +597,18 @@ class DynamicModelSelector:
                 user = next((m for m in reversed(user_messages) if m.get("role") == "user"), None)
                 if user:
                     user["images"] = [image_b64]
+            ollama_body_sync: dict[str, Any] = {
+                "model": candidate.id,
+                "messages": user_messages,
+                "stream": False,
+                "options": {"num_predict": max_tokens, "temperature": temperature},
+                "keep_alive": -1,
+            }
+            if "qwen3" in candidate.id.lower():
+                ollama_body_sync["think"] = False
             async with session.post(
                 f"{candidate.base_url}/api/chat",
-                json={
-                    "model": candidate.id,
-                    "messages": user_messages,
-                    "stream": False,
-                    "options": {"num_predict": max_tokens, "temperature": temperature},
-                    "keep_alive": -1,
-                },
+                json=ollama_body_sync,
             ) as response:
                 payload = await response.json()
                 if response.status >= 400:
@@ -612,7 +643,7 @@ class DynamicModelSelector:
         catalog = await self.discover()
         candidates = [
             item for item in catalog
-            if item.available
+            if item.available and not item.in_cooldown()
             and (allowed_providers is None or item.provider in allowed_providers)
             and (not item.context_tokens or item.context_tokens >= required_context)
             and (
@@ -794,10 +825,7 @@ class DynamicModelSelector:
                 if chunks:
                     # Already streamed partial tokens to caller; do not mix another model's output.
                     raise RuntimeError(f"Stream interrupted mid-response ({candidate.provider}): {exc}") from exc
-                candidate.failures += 1
-                if candidate.failures >= 2:
-                    candidate.available = False
-                candidate.last_tested = time.monotonic()
+                _apply_failure_cooldown(candidate, exc)
                 errors.append(f"{candidate.provider}: {exc}")
                 logger.warning("Selected stream model failed; attempting next suitable candidate: %s", exc)
 
@@ -867,10 +895,7 @@ class DynamicModelSelector:
                     "speed_tok_s": round(candidate.measured_speed, 2),
                 }
             except Exception as exc:
-                candidate.failures += 1
-                if candidate.failures >= 2:
-                    candidate.available = False
-                candidate.last_tested = time.monotonic()
+                _apply_failure_cooldown(candidate, exc)
                 errors.append(f"{candidate.provider}: {exc}")
                 logger.warning("Selected model failed; attempting next suitable candidate: %s", exc)
         raise RuntimeError("All suitable discovered models failed: " + "; ".join(errors))
