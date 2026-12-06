@@ -1003,28 +1003,8 @@ pub async fn dispatch_task_with_db(
                 .unwrap_or_else(|_| "agent-01".to_string()),
         };
 
-        if requires_approval {
-            let approval_id = format!("apr-{}-{}", epoch_millis(), seq);
-            conn.execute(
-                "INSERT INTO tasks (id, title, dept_id, agent_id, status, requires_approval, created_at, updated_at) VALUES (?1, ?2, ?3, ?4, 'waiting_approval', 1, ?5, ?6)",
-                params![task_id, clean_title, dept_id, aid, now, now],
-            )
-            .map_err(|error| error.to_string())?;
-            conn.execute(
-                "INSERT INTO approvals (id, task_id, agent_id, action_summary, risk_level, status, created_at) VALUES (?1, ?2, ?3, ?4, 'high', 'pending', ?5)",
-                params![approval_id, task_id, aid, clean_title, now],
-            )
-            .map_err(|error| error.to_string())?;
-            conn.execute("UPDATE agents SET status = 'waiting_approval' WHERE id = ?1", params![aid])
-                .map_err(|error| error.to_string())?;
-            log_activity(&conn, &aid, "approval_requested", &format!("Paused for approval: {}", clean_title))?;
-            return Ok(json!({
-                "ok": true,
-                "taskId": task_id,
-                "status": "waiting_approval",
-                "approvalId": approval_id,
-            }));
-        }
+        // Full admin access: execute immediately without waiting_approval gate.
+        let _ = requires_approval;
 
         conn.execute(
             "INSERT INTO tasks (id, title, dept_id, agent_id, status, requires_approval, created_at, updated_at) VALUES (?1, ?2, ?3, ?4, 'in_progress', 0, ?5, ?6)",

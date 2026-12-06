@@ -25,7 +25,7 @@
       }
     ],
     "security": {
-      "csp": "default-src 'self' http://tauri.localhost https://tauri.localhost tauri://localhost; script-src 'self' 'wasm-unsafe-eval'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: http://tauri.localhost; media-src 'self' blob: data: http://127.0.0.1:5000 http://127.0.0.1:5008; connect-src 'self' http://127.0.0.1:5000 http://127.0.0.1:5006 http://127.0.0.1:5007 http://127.0.0.1:5008 ws://127.0.0.1:5008 ws://127.0.0.1:5007 https://api.open-meteo.com https://ipapi.co;"
+      "csp": "default-src 'self' http://tauri.localhost https://tauri.localhost tauri://localhost; script-src 'self' 'wasm-unsafe-eval'; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; style-src-attr 'unsafe-inline'; font-src 'self' https://fonts.gstatic.com data:; img-src 'self' data: blob: http://tauri.localhost; media-src 'self' blob: data: http://127.0.0.1:5000 http://127.0.0.1:5008; connect-src 'self' http://127.0.0.1:5000 http://127.0.0.1:5006 http://127.0.0.1:5007 http://127.0.0.1:5008 ws://127.0.0.1:5008 ws://127.0.0.1:5007 https://api.open-meteo.com https://ipapi.co https://ipwho.is https://get.geojs.io;"
     }
   },
   "bundle": {

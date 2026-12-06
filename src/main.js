@@ -3584,18 +3584,17 @@ function resizeCanvases() {
   resizeOne(cpuCanvas);
   resizeOne(ramCanvas);
   resizeOne(netCanvas);
-  resizeOne(neuralCanvas);
 }
 window.addEventListener("resize", resizeCanvases);
 window.addEventListener("DOMContentLoaded", resizeCanvases);
 setTimeout(resizeCanvases, 50);
 setTimeout(resizeCanvases, 250);
 
-// History Buffers for Rolling Telemetry Graphs (35 data points) - initialized with dynamic waves
-const gpuHistory = Array.from({ length: 35 }, (_, i) => Math.round(14 + Math.sin(i * 0.4) * 6));
-const cpuHistory = Array.from({ length: 35 }, (_, i) => Math.round(12 + Math.sin(i * 0.6) * 5 + (Math.random() * 4)));
-const ramHistory = Array.from({ length: 35 }, (_, i) => Math.round(25 + Math.sin(i * 0.2) * 1.5));
-const netHistory = Array.from({ length: 35 }, (_, i) => Math.round(16 + Math.sin(i * 0.5) * 8 + (Math.random() * 5)));
+// History Buffers for Rolling Telemetry Graphs (35 data points) - populated solely from live telemetry
+const gpuHistory = new Array(35).fill(0);
+const cpuHistory = new Array(35).fill(0);
+const ramHistory = new Array(35).fill(0);
+const netHistory = new Array(35).fill(0);
 
 // State
 let voiceMutedByUser = false;
@@ -3947,7 +3946,6 @@ requestAnimationFrame(updateArcReactorAudio);
 // -------------------------------------------------------------
 function renderAvailableModelsRoster(models) {
   const modelsList = document.getElementById("models-list");
-  const modelRosterPill = document.getElementById("model-roster-pill");
   if (!modelsList) return;
 
   const incoming = Array.isArray(models) ? models.slice(0, 5) : [];
@@ -3963,10 +3961,6 @@ function renderAvailableModelsRoster(models) {
   modelsList.innerHTML = "";
   if (top5.length === 0) {
     window.__jarvisPrimaryVoiceModel = null;
-    if (modelRosterPill) {
-      modelRosterPill.textContent = "NO MODELS";
-      modelRosterPill.className = "gadget-sub-pill";
-    }
     const emptyEl = document.createElement("div");
     emptyEl.className = "model-item";
     emptyEl.innerHTML = `<div class="model-item-top"><span class="model-name">No models available</span></div>`;
@@ -3978,11 +3972,6 @@ function renderAvailableModelsRoster(models) {
   const primaryIdx = activeIdx >= 0 ? activeIdx : 0;
   const activeMod = top5[primaryIdx];
   window.__jarvisPrimaryVoiceModel = activeMod;
-  const modeTag = (typeof currentJarvisMode !== "undefined" && currentJarvisMode === "agent") ? "AGENT" : "SYS";
-  if (modelRosterPill && activeMod) {
-    modelRosterPill.textContent = `${activeMod.provider} • TOP ${top5.length} (${modeTag})`;
-    modelRosterPill.className = "gadget-sub-pill pulse-purple";
-  }
 
   const localUsage = getLocalModelUsageMap();
   top5.forEach((m, idx) => {
@@ -4081,25 +4070,6 @@ function syncNeuralAndTokenFromModel(activeEntry, mm, turnTokens = 0) {
     decodingSpeed.textContent = activeSpd > 0 ? `${activeSpd.toFixed(1)} tok/s` : "-- tok/s";
   }
   updateTokenActivityDisplay(turnTokens);
-}
-
-const refreshModelsBtn = document.getElementById("btn-refresh-models");
-if (refreshModelsBtn) {
-  refreshModelsBtn.addEventListener("click", async () => {
-    refreshModelsBtn.disabled = true;
-    refreshModelsBtn.textContent = "...";
-    try {
-      const liveModels = await invoke("refresh_ai_models");
-      renderAvailableModelsRoster(liveModels);
-      const primary = (liveModels || []).find(m => m.is_active) || (liveModels || [])[0] || null;
-      syncNeuralAndTokenFromModel(primary, null);
-    } catch (err) {
-      console.warn("Refresh models error:", err);
-    } finally {
-      refreshModelsBtn.disabled = false;
-      refreshModelsBtn.textContent = "↻";
-    }
-  });
 }
 
 async function refreshSystemTelemetry() {
@@ -4329,23 +4299,59 @@ function updateWeatherDisplay() {
 }
 
 async function resolveDynamicCoordinates() {
-  try {
-    const res = await fetch("https://ipapi.co/json/");
-    if (res.ok) {
+  const providers = [
+    async () => {
+      const res = await fetch("https://ipwho.is/");
+      if (!res.ok) return null;
       const geo = await res.json();
-      if (typeof geo?.latitude === "number" && typeof geo?.longitude === "number") {
-        return { lat: geo.latitude, lon: geo.longitude, city: geo.city || geo.region || null };
+      if (geo?.success === false) return null;
+      const lat = Number(geo?.latitude);
+      const lon = Number(geo?.longitude);
+      if (Number.isFinite(lat) && Number.isFinite(lon)) {
+        return { lat, lon, city: geo.city || geo.region || null };
       }
+      return null;
+    },
+    async () => {
+      const res = await fetch("https://ipapi.co/json/");
+      if (!res.ok) return null;
+      const geo = await res.json();
+      const lat = Number(geo?.latitude);
+      const lon = Number(geo?.longitude);
+      if (Number.isFinite(lat) && Number.isFinite(lon)) {
+        return { lat, lon, city: geo.city || geo.region || null };
+      }
+      return null;
+    },
+    async () => {
+      const res = await fetch("https://get.geojs.io/v1/ip/geo.json");
+      if (!res.ok) return null;
+      const geo = await res.json();
+      const lat = Number(geo?.latitude);
+      const lon = Number(geo?.longitude);
+      if (Number.isFinite(lat) && Number.isFinite(lon)) {
+        return { lat, lon, city: geo.city || geo.region || null };
+      }
+      return null;
     }
-  } catch (_) {}
+  ];
+
+  for (const probe of providers) {
+    try {
+      const coords = await probe();
+      if (coords) {
+        try {
+          localStorage.setItem("jarvis_last_coords", JSON.stringify(coords));
+        } catch (_) {}
+        return coords;
+      }
+    } catch (_) {}
+  }
 
   try {
-    const res = await fetch("https://ipwho.is/");
-    if (res.ok) {
-      const geo = await res.json();
-      if (geo?.success !== false && typeof geo?.latitude === "number" && typeof geo?.longitude === "number") {
-        return { lat: geo.latitude, lon: geo.longitude, city: geo.city || geo.region || null };
-      }
+    const cached = JSON.parse(localStorage.getItem("jarvis_last_coords") || "null");
+    if (cached && Number.isFinite(Number(cached.lat)) && Number.isFinite(Number(cached.lon))) {
+      return { lat: Number(cached.lat), lon: Number(cached.lon), city: cached.city || null };
     }
   } catch (_) {}
 
@@ -4432,63 +4438,74 @@ function getNodeY(nodeIdx, count, height) {
   return topMargin + (usable / (count - 1 || 1)) * nodeIdx;
 }
 
-function drawNeuralNetwork() {
-  if (document.hidden) {
-    setTimeout(() => { requestAnimationFrame(drawNeuralNetwork); }, 350);
-    return;
-  }
-  if (!neuralCanvas || !neuralCtx || neuralCanvas.width <= 0) {
-    requestAnimationFrame(drawNeuralNetwork);
-    return;
+function renderNeuralNetworkFrame(targetCanvas, targetCtx, advanceTime = true) {
+  if (!targetCanvas || !targetCtx) return;
+
+  const cw = targetCanvas.parentElement?.clientWidth || targetCanvas.clientWidth || targetCanvas.width;
+  const ch = targetCanvas.parentElement?.clientHeight || targetCanvas.clientHeight || targetCanvas.height;
+  if (cw <= 0 || ch <= 0) return;
+
+  const dpr = Math.min(window.devicePixelRatio || 1, 2);
+  const pixelW = Math.round(cw * dpr);
+  const pixelH = Math.round(ch * dpr);
+  if (targetCanvas.width !== pixelW || targetCanvas.height !== pixelH) {
+    targetCanvas.width = pixelW;
+    targetCanvas.height = pixelH;
   }
 
-  const w = neuralCanvas.width;
-  const h = neuralCanvas.height;
-  neuralCtx.clearRect(0, 0, w, h);
+  targetCtx.save();
+  targetCtx.setTransform(dpr, 0, 0, dpr, 0, 0);
+
+  const w = cw;
+  const h = ch;
+  const uiScale = h > 210 ? Math.min(1.38, h / 200) : 1;
+  targetCtx.clearRect(0, 0, w, h);
 
   const isModelConnected = Boolean(currentActiveModelName && !currentActiveModelName.includes("OFFLINE"));
   const isThinking = currentState === "thinking";
   const isSpeaking = currentState === "speaking";
   const speedMult = isThinking ? 3.4 : (isSpeaking ? 1.4 : 0.4);
-  neuralAnimTime += 0.02 * speedMult;
+  if (advanceTime) {
+    neuralAnimTime += 0.02 * speedMult;
+  }
 
   // 1. Subtle Background Guide Grid (Holographic HUD Coordinate Plane)
-  neuralCtx.save();
-  neuralCtx.strokeStyle = isModelConnected ? "rgba(56, 189, 248, 0.03)" : "rgba(100, 116, 139, 0.03)";
-  neuralCtx.lineWidth = 1;
+  targetCtx.save();
+  targetCtx.strokeStyle = isModelConnected ? "rgba(56, 189, 248, 0.035)" : "rgba(100, 116, 139, 0.03)";
+  targetCtx.lineWidth = 1;
   for (let y = 26; y < h - 16; y += 22) {
-    neuralCtx.beginPath();
-    neuralCtx.moveTo(10, y);
-    neuralCtx.lineTo(w - 10, y);
-    neuralCtx.stroke();
+    targetCtx.beginPath();
+    targetCtx.moveTo(10, y);
+    targetCtx.lineTo(w - 10, y);
+    targetCtx.stroke();
   }
-  neuralCtx.restore();
+  targetCtx.restore();
 
   // If no model is connected, render dormant disconnected state
   if (!isModelConnected) {
-    neuralCtx.save();
-    neuralCtx.fillStyle = "rgba(148, 163, 184, 0.4)";
-    neuralCtx.font = "600 10px 'JetBrains Mono', monospace";
-    neuralCtx.textAlign = "center";
-    neuralCtx.fillText("STANDBY // AWAITING AI MODEL CONNECTION", w / 2, h / 2);
-    neuralCtx.restore();
+    targetCtx.save();
+    targetCtx.fillStyle = "rgba(148, 163, 184, 0.45)";
+    targetCtx.font = `600 ${Math.round(10 * uiScale)}px 'JetBrains Mono', monospace`;
+    targetCtx.textAlign = "center";
+    targetCtx.fillText("STANDBY // AWAITING AI MODEL CONNECTION", w / 2, h / 2);
+    targetCtx.restore();
 
     for (let l = 0; l < transformerLayers.length; l++) {
       const layer = transformerLayers[l];
       const x = getLayerX(l, transformerLayers.length, w);
-      neuralCtx.fillStyle = "rgba(100, 116, 139, 0.4)";
-      neuralCtx.font = "700 8px 'JetBrains Mono', monospace";
-      neuralCtx.textAlign = "center";
-      neuralCtx.fillText(layer.name, x, 12);
+      targetCtx.fillStyle = "rgba(100, 116, 139, 0.4)";
+      targetCtx.font = `700 ${Math.round(8 * uiScale)}px 'JetBrains Mono', monospace`;
+      targetCtx.textAlign = "center";
+      targetCtx.fillText(layer.name, x, 14 * uiScale);
       for (let i = 0; i < layer.count; i++) {
         const y = getNodeY(i, layer.count, h);
-        neuralCtx.beginPath();
-        neuralCtx.arc(x, y, 2.5, 0, Math.PI * 2);
-        neuralCtx.fillStyle = "rgba(100, 116, 139, 0.25)";
-        neuralCtx.fill();
+        targetCtx.beginPath();
+        targetCtx.arc(x, y, 2.5 * uiScale, 0, Math.PI * 2);
+        targetCtx.fillStyle = "rgba(100, 116, 139, 0.25)";
+        targetCtx.fill();
       }
     }
-    requestAnimationFrame(drawNeuralNetwork);
+    targetCtx.restore();
     return;
   }
 
@@ -4504,13 +4521,11 @@ function drawNeuralNetwork() {
       for (let j = 0; j < l2.count; j++) {
         const y2 = getNodeY(j, l2.count, h);
 
-        // Attention matrix fires intensely ONLY during thinking or vocal synthesis
         const wave = Math.sin(neuralAnimTime * 2.2 + l * 1.8 + i * 0.75 + j * 1.15);
         const isHighWeight = isThinking ? (wave > 0.15 || (i + j) % 2 === 0) : (isSpeaking ? (wave > 0.65) : false);
 
         if (isHighWeight) {
-          // Luminous active attention beam
-          const grad = neuralCtx.createLinearGradient(x1, y1, x2, y2);
+          const grad = targetCtx.createLinearGradient(x1, y1, x2, y2);
           if (isThinking) {
             grad.addColorStop(0, "rgba(167, 139, 250, 0.75)");
             grad.addColorStop(1, "rgba(224, 231, 255, 0.95)");
@@ -4518,39 +4533,40 @@ function drawNeuralNetwork() {
             grad.addColorStop(0, l1.aura);
             grad.addColorStop(1, l2.aura);
           }
-          neuralCtx.strokeStyle = grad;
-          neuralCtx.lineWidth = isThinking ? 1.4 : 0.85;
-          neuralCtx.shadowColor = isThinking ? "#a78bfa" : "#38bdf8";
-          neuralCtx.shadowBlur = isThinking ? 6 : 2;
+          targetCtx.strokeStyle = grad;
+          targetCtx.lineWidth = (isThinking ? 1.4 : 0.85) * uiScale;
+          targetCtx.shadowColor = isThinking ? "#a78bfa" : "#38bdf8";
+          targetCtx.shadowBlur = isThinking ? 6 : 2;
         } else {
-          // Subtle resting structural pathway
-          neuralCtx.strokeStyle = "rgba(56, 189, 248, 0.04)";
-          neuralCtx.lineWidth = 0.5;
-          neuralCtx.shadowBlur = 0;
+          targetCtx.strokeStyle = "rgba(56, 189, 248, 0.045)";
+          targetCtx.lineWidth = 0.55;
+          targetCtx.shadowBlur = 0;
         }
 
-        neuralCtx.beginPath();
-        neuralCtx.moveTo(x1, y1);
-        neuralCtx.lineTo(x2, y2);
-        neuralCtx.stroke();
+        targetCtx.beginPath();
+        targetCtx.moveTo(x1, y1);
+        targetCtx.lineTo(x2, y2);
+        targetCtx.stroke();
       }
     }
   }
-  neuralCtx.shadowBlur = 0;
+  targetCtx.shadowBlur = 0;
 
-  // 3. Synaptic Energy Pulses (Fires actively during thinking and gently during standby)
+  // 3. Synaptic Energy Pulses
   const activePulseCount = isThinking ? neuralPulses.length : (isSpeaking ? 8 : 4);
   for (let idx = 0; idx < activePulseCount; idx++) {
     const p = neuralPulses[idx];
-    p.progress += p.speed * speedMult;
-    if (p.progress >= 1.0) {
-      p.progress = 0;
-      p.layer = (p.layer + 1) % (transformerLayers.length - 1);
-      const fromLayer = transformerLayers[p.layer];
-      const toLayer = transformerLayers[p.layer + 1];
-      p.fromIdx = Math.floor(Math.random() * fromLayer.count);
-      p.toIdx = Math.floor(Math.random() * toLayer.count);
-      p.hue = Math.random() > 0.35 ? "#38bdf8" : "#a78bfa";
+    if (advanceTime) {
+      p.progress += p.speed * speedMult;
+      if (p.progress >= 1.0) {
+        p.progress = 0;
+        p.layer = (p.layer + 1) % (transformerLayers.length - 1);
+        const fromLayer = transformerLayers[p.layer];
+        const toLayer = transformerLayers[p.layer + 1];
+        p.fromIdx = Math.floor(Math.random() * fromLayer.count);
+        p.toIdx = Math.floor(Math.random() * toLayer.count);
+        p.hue = Math.random() > 0.35 ? "#38bdf8" : "#a78bfa";
+      }
     }
 
     const fromLayer = transformerLayers[p.layer];
@@ -4563,119 +4579,118 @@ function drawNeuralNetwork() {
     const px = x1 + (x2 - x1) * p.progress;
     const py = y1 + (y2 - y1) * p.progress;
 
-    neuralCtx.save();
-    neuralCtx.shadowColor = isThinking ? "#f3e8ff" : p.hue;
-    neuralCtx.shadowBlur = isThinking ? 10 : 5;
-    neuralCtx.fillStyle = isThinking ? "#ffffff" : p.hue;
-    neuralCtx.beginPath();
-    neuralCtx.arc(px, py, isThinking ? 2.6 : 1.8, 0, Math.PI * 2);
-    neuralCtx.fill();
-    neuralCtx.restore();
+    targetCtx.save();
+    targetCtx.shadowColor = isThinking ? "#f3e8ff" : p.hue;
+    targetCtx.shadowBlur = isThinking ? 10 : 5;
+    targetCtx.fillStyle = isThinking ? "#ffffff" : p.hue;
+    targetCtx.beginPath();
+    targetCtx.arc(px, py, (isThinking ? 2.6 : 1.9) * uiScale, 0, Math.PI * 2);
+    targetCtx.fill();
+    targetCtx.restore();
   }
 
   // 4. Transformer Architecture Nodes
   let hoveredNodeInfo = null;
+  const checkHover = targetCanvas === neuralCanvas;
 
   for (let l = 0; l < transformerLayers.length; l++) {
     const layer = transformerLayers[l];
     const x = getLayerX(l, transformerLayers.length, w);
 
-    // Top Micro-HUD Layer Title
-    neuralCtx.fillStyle = isThinking ? "#f3e8ff" : "rgba(148, 163, 184, 0.85)";
-    neuralCtx.font = "700 8px 'JetBrains Mono', monospace";
-    neuralCtx.textAlign = "center";
-    neuralCtx.fillText(layer.name, x, 12);
+    targetCtx.fillStyle = isThinking ? "#f3e8ff" : "rgba(148, 163, 184, 0.9)";
+    targetCtx.font = `700 ${Math.round(8.5 * uiScale)}px 'JetBrains Mono', monospace`;
+    targetCtx.textAlign = "center";
+    targetCtx.fillText(layer.name, x, 13 * uiScale);
 
-    // Bottom Micro-HUD Layer Dimension Tag
-    neuralCtx.fillStyle = layer.color;
-    neuralCtx.font = "600 6.5px 'JetBrains Mono', monospace";
-    neuralCtx.fillText(layer.tag, x, h - 4);
+    targetCtx.fillStyle = layer.color;
+    targetCtx.font = `600 ${Math.round(7 * uiScale)}px 'JetBrains Mono', monospace`;
+    targetCtx.fillText(layer.tag, x, h - 5 * uiScale);
 
     for (let i = 0; i < layer.count; i++) {
       const y = getNodeY(i, layer.count, h);
 
-      // Check mouse hover
-      const dist = Math.hypot(mouseNeuralPos.x - x, mouseNeuralPos.y - y);
+      const dist = checkHover ? Math.hypot(mouseNeuralPos.x - x, mouseNeuralPos.y - y) : Infinity;
       const isHovered = dist < 14;
       if (isHovered) {
         hoveredNodeInfo = { x, y, layer, index: i };
       }
 
-      // Outer Breathing Activation Halo
       const haloPulse = Math.sin(neuralAnimTime * 3.0 + l * 1.2 + i * 0.8);
-      const haloR = isHovered ? 7.5 : (4.5 + haloPulse * 0.9);
+      const haloR = (isHovered ? 7.5 : (4.5 + haloPulse * 0.9)) * uiScale;
 
-      neuralCtx.beginPath();
-      neuralCtx.arc(x, y, Math.max(3, haloR), 0, Math.PI * 2);
-      neuralCtx.strokeStyle = isHovered ? "#ffffff" : layer.aura;
-      neuralCtx.lineWidth = isHovered ? 1.5 : 1.0;
-      neuralCtx.stroke();
+      targetCtx.beginPath();
+      targetCtx.arc(x, y, Math.max(3, haloR), 0, Math.PI * 2);
+      targetCtx.strokeStyle = isHovered ? "#ffffff" : layer.aura;
+      targetCtx.lineWidth = isHovered ? 1.5 : 1.0;
+      targetCtx.stroke();
 
-      // Deep Dark Translucent Base
-      neuralCtx.beginPath();
-      neuralCtx.arc(x, y, 3.6, 0, Math.PI * 2);
-      neuralCtx.fillStyle = "rgba(0, 12, 24, 0.95)";
-      neuralCtx.fill();
+      targetCtx.beginPath();
+      targetCtx.arc(x, y, 3.6 * uiScale, 0, Math.PI * 2);
+      targetCtx.fillStyle = "rgba(0, 12, 24, 0.95)";
+      targetCtx.fill();
 
-      // Sharp Luminous Node Core
-      neuralCtx.save();
-      neuralCtx.shadowColor = isHovered ? "#ffffff" : layer.color;
-      neuralCtx.shadowBlur = isHovered ? 12 : 7;
-      neuralCtx.beginPath();
-      neuralCtx.arc(x, y, 3.2, 0, Math.PI * 2);
-      neuralCtx.strokeStyle = isHovered ? "#ffffff" : layer.color;
-      neuralCtx.lineWidth = 1.4;
-      neuralCtx.stroke();
+      targetCtx.save();
+      targetCtx.shadowColor = isHovered ? "#ffffff" : layer.color;
+      targetCtx.shadowBlur = isHovered ? 12 : 7;
+      targetCtx.beginPath();
+      targetCtx.arc(x, y, 3.2 * uiScale, 0, Math.PI * 2);
+      targetCtx.strokeStyle = isHovered ? "#ffffff" : layer.color;
+      targetCtx.lineWidth = 1.4 * uiScale;
+      targetCtx.stroke();
 
-      // White Center Hotspot Dot
-      neuralCtx.beginPath();
-      neuralCtx.arc(x, y, 1.4, 0, Math.PI * 2);
-      neuralCtx.fillStyle = "#ffffff";
-      neuralCtx.fill();
-      neuralCtx.restore();
+      targetCtx.beginPath();
+      targetCtx.arc(x, y, 1.4 * uiScale, 0, Math.PI * 2);
+      targetCtx.fillStyle = "#ffffff";
+      targetCtx.fill();
+      targetCtx.restore();
     }
   }
 
   // 5. Interactive Holographic Target Reticle on Hovered Node
   if (hoveredNodeInfo) {
     const { x, y, layer, index } = hoveredNodeInfo;
-    neuralCtx.save();
-    neuralCtx.strokeStyle = "#38bdf8";
-    neuralCtx.lineWidth = 1;
-    neuralCtx.shadowColor = "#38bdf8";
-    neuralCtx.shadowBlur = 6;
-    
-    // Crosshair corners
-    const s = 8;
-    neuralCtx.beginPath();
-    // Top-left
-    neuralCtx.moveTo(x - s, y - s + 3); neuralCtx.lineTo(x - s, y - s); neuralCtx.lineTo(x - s + 3, y - s);
-    // Top-right
-    neuralCtx.moveTo(x + s - 3, y - s); neuralCtx.lineTo(x + s, y - s); neuralCtx.lineTo(x + s, y - s + 3);
-    // Bottom-left
-    neuralCtx.moveTo(x - s, y + s - 3); neuralCtx.lineTo(x - s, y + s); neuralCtx.lineTo(x - s + 3, y + s);
-    // Bottom-right
-    neuralCtx.moveTo(x + s - 3, y + s); neuralCtx.lineTo(x + s, y + s); neuralCtx.lineTo(x + s, y + s - 3);
-    neuralCtx.stroke();
+    targetCtx.save();
+    targetCtx.strokeStyle = "#38bdf8";
+    targetCtx.lineWidth = 1;
+    targetCtx.shadowColor = "#38bdf8";
+    targetCtx.shadowBlur = 6;
 
-    // Floating micro-HUD tooltip
+    const s = 8 * uiScale;
+    targetCtx.beginPath();
+    targetCtx.moveTo(x - s, y - s + 3); targetCtx.lineTo(x - s, y - s); targetCtx.lineTo(x - s + 3, y - s);
+    targetCtx.moveTo(x + s - 3, y - s); targetCtx.lineTo(x + s, y - s); targetCtx.lineTo(x + s, y - s + 3);
+    targetCtx.moveTo(x - s, y + s - 3); targetCtx.lineTo(x - s, y + s); targetCtx.lineTo(x - s + 3, y + s);
+    targetCtx.moveTo(x + s - 3, y + s); targetCtx.lineTo(x + s, y + s); targetCtx.lineTo(x + s, y + s - 3);
+    targetCtx.stroke();
+
     const tipText = `${layer.name} #${index + 1} // ${layer.tag}`;
-    neuralCtx.font = "600 7.5px 'JetBrains Mono', monospace";
-    const textW = neuralCtx.measureText(tipText).width;
+    targetCtx.font = `600 ${Math.round(8 * uiScale)}px 'JetBrains Mono', monospace`;
+    const textW = targetCtx.measureText(tipText).width;
     const tipX = Math.min(w - textW - 12, Math.max(10, x - textW / 2));
     const tipY = y > h / 2 ? y - 14 : y + 20;
 
-    neuralCtx.fillStyle = "rgba(6, 14, 28, 0.92)";
-    neuralCtx.fillRect(tipX - 4, tipY - 8, textW + 8, 12);
-    neuralCtx.strokeStyle = "rgba(56, 189, 248, 0.4)";
-    neuralCtx.strokeRect(tipX - 4, tipY - 8, textW + 8, 12);
+    targetCtx.fillStyle = "rgba(6, 14, 28, 0.92)";
+    targetCtx.fillRect(tipX - 4, tipY - 8, textW + 8, 12);
+    targetCtx.strokeStyle = "rgba(56, 189, 248, 0.4)";
+    targetCtx.strokeRect(tipX - 4, tipY - 8, textW + 8, 12);
 
-    neuralCtx.fillStyle = "#38bdf8";
-    neuralCtx.textAlign = "left";
-    neuralCtx.fillText(tipText, tipX, tipY);
-    neuralCtx.restore();
+    targetCtx.fillStyle = "#38bdf8";
+    targetCtx.textAlign = "left";
+    targetCtx.fillText(tipText, tipX, tipY);
+    targetCtx.restore();
   }
 
+  targetCtx.restore();
+}
+
+function drawNeuralNetwork() {
+  if (document.hidden) {
+    setTimeout(() => { requestAnimationFrame(drawNeuralNetwork); }, 350);
+    return;
+  }
+  if (neuralCanvas && neuralCtx) {
+    renderNeuralNetworkFrame(neuralCanvas, neuralCtx, true);
+  }
   requestAnimationFrame(drawNeuralNetwork);
 }
 drawNeuralNetwork();
@@ -7836,9 +7851,10 @@ const NaviPanelCenterDock = (() => {
         dstCanvas.width = cw;
         dstCanvas.height = ch;
       }
-      dctx.fillStyle = "#020617";
+      const isHolistic = NaviHolisticGestureTracker.isHolisticActive();
+      dctx.fillStyle = isHolistic ? "#000000" : "#020617";
       dctx.fillRect(0, 0, cw, ch);
-      if (srcVideo && srcVideo.readyState >= 2 && srcVideo.videoWidth > 0) {
+      if (!isHolistic && srcVideo && srcVideo.readyState >= 2 && srcVideo.videoWidth > 0) {
         dctx.drawImage(srcVideo, 0, 0, cw, ch);
       }
       if (srcCanvas && srcCanvas.width > 0 && srcCanvas.height > 0) {
@@ -7859,17 +7875,34 @@ const NaviPanelCenterDock = (() => {
     const srcCanvases = Array.from(panelEl.querySelectorAll("canvas"));
     const dstCanvases = Array.from(clone.querySelectorAll("canvas"));
 
+    if (panelEl.classList.contains("neural-panel") && dstCanvases[0]) {
+      const dc = dstCanvases[0];
+      const dctx = dc.getContext("2d");
+      const loop = () => {
+        if (!currentSourcePanel) return;
+        renderNeuralNetworkFrame(dc, dctx, false);
+        rafId = requestAnimationFrame(loop);
+      };
+      rafId = requestAnimationFrame(loop);
+      return;
+    }
+
     const syncClone = () => {
+      const dpr = Math.min(window.devicePixelRatio || 1, 2);
       srcCanvases.forEach((sc, i) => {
         const dc = dstCanvases[i];
         if (!dc || sc.width === 0 || sc.height === 0) return;
-        const dw = dc.clientWidth || sc.width;
-        const dh = dc.clientHeight || sc.height;
+        const cw = dc.clientWidth || sc.width;
+        const ch = dc.clientHeight || sc.height;
+        const dw = Math.round(cw * dpr);
+        const dh = Math.round(ch * dpr);
         if (dc.width !== dw || dc.height !== dh) {
           dc.width = dw;
           dc.height = dh;
         }
         const ctx = dc.getContext("2d");
+        ctx.imageSmoothingEnabled = true;
+        ctx.imageSmoothingQuality = "high";
         ctx.clearRect(0, 0, dw, dh);
         ctx.drawImage(sc, 0, 0, dw, dh);
       });
@@ -7990,8 +8023,10 @@ const NaviPanelCenterDock = (() => {
       }
     });
 
-    // Make every dashboard panel draggable by its header (.gadget-top)
+    // Make dashboard panels draggable by their header (.gadget-top),
+    // except fixed left-side system monitoring blocks (Processor, Memory, Network, GPU).
     document.querySelectorAll(".gadget-panel").forEach((panel) => {
+      if (panel.closest(".left-system-deck")) return;
       const header = panel.querySelector(".gadget-top");
       const titleEl = panel.querySelector(".gadget-title");
       if (header) {

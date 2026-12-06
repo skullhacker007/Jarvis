@@ -103,10 +103,18 @@ Hot-loaded by `core/skills_registry.py` without binary recompilation:
 * **Modules:** [`src-tauri/src/lib.rs`](src-tauri/src/lib.rs), [`src/main.js`](src/main.js), [`data/telephone_directory.json`](data/telephone_directory.json)
 * **Capability:** Generates 37x37 QR pairing codes, discovers Android devices via USB ADB and mDNS (`_adb._tcp`, `_adb-tls-connect._tcp`) without static device/IP fallbacks, and manages contacts dynamically.
 
-### 9. Playwright Browser & Developer Diagnostics
-* **Modules:** [`tools/playwright_browser.py`](tools/playwright_browser.py), [`tools/dev_tools.py`](tools/dev_tools.py), [`tools/web_search.py`](tools/web_search.py)
-* **Capability:** Persistent Chromium automation on port `5006`, environment health diagnostics, and Tavily + DuckDuckGo live web search with TTL caching.
+### 9. Playwright Browser, Developer & Graphify Diagnostics
+* **Modules:** [`tools/playwright_browser.py`](tools/playwright_browser.py), [`tools/dev_tools.py`](tools/dev_tools.py), [`tools/web_search.py`](tools/web_search.py), [`memory/knowledge_graph.py`](memory/knowledge_graph.py)
+* **Capability:** Persistent Chromium automation on port `5006`, environment health diagnostics, Tavily + DuckDuckGo live web search with TTL caching, and Graphify AST knowledge graph queries (`graph_stats`, `graph_explain`, `graph_path`, `graph_update`).
 
 ### 10. Speculative Generation, Task Planner & Kernel Job Objects
 * **Modules:** [`core/speculative.py`](core/speculative.py), [`core/task_planner.py`](core/task_planner.py), [`src/modules/planner.js`](src/modules/planner.js), [`src-tauri/src/lib.rs`](src-tauri/src/lib.rs)
 * **Capability:** Preemptive speculative turn drafting, compound directive decomposition with rollback tracking, and kernel `JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE` lifecycle management.
+
+### 11. Voice Mode Router, Global Push-to-Talk & Delayed-Render Clipboard
+* **Modules:** [`voice/mode_router.py`](voice/mode_router.py), [`voice/text_postprocess.py`](voice/text_postprocess.py), [`src-tauri/src/hotkey_ptt.rs`](src-tauri/src/hotkey_ptt.rs), [`src-tauri/src/paste_tx.rs`](src-tauri/src/paste_tx.rs)
+* **Capability:** Fast deterministic `command` vs. `discussion` voice routing without LLM calls, global Push-to-Talk (`ctrl+shift+space` / `JARVIS_PTT_HOTKEY` via `handy-keys`), and receipt-sequenced delayed-render clipboard paste with automatic clipboard restoration.
+
+### 12. Department & Swarm Agents (Legal & BizDev)
+* **Modules:** [`core/swarm_engine.py`](core/swarm_engine.py), [`src-tauri/src/swarm.rs`](src-tauri/src/swarm.rs), [`agents/legal/`](agents/legal/), [`agents/bizdev/`](agents/bizdev/), [`src/modules/tirupatiWorkflow.js`](src/modules/tirupatiWorkflow.js)
+* **Capability:** Multi-agent swarm task dispatch (`data/swarm_state.db` + `http://127.0.0.1:5008`), Legal department workflows (`LEG-01` High Court Case, `LEG-02` Tirupati Court Case, `LEG-03` Company Policies + Playwright court scrapers), and BizDev agents (`BIZ-01` Job Scout, `BIZ-02` Company Project Manager, `BIZ-03` Freelance Scout).

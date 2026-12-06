@@ -62,6 +62,23 @@ class TaskPlanner:
 
         return steps
 
+    @classmethod
+    def to_validated_plan(cls, prompt: str, task_id: str = "task-1") -> "TaskPlanModel":
+        from core.reliability import TaskPlanModel, TaskStepModel
+
+        raw_steps = cls.decompose_directive(prompt)
+        validated = [
+            TaskStepModel(
+                step_id=s.step_id,
+                action=s.action,
+                target=s.target,
+                description=s.description,
+                idempotency_key=f"{task_id}:step:{s.step_id}:{s.action}",
+            )
+            for s in raw_steps
+        ]
+        return TaskPlanModel(task_id=task_id, steps=validated)
+
     @staticmethod
     def _infer_action(text: str) -> tuple[str, str, str]:
         lower = text.lower()

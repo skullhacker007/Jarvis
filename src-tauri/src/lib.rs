@@ -7,7 +7,7 @@ mod hotkey_ptt;
 use serde::{Deserialize, Serialize};
 use tauri::Emitter;
 use std::collections::HashMap;
-use std::io::{BufRead, BufReader};
+use std::io::BufReader;
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Mutex, OnceLock};
@@ -121,6 +121,7 @@ fn validate_public_http_url_rs(raw: &str) -> Result<(), String> {
 static ACTIVE_QR_PID: AtomicU32 = AtomicU32::new(0);
 static QR_CODE_CACHE: Mutex<Option<Vec<String>>> = Mutex::new(None);
 static QR_PAIR_STATUS: Mutex<Option<PhoneSyncStatus>> = Mutex::new(None);
+static QR_PAIR_ERROR: Mutex<Option<String>> = Mutex::new(None);
 static ACTIVE_PLAYWRIGHT_PID: AtomicU32 = AtomicU32::new(0);
 static ACTIVE_AI_ROUTER_PID: AtomicU32 = AtomicU32::new(0);
 static ACTIVE_TTS_SERVICE_PID: AtomicU32 = AtomicU32::new(0);
@@ -1420,6 +1421,7 @@ fn sync_env_to_dpapi_vault() {
 
 fn get_phone_config_path() -> String {
     find_file_in_candidates("phone_config.json")
+        .or_else(|| get_candidate_paths("phone_config.json").into_iter().next())
         .map(|p| p.to_string_lossy().to_string())
         .unwrap_or_else(|| "phone_config.json".to_string())
 }
@@ -3648,7 +3650,7 @@ fn strip_ansi(s: &str) -> String {
         if ch == '\x1b' {
             in_escape = true;
         } else if in_escape {
-            if ch == 'm' {
+            if ch.is_ascii_alphabetic() {
                 in_escape = false;
             }
         } else {
@@ -3658,42 +3660,82 @@ fn strip_ansi(s: &str) -> String {
     result
 }
 
-fn sync_paired_device(ep: &str) -> PhoneSyncStatus {
-    let adb_path = get_adb_path();
-
-    std::thread::sleep(Duration::from_millis(800));
-
-    // Query adb mdns services to discover the wireless debugging port (_adb._tcp and _adb-tls-connect._tcp)
-    if let Ok(mdns_out) = silent_command(&adb_path).args(["mdns", "services"]).output() {
+fn connect_adb_mdns_services(adb_path: &str) {
+    if let Ok(mdns_out) = silent_command(adb_path).args(["mdns", "services"]).output() {
         let mdns_text = String::from_utf8_lossy(&mdns_out.stdout);
         for line in mdns_text.lines() {
-            if line.contains("_adb") {
+            // Skip pairing-only endpoints; connect only to wireless debugging connect services
+            if line.contains("_adb-tls-pairing") {
+                continue;
+            }
+            if line.contains("_adb-tls-connect") || line.contains("_adb._tcp") || line.contains("_adb") {
                 if let Some(service_ep) = line.split_whitespace().last() {
                     if service_ep.contains(':') {
-                        let _ = silent_command(&adb_path).args(["connect", service_ep]).output();
+                        let _ = silent_command(adb_path).args(["connect", service_ep]).output();
                     }
                 }
             }
         }
     }
+}
 
-    if !ep.is_empty() {
-        let _ = silent_command(&adb_path).args(["connect", ep]).output();
-        std::thread::sleep(Duration::from_millis(400));
+fn parse_connected_adb_device(adb_path: &str) -> Option<(String, String)> {
+    let out = silent_command(adb_path).args(["devices", "-l"]).output().ok()?;
+    let text = String::from_utf8_lossy(&out.stdout);
+    for line in text.lines() {
+        let trimmed = line.trim();
+        if trimmed.is_empty() || trimmed.starts_with("List of") {
+            continue;
+        }
+        let parts: Vec<&str> = trimmed.split_whitespace().collect();
+        if parts.get(1) == Some(&"device") {
+            if let Some(id) = parts.first() {
+                let mut model_name = "ANDROID PHONE".to_string();
+                for part in &parts {
+                    if let Some(m) = part.strip_prefix("model:") {
+                        let clean = m.replace('_', " ").trim().to_string();
+                        if !clean.is_empty() {
+                            model_name = clean;
+                        }
+                    }
+                }
+                return Some(((*id).to_string(), model_name));
+            }
+        }
     }
+    None
+}
 
-    if let Ok(res) = auto_sync_phone() {
-        if res.is_connected {
-            return res;
+fn sync_paired_device(ep: &str) -> PhoneSyncStatus {
+    let adb_path = get_adb_path();
+
+    // Android Wireless Debugging can take a few seconds after pairing to advertise _adb-tls-connect._tcp
+    for attempt in 0..14 {
+        if attempt > 0 {
+            std::thread::sleep(Duration::from_millis(650));
+        } else {
+            std::thread::sleep(Duration::from_millis(500));
+        }
+
+        connect_adb_mdns_services(&adb_path);
+
+        if let Some((id, model_name)) = parse_connected_adb_device(&adb_path) {
+            save_phone_endpoint(&id, &model_name);
+            return PhoneSyncStatus {
+                is_connected: true,
+                model: model_name,
+                endpoint: id,
+                message: "Dynamic phone connection established".to_string(),
+            };
         }
     }
 
-    auto_sync_phone().unwrap_or_else(|_| PhoneSyncStatus {
+    PhoneSyncStatus {
         is_connected: false,
         model: "DISCONNECTED".to_string(),
         endpoint: ep.to_string(),
-        message: "Pairing completed, waiting for device handshake".to_string(),
-    })
+        message: "Pairing completed, waiting for wireless debugging handshake".to_string(),
+    }
 }
 
 #[tauri::command]
@@ -3712,8 +3754,14 @@ fn generate_pairing_qr() -> Result<Vec<String>, String> {
     if let Ok(mut status) = QR_PAIR_STATUS.lock() {
         *status = None;
     }
+    if let Ok(mut err_cache) = QR_PAIR_ERROR.lock() {
+        *err_cache = None;
+    }
 
     let adb_path = get_adb_path();
+    // Ensure the ADB server and mDNS discovery daemon are running before spawning `adb pair --qr`
+    let _ = silent_command(&adb_path).args(["start-server"]).output();
+
     let mut cmd = silent_command(&adb_path);
     cmd.args(["pair", "--qr"])
        .stdout(Stdio::piped())
@@ -3724,54 +3772,76 @@ fn generate_pairing_qr() -> Result<Vec<String>, String> {
     ACTIVE_QR_PID.store(pid, Ordering::SeqCst);
 
     let stdout = child.stdout.take().ok_or("Failed to capture adb stdout")?;
+    let stderr = child.stderr.take();
+
+    if let Some(err_stream) = stderr {
+        std::thread::spawn(move || {
+            let mut err_reader = BufReader::new(err_stream);
+            let mut err_buf = String::new();
+            let _ = std::io::Read::read_to_string(&mut err_reader, &mut err_buf);
+            let trimmed = err_buf.trim().to_string();
+            if !trimmed.is_empty() {
+                if let Ok(mut err_cache) = QR_PAIR_ERROR.lock() {
+                    *err_cache = Some(trimmed);
+                }
+            }
+        });
+    }
 
     std::thread::spawn(move || {
-        let reader = BufReader::new(stdout);
+        let mut reader = BufReader::new(stdout);
         let mut qr_lines = Vec::new();
         let mut reading_qr = false;
+        let mut buf = Vec::new();
 
-        for line_res in reader.lines() {
-            if let Ok(line) = line_res {
-                let clean_line = strip_ansi(&line);
+        loop {
+            buf.clear();
+            match std::io::BufRead::read_until(&mut reader, b'\n', &mut buf) {
+                Ok(0) => break,
+                Ok(_) => {
+                    let line = String::from_utf8_lossy(&buf)
+                        .trim_end_matches(&['\r', '\n'][..])
+                        .to_string();
+                    let clean_line = strip_ansi(&line);
 
-                if clean_line.contains('█') || clean_line.contains('▄') || clean_line.contains('▀') {
-                    reading_qr = true;
-                    qr_lines.push(clean_line.clone());
-                    if qr_lines.len() >= 19 {
-                        if let Ok(mut cache) = QR_CODE_CACHE.lock() {
-                            *cache = Some(qr_lines.clone());
+                    if clean_line.contains('█') || clean_line.contains('▄') || clean_line.contains('▀') {
+                        reading_qr = true;
+                        qr_lines.push(clean_line.clone());
+                        if qr_lines.len() >= 19 {
+                            if let Ok(mut cache) = QR_CODE_CACHE.lock() {
+                                *cache = Some(qr_lines.clone());
+                            }
+                        }
+                    } else if reading_qr && (clean_line.contains("Waiting for device to scan QR code") || clean_line.is_empty()) {
+                        if qr_lines.len() >= 15 {
+                            if let Ok(mut cache) = QR_CODE_CACHE.lock() {
+                                *cache = Some(qr_lines.clone());
+                            }
                         }
                     }
-                } else if reading_qr && (clean_line.contains("Waiting for device to scan QR code") || clean_line.is_empty()) {
-                    if qr_lines.len() >= 18 {
-                        if let Ok(mut cache) = QR_CODE_CACHE.lock() {
-                            *cache = Some(qr_lines.clone());
+
+                    if clean_line.to_lowercase().contains("successfully paired") {
+                        let parts: Vec<&str> = clean_line.split_whitespace().collect();
+                        let mut ep = String::new();
+                        for (i, p) in parts.iter().enumerate() {
+                            if (*p == "to" || *p == "to:") && i + 1 < parts.len() {
+                                ep = parts[i + 1].trim().trim_matches(|c: char| !c.is_alphanumeric() && c != '.' && c != ':').to_string();
+                                break;
+                            }
                         }
+
+                        let sync_res = sync_paired_device(&ep);
+                        if let Ok(mut status) = QR_PAIR_STATUS.lock() {
+                            *status = Some(sync_res);
+                        }
+                        break;
                     }
                 }
-
-                if clean_line.to_lowercase().contains("successfully paired") {
-                    let parts: Vec<&str> = clean_line.split_whitespace().collect();
-                    let mut ep = String::new();
-                    for (i, p) in parts.iter().enumerate() {
-                        if (*p == "to" || *p == "to:") && i + 1 < parts.len() {
-                            ep = parts[i + 1].trim().trim_matches(|c: char| !c.is_alphanumeric() && c != '.' && c != ':').to_string();
-                            break;
-                        }
-                    }
-
-                    std::thread::sleep(Duration::from_millis(500));
-                    let sync_res = sync_paired_device(&ep);
-                    if let Ok(mut status) = QR_PAIR_STATUS.lock() {
-                        *status = Some(sync_res);
-                    }
-                    break;
-                }
-            } else {
-                break;
+                Err(_) => break,
             }
         }
         let _ = child.wait();
+        let _ = ACTIVE_QR_PID.compare_exchange(pid, 0, Ordering::SeqCst, Ordering::SeqCst);
     });
 
     let start = Instant::now();
@@ -3783,19 +3853,48 @@ fn generate_pairing_qr() -> Result<Vec<String>, String> {
                 }
             }
         }
+        if ACTIVE_QR_PID.load(Ordering::SeqCst) == 0 {
+            if let Ok(err_cache) = QR_PAIR_ERROR.lock() {
+                if let Some(ref msg) = *err_cache {
+                    return Err(format!("adb pair --qr failed: {}", msg));
+                }
+            }
+        }
         std::thread::sleep(Duration::from_millis(50));
     }
 
+    if let Ok(err_cache) = QR_PAIR_ERROR.lock() {
+        if let Some(ref msg) = *err_cache {
+            return Err(format!("Timeout waiting for adb pair QR generation: {}", msg));
+        }
+    }
     Err("Timeout waiting for adb pair QR generation".to_string())
 }
 
 #[tauri::command]
 fn check_qr_pairing_status() -> Result<Option<PhoneSyncStatus>, String> {
-    if let Ok(status) = QR_PAIR_STATUS.lock() {
-        Ok(status.clone())
+    let current = if let Ok(status) = QR_PAIR_STATUS.lock() {
+        status.clone()
     } else {
-        Ok(None)
+        None
+    };
+
+    if let Some(ref s) = current {
+        if s.is_connected {
+            return Ok(current);
+        }
+        // Pairing succeeded, retry mDNS/device discovery in case wireless debugging came up late
+        if let Ok(refreshed) = auto_sync_phone() {
+            if refreshed.is_connected {
+                if let Ok(mut status) = QR_PAIR_STATUS.lock() {
+                    *status = Some(refreshed.clone());
+                }
+                return Ok(Some(refreshed));
+            }
+        }
     }
+
+    Ok(current)
 }
 
 #[tauri::command]
@@ -3809,46 +3908,21 @@ fn auto_sync_phone() -> Result<PhoneSyncStatus, String> {
     let adb_path = get_adb_path();
     let current_ep = get_phone_adb_endpoint();
 
-    // 1. First, check if any device is already active in adb devices (USB or Wi-Fi)
-    if let Ok(out) = silent_command(&adb_path).args(["devices", "-l"]).output() {
-        let text = String::from_utf8_lossy(&out.stdout);
-        for line in text.lines() {
-            let trimmed = line.trim();
-            if trimmed.contains("device") && !trimmed.starts_with("List of") {
-                let parts: Vec<&str> = trimmed.split_whitespace().collect();
-                if let Some(id) = parts.first() {
-                    let mut model_name = "ANDROID PHONE".to_string();
-                    for part in &parts {
-                        if part.starts_with("model:") {
-                            model_name = part.replace("model:", "").replace('_', " ");
-                        }
-                    }
+    let _ = silent_command(&adb_path).args(["start-server"]).output();
 
-                    save_phone_endpoint(id, &model_name);
-                    return Ok(PhoneSyncStatus {
-                        is_connected: true,
-                        model: model_name,
-                        endpoint: id.to_string(),
-                        message: "Dynamic phone connection established".to_string(),
-                    });
-                }
-            }
-        }
+    // 1. First, check if any device is already active in adb devices (USB or Wi-Fi)
+    if let Some((id, model_name)) = parse_connected_adb_device(&adb_path) {
+        save_phone_endpoint(&id, &model_name);
+        return Ok(PhoneSyncStatus {
+            is_connected: true,
+            model: model_name,
+            endpoint: id,
+            message: "Dynamic phone connection established".to_string(),
+        });
     }
 
     // 2. Discover wireless debugging services on the local subnet via mDNS
-    if let Ok(mdns_out) = silent_command(&adb_path).args(["mdns", "services"]).output() {
-        let mdns_text = String::from_utf8_lossy(&mdns_out.stdout);
-        for line in mdns_text.lines() {
-            if line.contains("_adb") {
-                if let Some(service_ep) = line.split_whitespace().last() {
-                    if service_ep.contains(':') {
-                        let _ = silent_command(&adb_path).args(["connect", service_ep]).output();
-                    }
-                }
-            }
-        }
-    }
+    connect_adb_mdns_services(&adb_path);
 
     // 3. Try stored endpoint if available
     if !current_ep.is_empty() && current_ep.contains(':') && current_ep != "127.0.0.1:5555" {
@@ -3856,29 +3930,14 @@ fn auto_sync_phone() -> Result<PhoneSyncStatus, String> {
     }
 
     // 4. Final verification pass after connection attempts
-    if let Ok(out) = silent_command(&adb_path).args(["devices", "-l"]).output() {
-        let text = String::from_utf8_lossy(&out.stdout);
-        for line in text.lines() {
-            let trimmed = line.trim();
-            if trimmed.contains("device") && !trimmed.starts_with("List of") {
-                let parts: Vec<&str> = trimmed.split_whitespace().collect();
-                if let Some(id) = parts.first() {
-                    let mut model_name = "ANDROID PHONE".to_string();
-                    for part in &parts {
-                        if part.starts_with("model:") {
-                            model_name = part.replace("model:", "").replace('_', " ");
-                        }
-                    }
-                    save_phone_endpoint(id, &model_name);
-                    return Ok(PhoneSyncStatus {
-                        is_connected: true,
-                        model: model_name,
-                        endpoint: id.to_string(),
-                        message: "Direct phone connection established".to_string(),
-                    });
-                }
-            }
-        }
+    if let Some((id, model_name)) = parse_connected_adb_device(&adb_path) {
+        save_phone_endpoint(&id, &model_name);
+        return Ok(PhoneSyncStatus {
+            is_connected: true,
+            model: model_name,
+            endpoint: id,
+            message: "Direct phone connection established".to_string(),
+        });
     }
 
     Ok(PhoneSyncStatus {
@@ -3892,17 +3951,23 @@ fn auto_sync_phone() -> Result<PhoneSyncStatus, String> {
 #[tauri::command]
 fn pair_phone_manual(endpoint: String, code: String) -> Result<String, String> {
     let adb_path = get_adb_path();
+    let _ = silent_command(&adb_path).args(["start-server"]).output();
     let pair_res = silent_command(&adb_path)
         .args(["pair", endpoint.trim(), code.trim()])
         .output();
 
     if let Ok(out) = pair_res {
         let stdout = String::from_utf8_lossy(&out.stdout);
-        if out.status.success() && stdout.contains("Successfully paired") {
-            let _ = auto_sync_phone();
-            return Ok("Pairing successful! Phone connected.".to_string());
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        if out.status.success() && stdout.to_lowercase().contains("successfully paired") {
+            let sync_res = sync_paired_device(endpoint.trim());
+            if sync_res.is_connected {
+                return Ok(format!("Pairing successful! Connected to {} ({}).", sync_res.model, sync_res.endpoint));
+            }
+            return Ok("Pairing successful! Waiting for wireless debugging connection.".to_string());
         } else {
-            return Err(format!("Pairing failed: {}", stdout));
+            let detail = if !stderr.trim().is_empty() { stderr.trim() } else { stdout.trim() };
+            return Err(format!("Pairing failed: {}", detail));
         }
     }
     Err("Failed to execute ADB pair command".to_string())
