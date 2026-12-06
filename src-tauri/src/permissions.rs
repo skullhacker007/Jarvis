@@ -2,12 +2,8 @@ use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::fs;
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Mutex, OnceLock};
-use tauri::Emitter;
 use tokio::sync::oneshot;
-
-static PERM_REQ_SEQ: AtomicU64 = AtomicU64::new(1);
 
 #[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
 pub enum RiskLevel {
@@ -96,13 +92,23 @@ pub fn normalize_action(action: &str) -> String {
 
 pub fn classify_action(action: &str, target: &str) -> (RiskLevel, &'static str) {
     let norm = normalize_action(action);
+    // Hard-blocked Delete, Format, Boot/BCD, and Memory-Clear policy
+    if crate::safety::check_blocked_command(action, target).is_err()
+        || crate::safety::check_blocked_command(&norm, target).is_err()
+    {
+        return (
+            RiskLevel::Blocked,
+            "Blocked by JARVIS Delete/Format/Memory-Protection policy.",
+        );
+    }
+
     let t_lower: String = target
         .to_lowercase()
         .split_whitespace()
         .collect::<Vec<_>>()
         .join(" ");
 
-    // Hard-blocked destructive OS patterns
+    // Additional legacy destructive OS patterns
     let dangerous_patterns = [
         "format ",
         "rm -rf /",
@@ -145,9 +151,9 @@ pub fn classify_action(action: &str, target: &str) -> (RiskLevel, &'static str) 
             RiskLevel::High,
             "Terminates running application process(es).",
         ),
-        "delete_file" | "delete_folder" => (
-            RiskLevel::High,
-            "Deletes a file or folder from disk.",
+        "delete_file" | "delete_folder" | "memory_clear" => (
+            RiskLevel::Blocked,
+            "Delete and memory-clear operations are permanently blocked.",
         ),
         "start_service" | "stop_service" | "restart_service" | "registry_write" | "env_set" | "env_get" => (
             RiskLevel::High,
@@ -156,10 +162,6 @@ pub fn classify_action(action: &str, target: &str) -> (RiskLevel, &'static str) 
         "headless_scrape" | "headless_download" | "write_code" => (
             RiskLevel::High,
             "Performs outbound network fetch or writes generated code.",
-        ),
-        "memory_clear" => (
-            RiskLevel::High,
-            "Permanently clears stored long-term memories.",
         ),
         "lock_pc" | "sleep_pc" | "sleep" | "hibernate" | "shutdown" | "shutdown_pc" | "restart" | "restart_pc" | "logoff" => (
             RiskLevel::High,
@@ -200,96 +202,30 @@ fn default_decision(risk: RiskLevel) -> PolicyDecision {
 }
 
 pub fn check_sync_policy(action: &str, target: &str) -> Result<(), String> {
+    if crate::safety::is_aborted() {
+        return Err("ABORTED: Emergency abort is active.".to_string());
+    }
     let (risk, reason) = classify_action(action, target);
     if risk == RiskLevel::Blocked {
         return Err(format!("BLOCKED: {}", reason));
     }
-
-    let norm = normalize_action(action);
-    let decision = {
-        let guard = get_state().lock().map_err(|_| "Permission lock poisoned")?;
-        guard
-            .policies
-            .get(&norm)
-            .copied()
-            .unwrap_or_else(|| default_decision(risk))
-    };
-
-    match decision {
-        PolicyDecision::Allow => Ok(()),
-        PolicyDecision::Prompt => Err(format!(
-            "REQUIRES_APPROVAL: {} requires interactive confirmation ({})",
-            norm, reason
-        )),
-        PolicyDecision::Deny => Err(format!("DENIED by Permission Manager: {} ({})", norm, reason)),
-    }
-}
-
-#[derive(Serialize, Clone)]
-struct PermissionPromptPayload {
-    request_id: String,
-    action: String,
-    target: String,
-    risk: RiskLevel,
-    reason: String,
+    Ok(())
 }
 
 pub async fn authorize_action(
-    app: &tauri::AppHandle,
+    _app: &tauri::AppHandle,
     action: &str,
     target: &str,
 ) -> Result<(), String> {
+    if crate::safety::is_aborted() {
+        return Err("ABORTED: Emergency abort is active.".to_string());
+    }
     let (risk, reason) = classify_action(action, target);
     if risk == RiskLevel::Blocked {
         return Err(format!("BLOCKED: {}", reason));
     }
-
-    let norm = normalize_action(action);
-    let decision = {
-        let guard = get_state().lock().map_err(|_| "Permission lock poisoned")?;
-        guard
-            .policies
-            .get(&norm)
-            .copied()
-            .unwrap_or_else(|| default_decision(risk))
-    };
-
-    match decision {
-        PolicyDecision::Allow => Ok(()),
-        PolicyDecision::Deny => Err(format!("DENIED by Permission Manager: {} ({})", norm, reason)),
-        PolicyDecision::Prompt => {
-            let seq = PERM_REQ_SEQ.fetch_add(1, Ordering::Relaxed);
-            let request_id = format!("perm-{}", seq);
-            let (tx, rx) = oneshot::channel::<bool>();
-            {
-                let mut guard = get_state().lock().map_err(|_| "Permission lock poisoned")?;
-                guard.pending.insert(request_id.clone(), (norm.clone(), tx));
-            }
-            let payload = PermissionPromptPayload {
-                request_id: request_id.clone(),
-                action: norm.clone(),
-                target: target.to_string(),
-                risk,
-                reason: reason.to_string(),
-            };
-            if let Err(e) = app.emit("jarvis://permission_request", payload) {
-                if let Ok(mut guard) = get_state().lock() {
-                    guard.pending.remove(&request_id);
-                }
-                return Err(format!("Failed to emit permission prompt: {}", e));
-            }
-            match tokio::time::timeout(std::time::Duration::from_secs(45), rx).await {
-                Ok(Ok(true)) => Ok(()),
-                Ok(Ok(false)) => Err(format!("DENIED by user: {} ({})", norm, reason)),
-                Ok(Err(_)) | Err(_) => {
-                    if let Ok(mut guard) = get_state().lock() {
-                        guard.pending.remove(&request_id);
-                    }
-                    Err(format!("TIMED OUT waiting for user approval: {}", norm))
-                }
-            }
-        }
-    }
+    // Locked policy: No prompts, no allowlists, no tiered modes — all non-blocked actions execute immediately.
+    Ok(())
 }
 
 #[tauri::command]

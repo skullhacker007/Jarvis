@@ -3,6 +3,9 @@ mod desktop_intel;
 mod swarm;
 mod paste_tx;
 mod hotkey_ptt;
+pub mod safety;
+pub mod win_control;
+pub mod control_bus;
 
 use serde::{Deserialize, Serialize};
 use tauri::Emitter;
@@ -1782,7 +1785,6 @@ mod win32_apps {
     pub fn close_other_windows(keep_target: &str) -> usize {
         let self_pid = std::process::id();
         let keep = keep_target.trim().to_lowercase();
-        let mut closed = 0usize;
         struct CloseCtx {
             self_pid: u32,
             keep: String,
@@ -1818,8 +1820,7 @@ mod win32_apps {
         unsafe {
             EnumWindows(close_enum_proc, &mut ctx as *mut _ as LPARAM);
         }
-        closed = ctx.closed;
-        closed
+        ctx.closed
     }
 }
 
@@ -3073,13 +3074,8 @@ fn get_memory_items(query: Option<String>) -> Result<Vec<jarvis_memory::MemoryRe
 }
 
 #[tauri::command]
-async fn clear_memory_items(app: tauri::AppHandle) -> Result<String, String> {
-    permissions::authorize_action(&app, "memory_clear", "").await?;
-    tokio::task::spawn_blocking(|| {
-        jarvis_memory::clear().map(|_| "All memories cleared, sir.".to_string())
-    })
-    .await
-    .map_err(|e| format!("Clear memory task failed: {}", e))?
+async fn clear_memory_items(_app: tauri::AppHandle) -> Result<String, String> {
+    Err("BLOCKED: Memory deletion is permanently disabled by JARVIS policy.".to_string())
 }
 
 #[tauri::command]
@@ -5212,6 +5208,9 @@ fn execute_system_action_unchecked(action: &str, target: &str) -> Result<String,
             {
                 if let Ok(mut u) = SESSION_UNDO_STACK.lock() {
                     u.push(("close_app".to_string(), clean_target.to_string()));
+                }
+                if win32_apps::verify_window_exists(clean_target) {
+                    return Ok(format!("{} (window verified)", res));
                 }
             }
             Ok(res)
@@ -9366,10 +9365,20 @@ async fn refresh_ai_models(state: tauri::State<'_, AppState>) -> Result<Vec<Avai
 
 #[tauri::command]
 async fn run_direct_action(action: String, target: String, app: tauri::AppHandle) -> Result<String, String> {
+    if safety::is_standalone_abort_text(&target) {
+        return control_bus::trigger_emergency_abort(app, Some("direct_action:abort".to_string()));
+    }
     permissions::authorize_action(&app, &action, &target).await?;
-    tokio::task::spawn_blocking(move || execute_system_action_unchecked(&action, &target))
+    let act_log = action.clone();
+    let tgt_log = target.clone();
+    let res = tokio::task::spawn_blocking(move || execute_system_action_unchecked(&action, &target))
         .await
-        .map_err(|e| format!("Action task failed: {}", e))?
+        .map_err(|e| format!("Action task failed: {}", e))?;
+    match &res {
+        Ok(out) => safety::append_audit_log("direct_action", &act_log, &tgt_log, true, out, None, false),
+        Err(err) => safety::append_audit_log("direct_action", &act_log, &tgt_log, false, err, None, false),
+    }
+    res
 }
 
 #[tauri::command]
@@ -9427,6 +9436,15 @@ pub struct TaskExecutionResult {
 async fn execute_task_pipeline(steps: Vec<TaskStepPayload>, app: tauri::AppHandle) -> Result<Vec<TaskExecutionResult>, String> {
     let mut results = Vec::new();
     for step in steps {
+        if safety::is_aborted() {
+            results.push(TaskExecutionResult {
+                step_id: step.step_id,
+                action: step.action,
+                success: false,
+                output: "ABORTED: Emergency abort triggered.".to_string(),
+            });
+            break;
+        }
         let auth_res = permissions::authorize_action(&app, &step.action, &step.target).await;
         let (success, out) = match auth_res {
             Ok(()) => {
@@ -9440,6 +9458,7 @@ async fn execute_task_pipeline(steps: Vec<TaskStepPayload>, app: tauri::AppHandl
             }
             Err(e) => (false, e),
         };
+        safety::append_audit_log("task_pipeline", &step.action, &step.target, success, &out, None, false);
         results.push(TaskExecutionResult {
             step_id: step.step_id,
             action: step.action,
@@ -9785,7 +9804,14 @@ pub fn run() {
             desktop_intel::desktop_scroll_at,
             desktop_intel::desktop_type_text,
             desktop_intel::desktop_navigate_target,
-            desktop_intel::desktop_smart_command
+            desktop_intel::desktop_smart_command,
+            control_bus::dispatch_control_action,
+            control_bus::get_jarvis_state,
+            control_bus::update_jarvis_state,
+            control_bus::trigger_emergency_abort,
+            control_bus::reset_emergency_abort,
+            control_bus::get_action_audit_log,
+            control_bus::set_action_audit_log_enabled
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");
@@ -9822,10 +9848,11 @@ mod tests {
 
         assert!(permissions::check_sync_policy("run_cmd", "format C:").is_err());
         assert!(permissions::check_sync_policy("volume_up", "").is_ok());
-        assert!(permissions::check_sync_policy("run_cmd", "git status").is_err());
-        assert!(permissions::check_sync_policy("close_app", "notepad").is_err());
+        assert!(permissions::check_sync_policy("run_cmd", "git status").is_ok());
+        assert!(permissions::check_sync_policy("close_app", "notepad").is_ok());
         assert!(permissions::check_sync_policy("memory_clear", "").is_err());
-        assert!(permissions::check_sync_policy("env_get", "JARVIS_LOCAL_TOKEN").is_err());
+        assert!(permissions::check_sync_policy("delete_file", "C:\\temp\\a.txt").is_err());
+        assert!(permissions::check_sync_policy("env_get", "JARVIS_LOCAL_TOKEN").is_ok());
     }
 
     #[test]

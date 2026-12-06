@@ -5335,6 +5335,10 @@ const voicePipeline = new VoicePipelineController({
     }
     const normalized = normalizeVoiceTranscription(finalText);
     if (!normalized) return;
+    if (/\babort\b/i.test(normalized)) {
+      triggerEmergencyAbortUI("voice:abort");
+      return;
+    }
     const now = Date.now();
     if (now - lastProcessedTime < 2500 && isDuplicateOrSimilarVoice(normalized, lastProcessedVoice)) {
       return;
@@ -5977,9 +5981,30 @@ async function speakResponse(text, _options = {}) {
 // -------------------------------------------------------------
 let activeDirectiveSeq = 0;
 
+async function triggerEmergencyAbortUI(source = "ui") {
+  activeDirectiveSeq++;
+  isProcessingDirective = false;
+  if (typeof stopAllSpokenAudio === "function") {
+    stopAllSpokenAudio();
+  }
+  try {
+    await invoke("trigger_emergency_abort", { source });
+  } catch (e) {
+    console.warn("[Abort] backend trigger warning:", e);
+  }
+  showJarvisFeedback("EMERGENCY ABORTED.", "stop");
+  setSystemState("idle");
+}
+
 async function processDirective(prompt, shouldOpenInput = false, source = "text") {
   const clean = prompt.trim();
   if (!clean) return;
+
+  // Standalone "abort" handled BEFORE boot gate or any LLM call
+  if (/\babort\b/i.test(clean)) {
+    await triggerEmergencyAbortUI(`${source}:text_abort`);
+    return;
+  }
 
   if (!window.__jarvisBootReady) {
     console.log("[Boot Gate] Ignoring directive while systems are still initializing:", clean);
@@ -7220,6 +7245,36 @@ async function initPermissionListener() {
     if (listenFn) {
       await listenFn("jarvis://permission_request", (event) => {
         showPermissionPromptModal(event.payload);
+      });
+
+      await listenFn("jarvis://abort", () => {
+        activeDirectiveSeq++;
+        isProcessingDirective = false;
+        if (typeof stopAllSpokenAudio === "function") {
+          stopAllSpokenAudio();
+        }
+        showJarvisFeedback("EMERGENCY ABORTED.", "stop");
+        setSystemState("idle");
+      });
+
+      await listenFn("jarvis://control-bus", (event) => {
+        const ev = event?.payload || {};
+        if (ev.domain === "voice") {
+          if (ev.op === "mute") {
+            voiceMutedByUser = true;
+            if (typeof stopAllSpokenAudio === "function") stopAllSpokenAudio();
+          } else if (ev.op === "unmute") {
+            voiceMutedByUser = false;
+          } else if (ev.op === "stop_tts" || ev.op === "barge_in") {
+            if (typeof stopAllSpokenAudio === "function") stopAllSpokenAudio();
+          }
+        } else if (ev.domain === "hud") {
+          if (ev.op === "toggle_island" && typeof toggleDynamicIsland === "function") {
+            toggleDynamicIsland();
+          } else if (ev.op === "show_feedback" && ev.params?.text) {
+            showJarvisFeedback(String(ev.params.text), "info");
+          }
+        }
       });
 
       // Global Push-to-Talk / Tap-to-Toggle hotkey (Ctrl+Shift+Space)

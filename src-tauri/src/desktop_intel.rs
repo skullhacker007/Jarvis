@@ -2033,6 +2033,11 @@ fn strip_prefix_ascii_ci<'a>(input: &'a str, prefix: &str) -> Option<&'a str> {
 }
 
 pub fn run_powershell_sync(script: String) -> Result<PowerShellResult, String> {
+    if crate::safety::is_aborted() {
+        return Err("ABORTED: Emergency abort is active.".to_string());
+    }
+    crate::safety::check_blocked_command("desktop_run_powershell", &script)?;
+    crate::safety::scan_script_for_deletion_or_format(&script)?;
     const CREATE_NO_WINDOW: u32 = 0x08000000;
     let current_cwd = ps_cwd_store()
         .lock()
@@ -2161,6 +2166,7 @@ pub async fn desktop_click_at(
 ) -> Result<(), String> {
     crate::permissions::authorize_action(&app, "browser_click", &format!("({}, {})", x, y)).await?;
     tokio::task::spawn_blocking(move || {
+        let _guard = crate::safety::input_lock().lock().map_err(|_| "Input lock poisoned")?;
         send_mouse_click_at(
             x,
             y,
@@ -2175,7 +2181,10 @@ pub async fn desktop_click_at(
 #[tauri::command]
 pub async fn desktop_scroll_at(app: tauri::AppHandle, x: i32, y: i32, delta: i32) -> Result<(), String> {
     crate::permissions::authorize_action(&app, "desktop_scroll_at", &format!("({}, {})", x, y)).await?;
-    tokio::task::spawn_blocking(move || send_mouse_scroll_at(x, y, delta))
+    tokio::task::spawn_blocking(move || {
+        let _guard = crate::safety::input_lock().lock().map_err(|_| "Input lock poisoned")?;
+        send_mouse_scroll_at(x, y, delta)
+    })
         .await
         .map_err(|e| format!("Scroll task failed: {}", e))?
 }
@@ -2183,7 +2192,10 @@ pub async fn desktop_scroll_at(app: tauri::AppHandle, x: i32, y: i32, delta: i32
 #[tauri::command]
 pub async fn desktop_type_text(app: tauri::AppHandle, text: String) -> Result<(), String> {
     crate::permissions::authorize_action(&app, "browser_type", &text).await?;
-    tokio::task::spawn_blocking(move || send_unicode_text(&text))
+    tokio::task::spawn_blocking(move || {
+        let _guard = crate::safety::input_lock().lock().map_err(|_| "Input lock poisoned")?;
+        send_unicode_text(&text)
+    })
         .await
         .map_err(|e| format!("Type task failed: {}", e))?
 }

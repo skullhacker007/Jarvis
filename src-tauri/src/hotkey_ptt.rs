@@ -39,6 +39,16 @@ pub fn start_ptt_hotkey_listener(app: AppHandle) {
         return;
     };
 
+    let abort_hotkey_str = std::env::var("JARVIS_ABORT_HOTKEY")
+        .ok()
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| "ctrl+alt+x".to_string());
+    let abort_hotkey_id = abort_hotkey_str
+        .parse::<Hotkey>()
+        .ok()
+        .and_then(|hk| manager.register(hk).ok());
+
     let _ = thread::Builder::new()
         .name("jarvis-ptt-hotkey".to_string())
         .spawn(move || {
@@ -52,6 +62,11 @@ pub fn start_ptt_hotkey_listener(app: AppHandle) {
                                 pressed,
                                 hotkey: hotkey_str.clone(),
                             },
+                        );
+                    } else if Some(event.id) == abort_hotkey_id && event.state == HotkeyState::Pressed {
+                        let _ = crate::control_bus::trigger_emergency_abort(
+                            app.clone(),
+                            Some(format!("hotkey:{}", abort_hotkey_str)),
                         );
                     }
                 }
