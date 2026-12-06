@@ -93,6 +93,8 @@ class Config:
     # Primary Cloud AI Model Provider (Groq)
     GROQ_API_KEY = _cfg("GROQ_API_KEY")
     GROQ_BASE_URL = _cfg("GROQ_BASE_URL", "https://api.groq.com/openai/v1").rstrip("/")
+    GOOGLE_API_KEY = _cfg("GOOGLE_API_KEY")
+    GOOGLE_BASE_URL = _cfg("GOOGLE_BASE_URL", "https://generativelanguage.googleapis.com/v1beta/openai").rstrip("/")
     FREEMODEL_API_KEY = _cfg("FREEMODEL_API_KEY")
     FREEMODEL_BASE_URL = _cfg("FREEMODEL_BASE_URL", "https://freemodel.in/v1").rstrip("/")
     EXPLABS_API_KEY = _cfg("EXPLABS_API_KEY")

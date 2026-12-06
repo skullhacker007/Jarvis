@@ -120,13 +120,33 @@ NON_CHAT_UTILITY_IDS = {
 }
 
 
+_PROVIDER_PRIORITY = {
+    "GROQ": 0,
+    "GOOGLE": 1,
+}
+
+
+def _provider_priority(provider: str) -> int:
+    """Lower value = higher priority. Exhaust all GROQ models before falling back to GOOGLE."""
+    return _PROVIDER_PRIORITY.get((provider or "").upper(), 2)
+
+
 def _is_chat_candidate(model_id: str) -> bool:
-    lowered = model_id.strip().lower()
+    lowered = model_id.strip().lower().removeprefix("models/")
     if not lowered or lowered in NON_CHAT_UTILITY_IDS:
         return False
-    if lowered.startswith(("video-tts", "code-", "web-", "auto:", "whisper", "playai-tts", "canopylabs/orpheus", "orpheus")):
+    if lowered.startswith((
+        "video-tts", "code-", "web-", "auto:", "whisper", "playai-tts",
+        "canopylabs/orpheus", "orpheus", "embedding", "text-embedding",
+        "imagen", "veo", "lyria", "aqa", "gemini-2.0-", "gemini-2.5-",
+        "gemini-4-argon", "gemma-3n", "nano-banana",
+    )):
         return False
-    if "whisper" in lowered or "llama-guard" in lowered or "prompt-guard" in lowered or "safeguard" in lowered or "allam" in lowered or "-tts" in lowered:
+    if any(tok in lowered for tok in (
+        "whisper", "llama-guard", "prompt-guard", "safeguard", "allam", "-tts",
+        "embedding", "transcribe", "robotics", "computer-use", "deep-research",
+        "native-audio", "image-preview",
+    )):
         return False
     return True
 
@@ -201,6 +221,7 @@ class DynamicModelSelector:
         specs = []
         providers = (
             ("GROQ", Config.GROQ_API_KEY, Config.GROQ_BASE_URL or "https://api.groq.com/openai/v1"),
+            ("GOOGLE", Config.GOOGLE_API_KEY, Config.GOOGLE_BASE_URL or "https://generativelanguage.googleapis.com/v1beta/openai"),
             ("FREEMODEL", Config.FREEMODEL_API_KEY, Config.FREEMODEL_BASE_URL),
             ("EXPLABS", Config.EXPLABS_API_KEY, Config.EXPLABS_BASE_URL),
             ("COARENA", Config.COARENA_API_KEY, Config.COARENA_BASE_URL),
@@ -287,7 +308,7 @@ class DynamicModelSelector:
             model_id = entry.get("id") or entry.get("name")
             if not isinstance(model_id, str) or not model_id.strip():
                 continue
-            clean_id = model_id.strip()
+            clean_id = model_id.strip().removeprefix("models/")
             if not _is_chat_candidate(clean_id):
                 continue
             raw_caps = entry.get("capabilities") or entry.get("supported_capabilities")
@@ -370,7 +391,7 @@ class DynamicModelSelector:
                 result = await self._generate_stream(
                     candidate,
                     [{"role": "user", "content": "Calculate 19 multiplied by 23. State the integer and explain your step briefly."}],
-                    max_tokens=48,
+                    max_tokens=160,
                     temperature=0,
                     timeout_s=8.0,
                 )
@@ -653,7 +674,10 @@ class DynamicModelSelector:
             )
         ]
         candidates.sort(
-            key=lambda item: self._score(item, requirements, required_context),
+            key=lambda item: (
+                -_provider_priority(item.provider),
+                self._score(item, requirements, required_context),
+            ),
             reverse=True,
         )
         if not candidates:
@@ -919,7 +943,7 @@ class DynamicModelSelector:
                 return
             ordered = sorted(
                 catalog,
-                key=lambda c: (_voice_suitability_bonus(c), -(c.failures)),
+                key=lambda c: (-_provider_priority(c.provider), _voice_suitability_bonus(c), -(c.failures)),
                 reverse=True,
             )
             verified_count = 0 if force else sum(
@@ -928,7 +952,7 @@ class DynamicModelSelector:
             to_probe = [
                 c for c in ordered
                 if force or not c.last_tested or (time.monotonic() - c.last_tested) >= 300
-            ][:10]
+            ][:15]
             consecutive_failures = 0
             for candidate in to_probe:
                 if verified_count >= target_count:
@@ -941,12 +965,12 @@ class DynamicModelSelector:
                     consecutive_failures = 0
                 else:
                     consecutive_failures += 1
-                    if consecutive_failures >= 3 and verified_count == 0:
+                    if consecutive_failures >= 6 and verified_count == 0:
                         break
                 await asyncio.sleep(0.25 if ok else 0.35)
             self._benchmarked_at = time.monotonic()
 
-    async def ranked_models(self, force: bool = False, limit: int = 5) -> list[dict[str, Any]]:
+    async def ranked_models(self, force: bool = False, limit: int = 10) -> list[dict[str, Any]]:
         catalog = list(self._catalog)
         if not catalog or force:
             catalog = await self.discover(force=force)
@@ -962,6 +986,7 @@ class DynamicModelSelector:
         pool.sort(
             key=lambda item: (
                 1 if item.available else 0,
+                -_provider_priority(item.provider),
                 1 if (item.measured_speed > 0 and (item.reasoning_score or 0) > 0) else 0,
                 self._score(item, {"voice"}, 1),
             ),

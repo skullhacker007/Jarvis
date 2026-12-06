@@ -5418,7 +5418,7 @@ async function classifyVoiceMode(transcript) {
   if (/^(?:why|how|what|who|when|where|which|explain|tell\s+me|describe|summarize|compare|analyze|debate|discuss|let's\s+talk|think\s+about|in\s+your\s+opinion|can\s+you\s+explain|could\s+you\s+tell|continue|go\s+on|keep\s+going|elaborate)\b/i.test(raw)) {
     return { mode: "discussion", reason: "js_fallback_discussion_rule", fast_path: null, effective_text: raw };
   }
-  const isCmd = /^(?:please\s+)?(?:open|launch|start|run|close|quit|exit|kill|terminate|minimize|maximize|restore|snap|play|pause|resume|skip|next|prev(?:ious)?|navigate|go\s+(?:to|back|forward)|refresh|reload|new\s+tab|close\s+tab|create|make|new\s+(?:file|folder|directory|document|tab|note)|delete|remove|modify|edit|update|rename|save|mute|unmute|volume|screenshot|click|type|write|press|scroll|call|dial|remember|recall|forget|undo|redo|copy|paste|select\s+all|git\s+|find\s+file|switch\s+to|focus\s+|lock\s+screen|sleep|shutdown|restart)/i.test(raw);
+  const isCmd = /^(?:please\s+)?(?:open|launch|start|run|close|quit|exit|kill|terminate|minimize|maximize|restore|snap|play|pause|resume|skip|next|prev(?:ious)?|navigate|go\s+(?:to|back|forward)|refresh|reload|new\s+tab|close\s+tab|create|make|new\s+(?:file|folder|directory|document|tab|note)|delete|remove|modify|edit|update|rename|save|mute|unmute|volume|screenshot|capture|record|stop\s+recording|scan|inspect|click|double\s+click|right\s+click|type|write|press|scroll|drag|move\s+mouse|fill\s+form|upload|download|list\s+windows|list\s+monitors|call|dial|remember|recall|forget|undo|redo|copy|paste|select\s+all|git\s+|find\s+file|switch\s+to|focus\s+|lock\s+screen|sleep|shutdown|restart)/i.test(raw);
   return {
     mode: isCmd ? "command" : "discussion",
     reason: isCmd ? "js_fallback_command" : "js_fallback_discussion",
@@ -5582,23 +5582,32 @@ async function streamDiscussionAndSpeak(promptText, source = "voice") {
   let liveSystemContext = "";
   try {
     const nowMs = Date.now();
-    if (window.__jarvisCompleteCtxCache && nowMs - window.__jarvisCompleteCtxAt < 10000) {
+    if (window.__jarvisCompleteCtxCache && nowMs - window.__jarvisCompleteCtxAt < 15000) {
       liveSystemContext = window.__jarvisCompleteCtxCache;
     } else {
       liveSystemContext = await Promise.race([
         invoke("get_jarvis_complete_context"),
-        new Promise((resolve) => setTimeout(() => resolve(window.__jarvisCompleteCtxCache || ""), 800)),
+        new Promise((resolve) => setTimeout(() => resolve(window.__jarvisCompleteCtxCache || ""), 3000)),
       ]);
       if (liveSystemContext) {
         window.__jarvisCompleteCtxCache = liveSystemContext;
         window.__jarvisCompleteCtxAt = nowMs;
       }
     }
+    if (!liveSystemContext) {
+      const [winInfo, rtState] = await Promise.all([
+        invoke("desktop_get_active_window").catch(() => null),
+        invoke("get_jarvis_state").catch(() => null),
+      ]);
+      if (winInfo || rtState) {
+        liveSystemContext = `[LIVE FALLBACK CONTEXT]\n- Active Window: "${winInfo?.title || "Unknown"}" (${winInfo?.screen_w || 0}x${winInfo?.screen_h || 0}, elevated=${Boolean(winInfo?.elevated)})\n- Admin Elevated: ${Boolean(rtState?.elevated)} | Playwright Running: ${Boolean(rtState?.playwright_running)}`;
+      }
+    }
   } catch (e) {}
 
   const activeUiModeLabel = currentJarvisMode === "agent" ? "Agent Mode (Red Workspace)" : "System Mode (Blue HUD)";
   const discussionSysPrompt =
-    "You are JARVIS, a sharp, warm, natural conversational AI assistant with full Windows System Administrator access. Always address the user as sir. Speak in smooth, natural, flowing spoken English—use contractions, never sound like a robotic readout or bulleted list. Deliver only the core, important answer in 1 to 2 direct sentences with zero filler, preamble, or repetition, unless the user explicitly asks for a full breakdown or list (such as agents, departments, models, skills, plugins, or system specs), in which case answer accurately using the live context below. Current Active UI Mode: " +
+    "You are JARVIS, a sharp, warm, natural conversational AI assistant with full Windows System Administrator access and live connected tools (Desktop Control, Active Screen Control/Recording/DPI, Click UI, Scan Active Window, Capture/OCR/Vision, Playwright Browser Controller for Chrome/Edge/Firefox/Headless, Page Controls, Uploads/Downloads). Always address the user as sir. Speak in smooth, natural, flowing spoken English—use contractions, never sound like a robotic readout or bulleted list. Deliver only the core, important answer in 1 to 2 direct sentences with zero filler, preamble, or repetition, unless the user explicitly asks for a full breakdown or list (such as agents, departments, models, skills, plugins, or system specs), in which case answer accurately using the live context below. If the user asks you to execute a desktop, screen, UI, or browser action during chat, you may append [ACTION:action_name|target] at the very end of your reply (e.g. [ACTION:capture_screen|auto], [ACTION:scan_window|], [ACTION:launch_browser|chrome], [ACTION:browser_inspect|]). Current Active UI Mode: " +
     activeUiModeLabel +
     (liveSystemContext ? "\n\n" + liveSystemContext : "");
 
@@ -5768,8 +5777,19 @@ async function streamDiscussionAndSpeak(promptText, source = "voice") {
       enqueueClauseTTS(clauseBuffer.trim());
     }
     if (fullReply.trim() && voicePipeline.isRequestActive(turnId)) {
+      const actionMatch = fullReply.match(/\[ACTION:([a-zA-Z0-9_]+)\|([^\]]*)\]/);
+      const cleanReply = fullReply.replace(/\[ACTION:[^\]]*\]/g, "").trim();
+      if (actionMatch) {
+        const chatAct = actionMatch[1].trim();
+        const chatTgt = actionMatch[2].trim();
+        invoke("run_system_action", { action: chatAct, target: chatTgt })
+          .then((out) => {
+            if (out) showJarvisFeedback(cleanReply || out, chatAct, false);
+          })
+          .catch((err) => console.warn("[Chat Tool Action Error]:", err));
+      }
       discussionHistory.push({ role: "user", content: effectivePrompt });
-      discussionHistory.push({ role: "assistant", content: fullReply.trim() });
+      discussionHistory.push({ role: "assistant", content: cleanReply || fullReply.trim() });
       if (discussionHistory.length > 16) {
         discussionHistory = discussionHistory.slice(-16);
       }
@@ -5996,6 +6016,148 @@ async function triggerEmergencyAbortUI(source = "ui") {
   setSystemState("idle");
 }
 
+let cachedJarvisFlowRules = null;
+
+function parseJarvisFlowMarkdown(mdText) {
+  const rules = [];
+  if (!mdText) return rules;
+  for (const rawLine of mdText.split(/\r?\n/)) {
+    const line = rawLine.trim();
+    if (!line.startsWith("|")) continue;
+    const cells = line.split("|").slice(1, -1).map((c) => c.trim());
+    if (cells.length < 5) continue;
+    const [actionId, mode, target, triggersRaw, reply] = cells;
+    if (!actionId || actionId === "action_id" || actionId.startsWith(":---") || actionId.startsWith("---")) {
+      continue;
+    }
+    const triggers = triggersRaw
+      .split(",")
+      .map((t) => t.trim().toLowerCase())
+      .filter(Boolean);
+    if (triggers.length > 0) {
+      rules.push({ actionId, mode, target, triggers, reply });
+    }
+  }
+  return rules;
+}
+
+async function getJarvisFlowRules(forceReload = false) {
+  if (cachedJarvisFlowRules && !forceReload) {
+    return cachedJarvisFlowRules;
+  }
+  try {
+    const invokeFn = typeof invoke === "function" ? invoke : window.__TAURI__?.core?.invoke;
+    if (invokeFn) {
+      const md = await invokeFn("read_jarvis_flow");
+      cachedJarvisFlowRules = parseJarvisFlowMarkdown(md);
+      return cachedJarvisFlowRules;
+    }
+  } catch (err) {
+    console.warn("[JARVISFLOW] Failed to load JARVISFLOW.md:", err);
+  }
+  return cachedJarvisFlowRules || [];
+}
+
+function normalizeFlowCommand(text) {
+  return String(text || "")
+    .toLowerCase()
+    .replace(/['\u2019"?!.,]/g, "")
+    .replace(/^(?:hey\s+|ok\s+|okay\s+)?(?:jarvis|sir)\s+/i, "")
+    .replace(/^(?:please\s+|can\s+you\s+|could\s+you\s+|would\s+you\s+)/i, "")
+    .replace(/\b(?:the|a|an|please|now|for me)\b/gi, " ")
+    .replace(/\s+(?:jarvis|sir)$/i, "")
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
+function matchJarvisFlowRule(rules, rawInput) {
+  const norm = normalizeFlowCommand(rawInput);
+  if (!norm) return null;
+  const strippedVerb = norm
+    .replace(/^(?:open|show|go\s+to|go|switch\s+to|switch|navigate\s+to|navigate|enter|click|select|view|launch)\s+/i, "")
+    .trim();
+
+  let best = null;
+  let bestLen = 0;
+  for (const rule of rules) {
+    for (const trig of rule.triggers) {
+      if (norm === trig || strippedVerb === trig) {
+        if (trig.length > bestLen) {
+          best = rule;
+          bestLen = trig.length;
+        }
+      }
+    }
+  }
+  return best;
+}
+
+async function tryExecuteJarvisFlow(rawInput) {
+  const rules = await getJarvisFlowRules();
+  const rule = matchJarvisFlowRule(rules, rawInput);
+  if (!rule) return false;
+
+  if (rule.mode === "system" && currentJarvisMode !== "system") {
+    setJarvisMode("system");
+  } else if (rule.mode === "agent" && currentJarvisMode !== "agent") {
+    setJarvisMode("agent");
+  }
+
+  let handled = true;
+  switch (rule.actionId) {
+    case "mode":
+      setJarvisMode(rule.target);
+      break;
+    case "dock":
+    case "panel":
+    case "modal_close": {
+      const el = document.getElementById(rule.target);
+      if (el) el.click();
+      else handled = false;
+      break;
+    }
+    case "modal_open": {
+      if (rule.target === "phone-sync-overlay") {
+        document.getElementById("btn-sync-phone-chip")?.click();
+      } else {
+        const modal = document.getElementById(rule.target);
+        if (modal) modal.classList.remove("hidden");
+        else handled = false;
+      }
+      break;
+    }
+    case "swarm_category":
+      AgentSwarmUI.openCategory(rule.target);
+      break;
+    case "swarm_ops":
+      AgentSwarmUI.openOps();
+      break;
+    case "swarm_dept":
+      handled = AgentSwarmUI.selectDepartment(rule.target);
+      break;
+    case "swarm_agent":
+      handled = AgentSwarmUI.selectAgent(rule.target);
+      break;
+    case "swarm_action":
+      if (rule.target === "close_drawer") AgentSwarmUI.closeDrawer();
+      else if (rule.target === "clear_filter") AgentSwarmUI.clearFilter();
+      else if (rule.target === "refresh") await AgentSwarmUI.refresh();
+      else if (rule.target === "heartbeat") await AgentSwarmUI.heartbeat();
+      else handled = false;
+      break;
+    default:
+      handled = false;
+  }
+
+  if (!handled) return false;
+  const reply = rule.reply || "Done, sir.";
+  showJarvisFeedback(reply, "flow");
+  await speakResponse(reply, { fastCommand: true });
+  return true;
+}
+
+window.reloadJarvisFlow = () => getJarvisFlowRules(true);
+
 async function processDirective(prompt, shouldOpenInput = false, source = "text") {
   const clean = prompt.trim();
   if (!clean) return;
@@ -6061,9 +6223,14 @@ async function processDirective(prompt, shouldOpenInput = false, source = "text"
     return;
   }
 
+  // Fast-Path: Static JARVISFLOW.md UI & Navigation Router (0 LLM tokens)
+  if (await tryExecuteJarvisFlow(clean)) {
+    return;
+  }
+
   // Fast-Path: Simple Application Launching (Acknowledge -> Execute -> Verify -> Confirm, Skip LLM)
   const launchMatch = clean.match(/^(?:please\s+)?(?:open|launch|start|run)\s+([a-z0-9][a-z0-9 .+\-]{1,40})[.!?]*$/i);
-  if (launchMatch && !/^(?:phone|call|dialer|keypad|file\s+search|memory|clipboard)/i.test(launchMatch[1])) {
+  if (launchMatch && !/^(?:phone|call|dialer|keypad|file\s+search|memory|clipboard|(?:the\s+)?(?:agent|system)(?:\s+mode)?|(?:.*\s+)?department|swarm|drawer|skills|integrations|mcp\s*(?:servers|tools)|resources|tasks(?:\s*(?:&|and)\s*ops)?)/i.test(launchMatch[1])) {
     const targetApp = launchMatch[1].trim();
     showJarvisFeedback(`Launching ${targetApp}...`, "open_app", true);
     try {
@@ -7342,8 +7509,41 @@ window.addEventListener("keydown", (e) => {
   }
 });
 
-// Expose global processDirective for external and test invocations
+// Expose global processDirective and unified desktop/browser tools
 window.processDirective = processDirective;
+window.jarvisTools = {
+  adminStatus: () => invoke("desktop_get_admin_status"),
+  captureScreen: (opts = {}) => invoke("desktop_capture_screen", opts),
+  startRecording: (opts = {}) => invoke("desktop_start_recording", opts),
+  stopRecording: () => invoke("desktop_stop_recording"),
+  recordingStatus: () => invoke("desktop_recording_status"),
+  clickUi: (query, opts = {}) => invoke("desktop_click_ui", { query, ...opts }),
+  clickElementId: (id, opts = {}) => invoke("desktop_click_element_id", { id, ...opts }),
+  scanActiveWindow: (opts = {}) => invoke("desktop_scan_active_window", opts),
+  captureScanControl: (opts = {}) => invoke("desktop_capture_scan_control", opts),
+  listWindows: () => invoke("desktop_list_windows"),
+  focusWindow: (target) => invoke("desktop_focus_window", { target }),
+  windowState: (action, target = null) => invoke("desktop_window_state", { action, target }),
+  pressKeys: (keys) => invoke("desktop_press_keys", { keys }),
+  mouseMove: (x, y) => invoke("desktop_mouse_move", { x, y }),
+  drag: (fromX, fromY, toX, toY, button = "left") =>
+    invoke("desktop_drag", { fromX, fromY, toX, toY, button }),
+  playwright: (payload) => invoke("playwright_execute", { payload }),
+  runAction: (action, target = "") => invoke("run_system_action", { action, target }),
+};
+
+// Pre-warm live context cache so chat always has instant live state
+async function warmLiveContextCache() {
+  try {
+    const ctx = await invoke("get_jarvis_complete_context");
+    if (ctx) {
+      window.__jarvisCompleteCtxCache = ctx;
+      window.__jarvisCompleteCtxAt = Date.now();
+    }
+  } catch (e) {}
+}
+setTimeout(warmLiveContextCache, 1500);
+setInterval(warmLiveContextCache, 20000);
 window.invokeTauri = invoke;
 
 // Expose modular components for system interactions

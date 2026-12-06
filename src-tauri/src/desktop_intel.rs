@@ -55,21 +55,27 @@ use windows::Win32::UI::Accessibility::{
     SetWinEventHook, TreeScope_Subtree, UIA_ExpandCollapsePatternId, UIA_InvokePatternId,
     UIA_SelectionItemPatternId, UIA_TogglePatternId, UnhookWinEvent,
 };
+use windows::Win32::UI::HiDpi::{
+    DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, GetDpiForMonitor, MDT_EFFECTIVE_DPI,
+    SetProcessDpiAwarenessContext,
+};
 use windows::Win32::UI::Input::KeyboardAndMouse::{
     INPUT, INPUT_0, INPUT_KEYBOARD, INPUT_MOUSE, KEYBDINPUT, KEYEVENTF_KEYUP, KEYEVENTF_UNICODE,
     MOUSEEVENTF_ABSOLUTE, MOUSEEVENTF_LEFTDOWN, MOUSEEVENTF_LEFTUP, MOUSEEVENTF_MOVE,
     MOUSEEVENTF_RIGHTDOWN, MOUSEEVENTF_RIGHTUP, MOUSEEVENTF_WHEEL, MOUSEINPUT, SendInput,
+    VIRTUAL_KEY,
 };
 use windows::Win32::UI::Shell::{
     FOLDERID_Desktop, FOLDERID_Documents, FOLDERID_Downloads, KF_FLAG_DEFAULT,
     SHGetKnownFolderPath, ShellExecuteW,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    DispatchMessageW, EVENT_OBJECT_FOCUS, EVENT_SYSTEM_FOREGROUND, GetClassNameW,
-    GetForegroundWindow, GetSystemMetrics, GetWindowTextW, GetWindowThreadProcessId,
-    IsWindowVisible, IsZoomed, MSG, PM_REMOVE, PeekMessageW, PostMessageW, SM_CXSCREEN,
-    SM_CYSCREEN, SW_MAXIMIZE, SW_MINIMIZE, SW_SHOWNORMAL, SetCursorPos, SetWindowDisplayAffinity,
-    ShowWindow, TranslateMessage, WDA_EXCLUDEFROMCAPTURE, WINEVENT_OUTOFCONTEXT, WM_CLOSE,
+    DispatchMessageW, EVENT_OBJECT_FOCUS, EVENT_SYSTEM_FOREGROUND, EnumWindows, GetClassNameW,
+    GetForegroundWindow, GetSystemMetrics, GetWindowRect, GetWindowTextW,
+    GetWindowThreadProcessId, IsIconic, IsWindowVisible, IsZoomed, MSG, PM_REMOVE, PeekMessageW,
+    PostMessageW, SM_CXSCREEN, SM_CYSCREEN, SW_MAXIMIZE, SW_MINIMIZE, SW_RESTORE, SW_SHOWNORMAL,
+    SetCursorPos, SetForegroundWindow, SetWindowDisplayAffinity, ShowWindow, TranslateMessage,
+    WDA_EXCLUDEFROMCAPTURE, WINEVENT_OUTOFCONTEXT, WM_CLOSE,
 };
 use windows::core::{Interface, PCWSTR};
 
@@ -122,6 +128,18 @@ pub struct MonitorInfo {
     pub w: i32,
     pub h: i32,
     pub is_primary: bool,
+    #[serde(default = "default_dpi")]
+    pub dpi: u32,
+    #[serde(default = "default_scale")]
+    pub scale_factor: f32,
+}
+
+fn default_dpi() -> u32 {
+    96
+}
+
+fn default_scale() -> f32 {
+    1.0
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -291,7 +309,27 @@ fn get_screen_size() -> (i32, i32) {
     }
 }
 
+static DPI_INIT: OnceLock<bool> = OnceLock::new();
+
+pub fn ensure_dpi_awareness() -> bool {
+    *DPI_INIT.get_or_init(|| unsafe {
+        SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2).is_ok()
+    })
+}
+
+fn query_monitor_dpi(hmon: HMONITOR) -> (u32, f32) {
+    let mut dpi_x: u32 = 96;
+    let mut dpi_y: u32 = 96;
+    let ok = unsafe { GetDpiForMonitor(hmon, MDT_EFFECTIVE_DPI, &mut dpi_x, &mut dpi_y).is_ok() };
+    if ok && dpi_x > 0 {
+        (dpi_x, (dpi_x as f32 / 96.0 * 100.0).round() / 100.0)
+    } else {
+        (96, 1.0)
+    }
+}
+
 pub fn enumerate_monitors() -> Vec<(HMONITOR, MonitorInfo)> {
+    ensure_dpi_awareness();
     unsafe extern "system" fn enum_mon_proc(
         hmon: HMONITOR,
         _hdc: HDC,
@@ -307,6 +345,7 @@ pub fn enumerate_monitors() -> Vec<(HMONITOR, MonitorInfo)> {
             if unsafe { GetMonitorInfoW(hmon, &mut mi).as_bool() } {
                 let r = mi.rcMonitor;
                 let idx = list.len();
+                let (dpi, scale_factor) = query_monitor_dpi(hmon);
                 list.push((
                     hmon,
                     MonitorInfo {
@@ -316,6 +355,8 @@ pub fn enumerate_monitors() -> Vec<(HMONITOR, MonitorInfo)> {
                         w: (r.right - r.left).max(1),
                         h: (r.bottom - r.top).max(1),
                         is_primary: (mi.dwFlags & 1) != 0,
+                        dpi,
+                        scale_factor,
                     },
                 ));
             }
@@ -335,6 +376,7 @@ pub fn enumerate_monitors() -> Vec<(HMONITOR, MonitorInfo)> {
     if list.is_empty() {
         let (w, h) = get_screen_size();
         let hmon = unsafe { MonitorFromPoint(POINT { x: 0, y: 0 }, MONITOR_DEFAULTTOPRIMARY) };
+        let (dpi, scale_factor) = query_monitor_dpi(hmon);
         list.push((
             hmon,
             MonitorInfo {
@@ -344,6 +386,8 @@ pub fn enumerate_monitors() -> Vec<(HMONITOR, MonitorInfo)> {
                 w,
                 h,
                 is_primary: true,
+                dpi,
+                scale_factor,
             },
         ));
     }
@@ -3115,6 +3159,776 @@ async fn desktop_smart_command_inner(
         needs_ai_vision: false,
         screen_summary: win.title,
         frame_b64: None,
+    })
+}
+
+// ============================================================================
+// EXTENDED DESKTOP, SCREEN RECORDING, UI CLICK, WINDOW SCAN & CAPTURE TOOLS
+// ============================================================================
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AdminStatusInfo {
+    pub elevated: bool,
+    pub dpi_aware: bool,
+    pub monitor_count: usize,
+    pub active_monitor: MonitorInfo,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct WindowSummary {
+    pub hwnd: isize,
+    pub title: String,
+    pub pid: u32,
+    pub rect: ScreenRect,
+    pub is_minimized: bool,
+    pub is_maximized: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ScreenCaptureResult {
+    pub frame_b64: String,
+    pub width: u32,
+    pub height: u32,
+    pub monitor: MonitorInfo,
+    pub saved_path: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct RecordingStatus {
+    pub recording: bool,
+    pub session_id: String,
+    pub output_path: String,
+    pub fps: u32,
+    pub frames_captured: u64,
+    pub elapsed_secs: f64,
+    pub encoder: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ActiveWindowScanResult {
+    pub window: ActiveWindowInfo,
+    pub elements: Vec<DesktopElement>,
+    pub element_count: usize,
+    pub extracted_text: String,
+    pub ocr_text: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CaptureScanResult {
+    pub window: ActiveWindowInfo,
+    pub monitor: MonitorInfo,
+    pub frame_b64: String,
+    pub width: u32,
+    pub height: u32,
+    pub uia_elements: Vec<DesktopElement>,
+    pub ocr_text: String,
+    pub ocr_elements: Vec<DesktopElement>,
+}
+
+static RECORDING_ACTIVE: AtomicBool = AtomicBool::new(false);
+static RECORDING_STATUS: OnceLock<Mutex<RecordingStatus>> = OnceLock::new();
+static RECORDING_HANDLE: OnceLock<Mutex<Option<std::thread::JoinHandle<()>>>> = OnceLock::new();
+
+fn recording_status_store() -> &'static Mutex<RecordingStatus> {
+    RECORDING_STATUS.get_or_init(|| {
+        Mutex::new(RecordingStatus {
+            recording: false,
+            session_id: String::new(),
+            output_path: String::new(),
+            fps: 10,
+            frames_captured: 0,
+            elapsed_secs: 0.0,
+            encoder: "jpeg_sequence".to_string(),
+        })
+    })
+}
+
+fn recording_handle_store() -> &'static Mutex<Option<std::thread::JoinHandle<()>>> {
+    RECORDING_HANDLE.get_or_init(|| Mutex::new(None))
+}
+
+#[tauri::command]
+pub fn desktop_get_admin_status() -> AdminStatusInfo {
+    let dpi_aware = ensure_dpi_awareness();
+    let mons = enumerate_monitors();
+    let (_, active_monitor) = get_selected_monitor();
+    AdminStatusInfo {
+        elevated: check_is_elevated(),
+        dpi_aware,
+        monitor_count: mons.len(),
+        active_monitor,
+    }
+}
+
+fn parse_virtual_key(token: &str) -> Option<u16> {
+    match token.trim().to_lowercase().as_str() {
+        "ctrl" | "control" => Some(0x11),
+        "shift" => Some(0x10),
+        "alt" | "menu" => Some(0x12),
+        "win" | "windows" | "super" | "cmd" => Some(0x5B),
+        "enter" | "return" => Some(0x0D),
+        "esc" | "escape" => Some(0x1B),
+        "tab" => Some(0x09),
+        "space" => Some(0x20),
+        "backspace" | "bksp" => Some(0x08),
+        "del" | "delete" => Some(0x2E),
+        "insert" | "ins" => Some(0x2D),
+        "home" => Some(0x24),
+        "end" => Some(0x23),
+        "pageup" | "pgup" => Some(0x21),
+        "pagedown" | "pgdn" => Some(0x22),
+        "up" => Some(0x26),
+        "down" => Some(0x28),
+        "left" => Some(0x25),
+        "right" => Some(0x27),
+        "prtsc" | "printscreen" => Some(0x2C),
+        "f1" => Some(0x70),
+        "f2" => Some(0x71),
+        "f3" => Some(0x72),
+        "f4" => Some(0x73),
+        "f5" => Some(0x74),
+        "f6" => Some(0x75),
+        "f7" => Some(0x76),
+        "f8" => Some(0x77),
+        "f9" => Some(0x78),
+        "f10" => Some(0x79),
+        "f11" => Some(0x7A),
+        "f12" => Some(0x7B),
+        s if s.len() == 1 => {
+            let ch = s.chars().next().unwrap().to_ascii_uppercase();
+            if ch.is_ascii_alphanumeric() {
+                Some(ch as u16)
+            } else {
+                None
+            }
+        }
+        _ => None,
+    }
+}
+
+pub fn send_key_chord_sync(keys: &str) -> Result<String, String> {
+    let vks: Vec<u16> = keys
+        .split('+')
+        .filter(|s| !s.trim().is_empty())
+        .map(|s| parse_virtual_key(s).ok_or_else(|| format!("Unknown key token: {}", s.trim())))
+        .collect::<Result<Vec<_>, _>>()?;
+    if vks.is_empty() {
+        return Err("No keys provided".to_string());
+    }
+
+    let mut inputs: Vec<INPUT> = Vec::with_capacity(vks.len() * 2);
+    for &vk in &vks {
+        inputs.push(INPUT {
+            r#type: INPUT_KEYBOARD,
+            Anonymous: INPUT_0 {
+                ki: KEYBDINPUT {
+                    wVk: VIRTUAL_KEY(vk),
+                    wScan: 0,
+                    dwFlags: Default::default(),
+                    time: 0,
+                    dwExtraInfo: 0,
+                },
+            },
+        });
+    }
+    for &vk in vks.iter().rev() {
+        inputs.push(INPUT {
+            r#type: INPUT_KEYBOARD,
+            Anonymous: INPUT_0 {
+                ki: KEYBDINPUT {
+                    wVk: VIRTUAL_KEY(vk),
+                    wScan: 0,
+                    dwFlags: KEYEVENTF_KEYUP,
+                    time: 0,
+                    dwExtraInfo: 0,
+                },
+            },
+        });
+    }
+    unsafe {
+        SendInput(&inputs, std::mem::size_of::<INPUT>() as i32);
+    }
+    Ok(format!("Pressed {}", keys))
+}
+
+#[tauri::command]
+pub async fn desktop_press_keys(app: tauri::AppHandle, keys: String) -> Result<String, String> {
+    crate::permissions::authorize_action(&app, "desktop_press_keys", &keys).await?;
+    tokio::task::spawn_blocking(move || {
+        let _guard = crate::safety::input_lock().lock().map_err(|_| "Input lock poisoned")?;
+        send_key_chord_sync(&keys)
+    })
+    .await
+    .map_err(|e| format!("Key press task failed: {}", e))?
+}
+
+pub fn move_mouse_sync(x: i32, y: i32) -> Result<String, String> {
+    ensure_dpi_awareness();
+    let _guard = crate::safety::input_lock().lock().map_err(|_| "Input lock poisoned")?;
+    unsafe {
+        let _ = SetCursorPos(x, y);
+    }
+    Ok(format!("Moved cursor to ({}, {})", x, y))
+}
+
+#[tauri::command]
+pub async fn desktop_mouse_move(app: tauri::AppHandle, x: i32, y: i32) -> Result<(), String> {
+    crate::permissions::authorize_action(&app, "desktop_mouse_move", &format!("({}, {})", x, y)).await?;
+    tokio::task::spawn_blocking(move || move_mouse_sync(x, y).map(|_| ()))
+        .await
+        .map_err(|e| format!("Mouse move failed: {}", e))?
+}
+
+#[tauri::command]
+pub async fn desktop_drag(
+    app: tauri::AppHandle,
+    from_x: i32,
+    from_y: i32,
+    to_x: i32,
+    to_y: i32,
+    button: Option<String>,
+) -> Result<(), String> {
+    crate::permissions::authorize_action(
+        &app,
+        "desktop_drag",
+        &format!("({}, {}) -> ({}, {})", from_x, from_y, to_x, to_y),
+    )
+    .await?;
+    ensure_dpi_awareness();
+    tokio::task::spawn_blocking(move || {
+        let _guard = crate::safety::input_lock().lock().map_err(|_| "Input lock poisoned")?;
+        let is_right = button.as_deref().unwrap_or("left").eq_ignore_ascii_case("right");
+        let (down_flag, up_flag) = if is_right {
+            (MOUSEEVENTF_RIGHTDOWN, MOUSEEVENTF_RIGHTUP)
+        } else {
+            (MOUSEEVENTF_LEFTDOWN, MOUSEEVENTF_LEFTUP)
+        };
+        unsafe {
+            let _ = SetCursorPos(from_x, from_y);
+            std::thread::sleep(std::time::Duration::from_millis(25));
+            let down = [INPUT {
+                r#type: INPUT_MOUSE,
+                Anonymous: INPUT_0 {
+                    mi: MOUSEINPUT {
+                        dx: 0,
+                        dy: 0,
+                        mouseData: 0,
+                        dwFlags: down_flag,
+                        time: 0,
+                        dwExtraInfo: 0,
+                    },
+                },
+            }];
+            SendInput(&down, std::mem::size_of::<INPUT>() as i32);
+            let steps = 10;
+            for i in 1..=steps {
+                let ix = from_x + ((to_x - from_x) * i) / steps;
+                let iy = from_y + ((to_y - from_y) * i) / steps;
+                let _ = SetCursorPos(ix, iy);
+                std::thread::sleep(std::time::Duration::from_millis(12));
+            }
+            let up = [INPUT {
+                r#type: INPUT_MOUSE,
+                Anonymous: INPUT_0 {
+                    mi: MOUSEINPUT {
+                        dx: 0,
+                        dy: 0,
+                        mouseData: 0,
+                        dwFlags: up_flag,
+                        time: 0,
+                        dwExtraInfo: 0,
+                    },
+                },
+            }];
+            SendInput(&up, std::mem::size_of::<INPUT>() as i32);
+        }
+        Ok(())
+    })
+    .await
+    .map_err(|e| format!("Drag task failed: {}", e))?
+}
+
+pub fn list_visible_windows() -> Vec<WindowSummary> {
+    ensure_dpi_awareness();
+    unsafe extern "system" fn enum_win_proc(hwnd: HWND, lparam: LPARAM) -> BOOL {
+        if !unsafe { IsWindowVisible(hwnd).as_bool() } {
+            return BOOL(1);
+        }
+        let mut title_buf = [0u16; 256];
+        let len = unsafe { GetWindowTextW(hwnd, &mut title_buf) };
+        if len <= 0 {
+            return BOOL(1);
+        }
+        let title = String::from_utf16_lossy(&title_buf[..len as usize]).trim().to_string();
+        if title.is_empty() {
+            return BOOL(1);
+        }
+        let mut rect = RECT::default();
+        if unsafe { GetWindowRect(hwnd, &mut rect).is_err() } {
+            return BOOL(1);
+        }
+        let w = rect.right - rect.left;
+        let h = rect.bottom - rect.top;
+        if w <= 0 || h <= 0 {
+            return BOOL(1);
+        }
+        let mut pid = 0u32;
+        unsafe {
+            GetWindowThreadProcessId(hwnd, Some(&mut pid));
+        }
+        let is_minimized = unsafe { IsIconic(hwnd).as_bool() };
+        let is_maximized = unsafe { IsZoomed(hwnd).as_bool() };
+        let vec_ptr = lparam.0 as *mut Vec<WindowSummary>;
+        if let Some(list) = unsafe { vec_ptr.as_mut() } {
+            list.push(WindowSummary {
+                hwnd: hwnd.0 as isize,
+                title,
+                pid,
+                rect: ScreenRect {
+                    x: rect.left,
+                    y: rect.top,
+                    w,
+                    h,
+                },
+                is_minimized,
+                is_maximized,
+            });
+        }
+        BOOL(1)
+    }
+
+    let mut list: Vec<WindowSummary> = Vec::new();
+    unsafe {
+        let _ = EnumWindows(Some(enum_win_proc), LPARAM(&mut list as *mut _ as isize));
+    }
+    list
+}
+
+#[tauri::command]
+pub fn desktop_list_windows() -> Vec<WindowSummary> {
+    list_visible_windows()
+}
+
+#[tauri::command]
+pub fn desktop_focus_window(target: String) -> Result<WindowSummary, String> {
+    let windows = list_visible_windows();
+    let trimmed = target.trim();
+    let matched = if let Ok(hwnd_val) = trimmed.parse::<isize>() {
+        windows.into_iter().find(|w| w.hwnd == hwnd_val)
+    } else {
+        let q = trimmed.to_lowercase();
+        windows
+            .into_iter()
+            .find(|w| w.title.to_lowercase().contains(&q))
+    }
+    .ok_or_else(|| format!("No visible window matching '{}'", target))?;
+
+    let hwnd = HWND(matched.hwnd as *mut std::ffi::c_void);
+    unsafe {
+        if IsIconic(hwnd).as_bool() {
+            let _ = ShowWindow(hwnd, SW_RESTORE);
+        }
+        let _ = SetForegroundWindow(hwnd);
+    }
+    Ok(matched)
+}
+
+#[tauri::command]
+pub async fn desktop_window_state(
+    app: tauri::AppHandle,
+    action: String,
+    target: Option<String>,
+) -> Result<String, String> {
+    crate::permissions::authorize_action(&app, "desktop_window_state", &action).await?;
+    let hwnd = if let Some(ref tgt) = target {
+        if !tgt.trim().is_empty() {
+            let win = desktop_focus_window(tgt.clone())?;
+            HWND(win.hwnd as *mut std::ffi::c_void)
+        } else {
+            unsafe { GetForegroundWindow() }
+        }
+    } else {
+        unsafe { GetForegroundWindow() }
+    };
+    if hwnd.0.is_null() {
+        return Err("No target window found".to_string());
+    }
+    match action.trim().to_lowercase().as_str() {
+        "minimize" => unsafe {
+            let _ = ShowWindow(hwnd, SW_MINIMIZE);
+        },
+        "maximize" => unsafe {
+            let _ = ShowWindow(hwnd, SW_MAXIMIZE);
+        },
+        "restore" => unsafe {
+            let _ = ShowWindow(hwnd, SW_RESTORE);
+        },
+        "close" => unsafe {
+            let _ = PostMessageW(hwnd, WM_CLOSE, WPARAM(0), LPARAM(0));
+        },
+        "snap_left" => {
+            unsafe { let _ = SetForegroundWindow(hwnd); }
+            send_key_chord_sync("win+left")?;
+        }
+        "snap_right" => {
+            unsafe { let _ = SetForegroundWindow(hwnd); }
+            send_key_chord_sync("win+right")?;
+        }
+        other => return Err(format!("Unsupported window state action: {}", other)),
+    }
+    Ok(format!("Window action '{}' applied.", action))
+}
+
+#[tauri::command]
+pub fn desktop_capture_screen(
+    monitor_index: Option<usize>,
+    save_path: Option<String>,
+    max_width: Option<u32>,
+) -> Result<ScreenCaptureResult, String> {
+    ensure_dpi_awareness();
+    if let Some(idx) = monitor_index {
+        let _ = desktop_set_monitor(idx);
+    }
+    let (_, monitor) = get_selected_monitor();
+    let (bgra, w, h) = capture_screen_bgra()?;
+    let target_w = max_width.unwrap_or(1920).clamp(320, 3840);
+    let (frame_b64, enc_w, enc_h) = encode_bgra_downscaled_jpeg(&bgra, w as u32, h as u32, target_w, 82)
+        .ok_or_else(|| "Failed to encode captured screen frame".to_string())?;
+
+    let saved_path = if let Some(ref sp) = save_path {
+        let trimmed = sp.trim();
+        if !trimmed.is_empty() {
+            let out_path = if trimmed.eq_ignore_ascii_case("auto") {
+                let ts = std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .map(|d| d.as_secs())
+                    .unwrap_or(0);
+                let dir = std::path::PathBuf::from("data").join("captures");
+                let _ = std::fs::create_dir_all(&dir);
+                dir.join(format!("capture_{}.jpg", ts))
+            } else {
+                let p = std::path::PathBuf::from(trimmed);
+                if let Some(parent) = p.parent() {
+                    let _ = std::fs::create_dir_all(parent);
+                }
+                p
+            };
+            let raw_bytes = BASE64
+                .decode(&frame_b64)
+                .map_err(|e| format!("Base64 decode failed: {}", e))?;
+            std::fs::write(&out_path, raw_bytes)
+                .map_err(|e| format!("Failed to save screenshot: {}", e))?;
+            Some(out_path.to_string_lossy().to_string())
+        } else {
+            None
+        }
+    } else {
+        None
+    };
+
+    Ok(ScreenCaptureResult {
+        frame_b64,
+        width: enc_w,
+        height: enc_h,
+        monitor,
+        saved_path,
+    })
+}
+
+#[tauri::command]
+pub async fn desktop_start_recording(
+    app: tauri::AppHandle,
+    monitor_index: Option<usize>,
+    fps: Option<u32>,
+    output_path: Option<String>,
+) -> Result<RecordingStatus, String> {
+    crate::permissions::authorize_action(&app, "desktop_start_recording", "screen").await?;
+    ensure_dpi_awareness();
+    if RECORDING_ACTIVE.swap(true, Ordering::SeqCst) {
+        return Ok(desktop_recording_status());
+    }
+    if let Some(idx) = monitor_index {
+        let _ = desktop_set_monitor(idx);
+    }
+
+    let target_fps = fps.unwrap_or(10).clamp(1, 30);
+    let ts = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0);
+    let session_id = format!("rec_{}", ts);
+    let rec_dir = if let Some(ref p) = output_path {
+        let pb = std::path::PathBuf::from(p.trim());
+        if pb.extension().is_some() {
+            pb.parent().unwrap_or_else(|| std::path::Path::new("data/recordings")).to_path_buf()
+        } else {
+            pb
+        }
+    } else {
+        std::path::PathBuf::from("data").join("recordings").join(&session_id)
+    };
+    std::fs::create_dir_all(&rec_dir).map_err(|e| format!("Failed to create recording dir: {}", e))?;
+
+    let status_init = RecordingStatus {
+        recording: true,
+        session_id: session_id.clone(),
+        output_path: rec_dir.to_string_lossy().to_string(),
+        fps: target_fps,
+        frames_captured: 0,
+        elapsed_secs: 0.0,
+        encoder: "jpeg_sequence".to_string(),
+    };
+    if let Ok(mut g) = recording_status_store().lock() {
+        *g = status_init.clone();
+    }
+
+    let rec_dir_clone = rec_dir.clone();
+    let handle = std::thread::spawn(move || {
+        let start = std::time::Instant::now();
+        let interval = std::time::Duration::from_millis((1000 / target_fps.max(1)) as u64);
+        let mut frame_idx: u64 = 0;
+
+        while RECORDING_ACTIVE.load(Ordering::SeqCst) {
+            let t0 = std::time::Instant::now();
+            if let Ok((bgra, w, h)) = capture_screen_bgra() {
+                if let Some((b64, _, _)) = encode_bgra_downscaled_jpeg(&bgra, w as u32, h as u32, 1280, 75) {
+                    if let Ok(bytes) = BASE64.decode(&b64) {
+                        frame_idx += 1;
+                        let frame_file = rec_dir_clone.join(format!("frame_{:05}.jpg", frame_idx));
+                        let _ = std::fs::write(frame_file, bytes);
+                    }
+                }
+            }
+            if let Ok(mut g) = recording_status_store().lock() {
+                g.frames_captured = frame_idx;
+                g.elapsed_secs = (start.elapsed().as_secs_f64() * 100.0).round() / 100.0;
+            }
+            let elapsed = t0.elapsed();
+            if elapsed < interval {
+                std::thread::sleep(interval - elapsed);
+            }
+        }
+    });
+
+    if let Ok(mut h_guard) = recording_handle_store().lock() {
+        *h_guard = Some(handle);
+    }
+
+    Ok(status_init)
+}
+
+#[tauri::command]
+pub fn desktop_stop_recording() -> Result<RecordingStatus, String> {
+    RECORDING_ACTIVE.store(false, Ordering::SeqCst);
+    if let Ok(mut h_guard) = recording_handle_store().lock() {
+        if let Some(handle) = h_guard.take() {
+            let _ = handle.join();
+        }
+    }
+
+    let mut final_status = desktop_recording_status();
+    final_status.recording = false;
+
+    // If ffmpeg is available on PATH, mux JPEG sequence into MP4 automatically
+    let dir = std::path::PathBuf::from(&final_status.output_path);
+    let mp4_path = dir.join("recording.mp4");
+    let pattern = dir.join("frame_%05d.jpg");
+    let mut cmd = Command::new("ffmpeg");
+    cmd.args([
+        "-y",
+        "-framerate",
+        &final_status.fps.to_string(),
+        "-i",
+        &pattern.to_string_lossy(),
+        "-c:v",
+        "libx264",
+        "-pix_fmt",
+        "yuv420p",
+        &mp4_path.to_string_lossy(),
+    ]);
+    #[cfg(windows)]
+    cmd.creation_flags(0x08000000);
+    if let Ok(out) = cmd.output() {
+        if out.status.success() && mp4_path.exists() {
+            final_status.output_path = mp4_path.to_string_lossy().to_string();
+            final_status.encoder = "ffmpeg_mp4".to_string();
+        }
+    }
+
+    if let Ok(mut g) = recording_status_store().lock() {
+        *g = final_status.clone();
+    }
+    Ok(final_status)
+}
+
+#[tauri::command]
+pub fn desktop_recording_status() -> RecordingStatus {
+    recording_status_store()
+        .lock()
+        .map(|g| g.clone())
+        .unwrap_or(RecordingStatus {
+            recording: false,
+            session_id: String::new(),
+            output_path: String::new(),
+            fps: 10,
+            frames_captured: 0,
+            elapsed_secs: 0.0,
+            encoder: "jpeg_sequence".to_string(),
+        })
+}
+
+#[tauri::command]
+pub async fn desktop_click_ui(
+    app: tauri::AppHandle,
+    query: String,
+    control_type: Option<String>,
+    button: Option<String>,
+    double_click: Option<bool>,
+) -> Result<String, String> {
+    crate::permissions::authorize_action(&app, "browser_click", &query).await?;
+    ensure_dpi_awareness();
+    tokio::task::spawn_blocking(move || {
+        let elements = scan_foreground_uia(150).unwrap_or_default();
+        let filtered: Vec<DesktopElement> = if let Some(ref ct) = control_type {
+            let ct_low = ct.trim().to_lowercase();
+            let sub: Vec<DesktopElement> = elements
+                .iter()
+                .filter(|e| e.control_type.to_lowercase().contains(&ct_low))
+                .cloned()
+                .collect();
+            if sub.is_empty() { elements } else { sub }
+        } else {
+            elements
+        };
+
+        let is_right = button.as_deref().unwrap_or("left").eq_ignore_ascii_case("right");
+        let dbl = double_click.unwrap_or(false);
+
+        if let Some(el) = find_best_matching_element(&filtered, &query) {
+            if !is_right && !dbl {
+                if let Ok(msg) = click_element_by_query(&query, false) {
+                    return Ok(msg);
+                }
+            }
+            let cx = el.rect.x + el.rect.w / 2;
+            let cy = el.rect.y + el.rect.h / 2;
+            let _guard = crate::safety::input_lock().lock().map_err(|_| "Input lock poisoned")?;
+            send_mouse_click_at(cx, cy, if is_right { "right" } else { "left" }, dbl)?;
+            return Ok(format!("Clicked {} '{}' at ({}, {})", el.control_type, el.name, cx, cy));
+        }
+
+        // Fallback to Windows Native OCR
+        if let Ok((_, ocr_els)) = run_native_ocr_on_screen() {
+            if let Some(el) = find_best_matching_element(&ocr_els, &query) {
+                let cx = el.rect.x + el.rect.w / 2;
+                let cy = el.rect.y + el.rect.h / 2;
+                let _guard = crate::safety::input_lock().lock().map_err(|_| "Input lock poisoned")?;
+                send_mouse_click_at(cx, cy, if is_right { "right" } else { "left" }, dbl)?;
+                return Ok(format!("Clicked OCR '{}' at ({}, {})", el.name, cx, cy));
+            }
+        }
+        Err(format!("UI element '{}' not found in active window", query))
+    })
+    .await
+    .map_err(|e| format!("UI click task failed: {}", e))?
+}
+
+#[tauri::command]
+pub async fn desktop_click_element_id(
+    app: tauri::AppHandle,
+    id: usize,
+    button: Option<String>,
+    double_click: Option<bool>,
+) -> Result<String, String> {
+    crate::permissions::authorize_action(&app, "browser_click", &format!("element_id:{}", id)).await?;
+    ensure_dpi_awareness();
+    let el = elements_store()
+        .lock()
+        .ok()
+        .and_then(|list| list.iter().find(|e| e.id == id).cloned())
+        .ok_or_else(|| format!("Element ID {} not found in recent scan", id))?;
+
+    let cx = el.rect.x + el.rect.w / 2;
+    let cy = el.rect.y + el.rect.h / 2;
+    let btn = button.unwrap_or_else(|| "left".to_string());
+    let dbl = double_click.unwrap_or(false);
+    tokio::task::spawn_blocking(move || {
+        let _guard = crate::safety::input_lock().lock().map_err(|_| "Input lock poisoned")?;
+        send_mouse_click_at(cx, cy, &btn, dbl)?;
+        Ok(format!("Clicked element #{} ({}) at ({}, {})", id, el.name, cx, cy))
+    })
+    .await
+    .map_err(|e| format!("Element click failed: {}", e))?
+}
+
+#[tauri::command]
+pub fn desktop_scan_active_window(
+    max_elements: Option<usize>,
+    include_ocr: Option<bool>,
+) -> Result<ActiveWindowScanResult, String> {
+    ensure_dpi_awareness();
+    let window = get_active_window_details();
+    let limit = max_elements.unwrap_or(150).clamp(10, 400);
+    let elements = scan_foreground_uia(limit).unwrap_or_default();
+    let extracted_text = elements
+        .iter()
+        .filter(|e| !e.name.trim().is_empty() && !e.is_password)
+        .map(|e| format!("[{}] {}", e.control_type, e.name.trim()))
+        .collect::<Vec<_>>()
+        .join("\n");
+
+    let ocr_text = if include_ocr.unwrap_or(false) {
+        run_native_ocr_on_screen().ok().map(|(txt, _)| txt)
+    } else {
+        None
+    };
+
+    Ok(ActiveWindowScanResult {
+        window,
+        element_count: elements.len(),
+        elements,
+        extracted_text,
+        ocr_text,
+    })
+}
+
+#[tauri::command]
+pub fn desktop_capture_scan_control(
+    monitor_index: Option<usize>,
+    include_ocr: Option<bool>,
+    include_uia: Option<bool>,
+) -> Result<CaptureScanResult, String> {
+    ensure_dpi_awareness();
+    if let Some(idx) = monitor_index {
+        let _ = desktop_set_monitor(idx);
+    }
+    let window = get_active_window_details();
+    let (_, monitor) = get_selected_monitor();
+    let (bgra, w, h) = capture_screen_bgra()?;
+    let (frame_b64, enc_w, enc_h) = encode_bgra_downscaled_jpeg(&bgra, w as u32, h as u32, 1600, 80)
+        .ok_or_else(|| "Failed to encode capture frame".to_string())?;
+
+    let uia_elements = if include_uia.unwrap_or(true) {
+        scan_foreground_uia(150).unwrap_or_default()
+    } else {
+        Vec::new()
+    };
+
+    let (ocr_text, ocr_elements) = if include_ocr.unwrap_or(true) {
+        run_native_ocr_on_screen().unwrap_or_default()
+    } else {
+        (String::new(), Vec::new())
+    };
+
+    Ok(CaptureScanResult {
+        window,
+        monitor,
+        frame_b64,
+        width: enc_w,
+        height: enc_h,
+        uia_elements,
+        ocr_text,
+        ocr_elements,
     })
 }
 

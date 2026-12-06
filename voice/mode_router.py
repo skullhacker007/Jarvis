@@ -51,7 +51,7 @@ _COMMAND_VERBS_RE = re.compile(
     r"create|make|new\s+(?:file|folder|directory|document|tab|note)|"
     r"delete|remove|modify|edit|update|rename|save|"
     r"mute|unmute|volume|set\s+volume|turn\s+(?:up|down|on|off)|"
-    r"screenshot|capture\s+screen|click|double\s+click|right\s+click|type|write|press|scroll|"
+    r"screenshot|capture(?:\s+screen)?|record|stop\s+recording|scan|inspect|click|double\s+click|right\s+click|type|write|press|scroll|drag|move\s+mouse|fill\s+form|upload|download|list\s+windows|list\s+monitors|"
     r"call|dial|phone|ring|hang\s+up|end\s+call|"
     r"remember|recall|forget|undo|revert|redo|copy|paste|select\s+all|clipboard|"
     r"git\s+(?:status|commit|push|pull|branch|log)|"

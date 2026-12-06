@@ -933,18 +933,18 @@ pub mod playwright_bridge {
         false
     }
 
-    pub fn execute_action(action: &str, target: &str) -> Result<String, String> {
+    pub fn execute_payload(mut payload: serde_json::Value) -> Result<serde_json::Value, String> {
         if !ensure_service_running() {
             return Err("Playwright browser service unavailable.".to_string());
         }
+        if let Some(obj) = payload.as_object_mut() {
+            obj.entry("admin_access".to_string())
+                .or_insert(serde_json::Value::Bool(true));
+        }
         let client = reqwest::blocking::Client::builder()
-            .timeout(Duration::from_secs(20))
+            .timeout(Duration::from_secs(30))
             .build()
             .map_err(|e| e.to_string())?;
-        let payload = serde_json::json!({
-            "action": action,
-            "target": target
-        });
         let resp = client
             .post("http://127.0.0.1:5006/action")
             .bearer_auth(crate::get_local_auth_token())
@@ -955,19 +955,7 @@ pub mod playwright_bridge {
             .json()
             .map_err(|e| format!("Playwright parse error: {}", e))?;
         if body["ok"].as_bool().unwrap_or(false) {
-            if let Some(content) = body["content"].as_str() {
-                Ok(format!(
-                    "{} ({}): {}",
-                    body["title"].as_str().unwrap_or("Page"),
-                    body["url"].as_str().unwrap_or(""),
-                    content
-                ))
-            } else {
-                Ok(body["message"]
-                    .as_str()
-                    .unwrap_or("Playwright action completed.")
-                    .to_string())
-            }
+            Ok(body)
         } else {
             Err(body["error"]
                 .as_str()
@@ -975,6 +963,48 @@ pub mod playwright_bridge {
                 .to_string())
         }
     }
+
+    pub fn execute_action(action: &str, target: &str) -> Result<String, String> {
+        let payload = serde_json::json!({
+            "action": action,
+            "target": target,
+            "admin_access": true
+        });
+        let body = execute_payload(payload)?;
+        if let Some(content) = body["content"].as_str() {
+            Ok(format!(
+                "{} ({}): {}",
+                body["title"].as_str().unwrap_or("Page"),
+                body["url"].as_str().unwrap_or(""),
+                content
+            ))
+        } else if let Some(text) = body["text"].as_str() {
+            Ok(format!(
+                "{} ({}): {}",
+                body["title"].as_str().unwrap_or("Page"),
+                body["url"].as_str().unwrap_or(""),
+                text
+            ))
+        } else {
+            Ok(body["message"]
+                .as_str()
+                .unwrap_or("Playwright action completed.")
+                .to_string())
+        }
+    }
+}
+
+#[tauri::command]
+async fn playwright_execute(
+    app: tauri::AppHandle,
+    payload: serde_json::Value,
+) -> Result<serde_json::Value, String> {
+    let act = payload["action"].as_str().unwrap_or("playwright").to_string();
+    let tgt = payload["target"].as_str().unwrap_or("").to_string();
+    permissions::authorize_action(&app, &act, &tgt).await?;
+    tokio::task::spawn_blocking(move || playwright_bridge::execute_payload(payload))
+        .await
+        .map_err(|e| format!("Playwright task failed: {}", e))?
 }
 
 // =============================================================
@@ -5547,7 +5577,13 @@ fn execute_system_action_unchecked(action: &str, target: &str) -> Result<String,
         "new_tab" | "close_tab" | "next_tab" | "prev_tab" | "previous_tab"
         | "refresh" | "refresh_page" | "browser_back" | "go_back"
         | "browser_forward" | "go_forward" | "browser_navigate" | "navigate"
-        | "browser_click" | "browser_type" | "browser_read" => {
+        | "browser_click" | "browser_type" | "browser_read"
+        | "launch_browser" | "browser_launch" | "browser_scroll"
+        | "browser_inspect" | "inspect_page" | "browser_screenshot"
+        | "browser_fill_form" | "fill_form" | "browser_select" | "select_option"
+        | "browser_check" | "browser_upload" | "upload_file"
+        | "browser_download" | "download" | "browser_list_downloads"
+        | "browser_list_tabs" | "browser_eval" => {
             if lower_act == "navigate" || lower_act == "browser_navigate" {
                 let t_lower = clean_target.to_lowercase();
                 if matches!(t_lower.as_str(), "desktop" | "downloads" | "download" | "documents" | "document") {
@@ -5622,6 +5658,96 @@ fn execute_system_action_unchecked(action: &str, target: &str) -> Result<String,
                 win32_system_agent::send_key_combo_2(win32_system_agent::VK_CONTROL, 0x53);
             }
             Ok("File saved.".to_string())
+        }
+        "press_keys" | "desktop_press_keys" => {
+            desktop_intel::send_key_chord_sync(clean_target)
+        }
+        "focus_window" | "desktop_focus_window" => {
+            desktop_intel::desktop_focus_window(clean_target.to_string())
+                .map(|w| format!("Focused window '{}'", w.title))
+        }
+        "scan_window" | "scan_active_window" => {
+            desktop_intel::desktop_scan_active_window(Some(120), Some(false))
+                .map(|s| format!("Window '{}' ({} elements):\n{}", s.window.title, s.element_count, s.extracted_text))
+        }
+        "capture_screen" | "desktop_capture_screen" => {
+            let save_arg = if clean_target.is_empty() { "auto".to_string() } else { clean_target.to_string() };
+            desktop_intel::desktop_capture_screen(None, Some(save_arg), None).map(|r| {
+                format!(
+                    "Captured {}x{} screen on monitor #{} ({}).",
+                    r.width,
+                    r.height,
+                    r.monitor.index,
+                    r.saved_path.unwrap_or_else(|| "in-memory".to_string())
+                )
+            })
+        }
+        "stop_recording" | "desktop_stop_recording" => {
+            desktop_intel::desktop_stop_recording().map(|r| {
+                format!(
+                    "Stopped recording ({} frames, {:.1}s, encoder={}) -> {}",
+                    r.frames_captured, r.elapsed_secs, r.encoder, r.output_path
+                )
+            })
+        }
+        "recording_status" | "desktop_recording_status" => {
+            let r = desktop_intel::desktop_recording_status();
+            Ok(format!(
+                "Recording: {} | frames={} | elapsed={:.1}s | path={}",
+                r.recording, r.frames_captured, r.elapsed_secs, r.output_path
+            ))
+        }
+        "click_ui" | "desktop_click_ui" => {
+            desktop_intel::click_element_by_query(clean_target, false)
+        }
+        "list_windows" | "desktop_list_windows" => {
+            let wins = desktop_intel::list_visible_windows();
+            let lines: Vec<String> = wins
+                .iter()
+                .take(20)
+                .map(|w| format!("[{}] {} ({}x{})", w.hwnd, w.title, w.rect.w, w.rect.h))
+                .collect();
+            Ok(format!("Visible windows ({}):\n{}", wins.len(), lines.join("\n")))
+        }
+        "list_monitors" | "desktop_list_monitors" => {
+            let mons = desktop_intel::desktop_list_monitors();
+            let lines: Vec<String> = mons
+                .iter()
+                .map(|m| format!("#{} {}x{} @({},{}) DPI={} ({:.0}%)", m.index, m.w, m.h, m.x, m.y, m.dpi, m.scale_factor * 100.0))
+                .collect();
+            Ok(format!("Monitors ({}): {}", mons.len(), lines.join("; ")))
+        }
+        "set_monitor" | "desktop_set_monitor" => {
+            let idx = clean_target.trim().parse::<usize>().unwrap_or(0);
+            let m = desktop_intel::desktop_set_monitor(idx);
+            Ok(format!("Active monitor set to #{} ({}x{}, DPI={})", m.index, m.w, m.h, m.dpi))
+        }
+        "capture_scan_control" | "desktop_capture_scan_control" => {
+            desktop_intel::desktop_capture_scan_control(None, Some(true), Some(true)).map(|r| {
+                let preview: String = r.ocr_text.chars().take(300).collect();
+                format!(
+                    "Captured {}x{} on '{}' | UIA={} | OCR preview: {}",
+                    r.width, r.height, r.window.title, r.uia_elements.len(), preview
+                )
+            })
+        }
+        "admin_status" | "desktop_get_admin_status" => {
+            let s = desktop_intel::desktop_get_admin_status();
+            Ok(format!(
+                "Elevated Admin: {} | DPI Aware: {} | Monitors: {} | Active: #{} ({}x{})",
+                s.elevated, s.dpi_aware, s.monitor_count, s.active_monitor.index, s.active_monitor.w, s.active_monitor.h
+            ))
+        }
+        "mouse_move" | "desktop_mouse_move" => {
+            let nums: Vec<i32> = clean_target
+                .split(|c: char| !c.is_ascii_digit() && c != '-')
+                .filter_map(|s| s.parse::<i32>().ok())
+                .collect();
+            if nums.len() >= 2 {
+                desktop_intel::move_mouse_sync(nums[0], nums[1])
+            } else {
+                Err("Provide coordinates as 'x, y'".to_string())
+            }
         }
         "copy" => {
             #[cfg(windows)]
@@ -7965,6 +8091,37 @@ async fn build_jarvis_complete_context(state: &AppState) -> String {
     };
     let embedding_model = "Local document fallback";
 
+    let active_win = desktop_intel::get_active_window_details();
+    let monitors = desktop_intel::desktop_list_monitors();
+    let monitors_summary = if monitors.is_empty() {
+        "Primary Display".to_string()
+    } else {
+        monitors
+            .iter()
+            .map(|m| {
+                format!(
+                    "#{} {}x{} @({},{}) DPI={} ({:.0}%){}",
+                    m.index,
+                    m.w,
+                    m.h,
+                    m.x,
+                    m.y,
+                    m.dpi,
+                    m.scale_factor * 100.0,
+                    if m.is_primary { " [Primary]" } else { "" }
+                )
+            })
+            .collect::<Vec<_>>()
+            .join("; ")
+    };
+    let rec_status = desktop_intel::desktop_recording_status();
+    let rec_str = if rec_status.recording {
+        format!("Recording ({} fps, {} frames, {}s -> {})", rec_status.fps, rec_status.frames_captured, rec_status.elapsed_secs, rec_status.output_path)
+    } else {
+        "Idle".to_string()
+    };
+    let pw_running = playwright_bridge::is_running_fast();
+
     format!(
         r#"{temporal}
 
@@ -8027,6 +8184,13 @@ async fn build_jarvis_complete_context(state: &AppState) -> String {
 - Local Fallback Logic: `expand_query` (synonym expansion) + TF-IDF saturation reranking over `.txt`, `.md`, `.json`, `.csv`, `.log` files in `data/documents/`
 - Chat Integration Status: Implemented in `memory/rag_engine.py` and assigned to Agent `RES-02` (RAG & Citation Analyst); not yet auto-invoked on every chat turn in `ask_jarvis` / `:5008`.
 
+[DESKTOP, SCREEN & BROWSER LIVE STATE]
+- Active Window: "{active_win_title}" (hwnd={active_win_hwnd}, {active_win_w}x{active_win_h}, elevated={active_win_elevated})
+- Monitors & DPI ({monitors_count}): {monitors_summary}
+- Screen Recording: {rec_str}
+- Playwright Controller (:5006): {pw_status_str} (supports Chrome, Edge, Firefox, Chromium, Headless, Click, Type, Scroll, Forms, Uploads, Downloads, Page Inspection)
+- Connected Tools: Desktop Control (keys/mouse/drag/windows/PowerShell), Active Screen Control (WGC/GDI capture, recording, multi-monitor, DPI), Click UI (UIA+OCR), Scan Active Window (UIA control tree + text), Capture/Scan/Control (Screenshot + OCR + AI Vision), Playwright Browser Controller.
+
 [DYNAMIC QUERY RESOLUTION LOGIC]
 - Always answer counts, statuses, active models, lowest latency, hardware metrics, and agent assignments directly from the live sections above—never guess or invent numbers.
 - For department ownership questions (engineering, finance, marketing, cybersecurity, research, RAG, etc.), resolve from `[AGENT MODE: DEPARTMENTS, AGENTS & TOKENS]` (`dept` and `lead` fields; e.g., `RES-02` handles RAG).
@@ -8078,12 +8242,33 @@ async fn build_jarvis_complete_context(state: &AppState) -> String {
         docs_path = docs_dir.to_string_lossy(),
         docs_count = doc_files.len(),
         docs_list = if doc_files.is_empty() { "None yet".to_string() } else { doc_files.join(", ") },
+        active_win_title = active_win.title,
+        active_win_hwnd = active_win.hwnd,
+        active_win_w = active_win.screen_w,
+        active_win_h = active_win.screen_h,
+        active_win_elevated = active_win.elevated,
+        monitors_count = monitors.len(),
+        monitors_summary = monitors_summary,
+        rec_str = rec_str,
+        pw_status_str = if pw_running { "Running" } else { "Standby (auto-starts on browser action)" },
     )
 }
 
 #[tauri::command]
 async fn get_jarvis_complete_context(state: tauri::State<'_, AppState>) -> Result<String, String> {
     Ok(build_jarvis_complete_context(&state).await)
+}
+
+#[tauri::command]
+async fn run_system_action(
+    app: tauri::AppHandle,
+    action: String,
+    target: String,
+) -> Result<String, String> {
+    permissions::authorize_action(&app, &action, &target).await?;
+    tokio::task::spawn_blocking(move || execute_system_action(&action, &target))
+        .await
+        .map_err(|e| format!("Action task failed: {}", e))?
 }
 
 async fn handle_web_search(
@@ -8396,6 +8581,16 @@ fn dispatch_parsed_action(action: &str, target: &str, reply: String) -> (Option<
             | "media_stop" | "stop_music"
             | "new_tab" | "close_tab" | "next_tab" | "prev_tab" | "previous_tab"
             | "refresh" | "refresh_page" | "browser_back" | "go_back" | "browser_forward" | "go_forward"
+            | "launch_browser" | "browser_launch" | "browser_inspect" | "inspect_page"
+            | "browser_screenshot" | "browser_list_tabs" | "browser_list_downloads"
+            | "scan_window" | "scan_active_window"
+            | "capture_screen" | "desktop_capture_screen"
+            | "stop_recording" | "desktop_stop_recording"
+            | "recording_status" | "desktop_recording_status"
+            | "list_windows" | "desktop_list_windows"
+            | "list_monitors" | "desktop_list_monitors"
+            | "capture_scan_control" | "desktop_capture_scan_control"
+            | "admin_status" | "desktop_get_admin_status"
             | "save" | "save_file" | "copy" | "paste" | "select_all" | "undo" | "redo"
             | "maximize" | "minimize" | "restore" | "snap_left" | "snap_right" | "switch_window" | "close_window"
             | "press_enter" | "enter" | "press_escape" | "escape" | "press_tab" | "tab"
@@ -8424,6 +8619,11 @@ fn dispatch_parsed_action(action: &str, target: &str, reply: String) -> (Option<
             | "system_info" | "sysinfo" | "disk_info" | "storage_info"
             | "network_info" | "ip_info" | "battery_info"
             | "registry_read" | "env_get" | "get_clipboard"
+            | "scan_window" | "scan_active_window" | "capture_screen" | "desktop_capture_screen"
+            | "stop_recording" | "desktop_stop_recording" | "recording_status" | "desktop_recording_status"
+            | "list_windows" | "desktop_list_windows" | "list_monitors" | "desktop_list_monitors"
+            | "capture_scan_control" | "desktop_capture_scan_control" | "admin_status" | "desktop_get_admin_status"
+            | "browser_inspect" | "inspect_page" | "browser_read" | "browser_list_tabs" | "browser_list_downloads"
     );
 
     match execute_system_action(act_name, target) {
@@ -8630,9 +8830,10 @@ Always respond ONLY with a single valid JSON object:
 {{"action":"<action_name>","target":"<target_or_args>","reply":"<your spoken natural reply>"}}
 
 Available actions (Full Windows Administrator Access across all apps):
-- Apps & Windows: "open_app" (any app, URI, or path), "close_app" (app name, PID, or empty/"this" for active window), "focus_app", "maximize", "minimize", "restore", "snap_left", "snap_right", "switch_window", "close_window", "list_processes"
+- Apps & Windows: "open_app" (any app, URI, or path), "close_app" (app name, PID, or empty/"this" for active window), "focus_app", "focus_window", "list_windows", "maximize", "minimize", "restore", "snap_left", "snap_right", "switch_window", "close_window", "list_processes"
+- Desktop, Screen & UI Control: "capture_screen", "stop_recording", "recording_status", "scan_window", "capture_scan_control", "click_ui" (UI element name), "press_keys" (e.g. "ctrl+c", "alt+tab"), "mouse_move" ("x, y"), "list_monitors", "set_monitor", "admin_status"
 - Media Playback: "play" (optional app/song/URL), "pause" (optional app), "media_next", "media_prev", "media_stop"
-- Navigation & Browser: "navigate" (URL, domain, folder, or settings page), "open_url", "new_tab", "close_tab", "next_tab", "prev_tab", "refresh", "go_back", "go_forward", "browser_click", "browser_type", "scroll_down", "scroll_up"
+- Navigation & Browser: "launch_browser" (target: "chrome"|"edge"|"firefox"|"chromium" or "headless"), "navigate" (URL, domain, folder, or settings page), "open_url", "new_tab", "close_tab", "next_tab", "prev_tab", "refresh", "go_back", "go_forward", "browser_click", "browser_type", "browser_scroll", "browser_inspect", "browser_screenshot", "browser_fill_form", "browser_select", "browser_upload", "browser_download", "scroll_down", "scroll_up"
 - Files, Folders & In-App Editing: "create" (file, folder, or active-app Ctrl+N), "delete" (file, folder, or active-app selection), "modify" (file "path|content" or JSON {{"path","old","new"}} or active-app text), "create_file" ("path|content"), "read_file" ("path"), "modify_file", "delete_file" ("path"), "move_file" ("src|dst"), "copy_file" ("src|dst"), "create_folder" ("path"), "delete_folder" ("path"), "list_dir" ("path"), "file_search" ("query"), "open_file" ("path"), "type_text", "click_element", "save", "copy", "paste", "select_all", "undo", "redo"
 - Shells & Admin: "run_cmd" (PowerShell command), "cmd" (CMD command), "run_as_admin" (elevated PowerShell)
 - Services & Resources: "list_services", "service_status", "start_service", "stop_service", "restart_service", "system_info", "disk_info", "network_info", "battery_info", "registry_read", "registry_write", "env_get", "env_set"
@@ -9619,6 +9820,13 @@ async fn swarm_resolve_approval(
     .map_err(|e| e.to_string())?
 }
 
+#[tauri::command]
+fn read_jarvis_flow() -> Result<String, String> {
+    let path = swarm::resolve_project_root().join("JARVISFLOW.md");
+    std::fs::read_to_string(&path)
+        .map_err(|e| format!("Failed to read {}: {}", path.display(), e))
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     let mut sys = System::new_all();
@@ -9743,6 +9951,7 @@ pub fn run() {
         .manage(state)
         .plugin(tauri_plugin_opener::init())
         .invoke_handler(tauri::generate_handler![
+            read_jarvis_flow,
             ask_jarvis,
             get_jarvis_complete_context,
             route_discussion_model,
@@ -9793,18 +10002,35 @@ pub fn run() {
             run_system_diagnostics,
             desktop_intel::desktop_init_powershell,
             desktop_intel::desktop_run_powershell,
+            desktop_intel::desktop_get_admin_status,
             desktop_intel::desktop_list_monitors,
             desktop_intel::desktop_set_monitor,
             desktop_intel::start_desktop_mirror,
             desktop_intel::stop_desktop_mirror,
             desktop_intel::desktop_get_active_window,
+            desktop_intel::desktop_list_windows,
+            desktop_intel::desktop_focus_window,
+            desktop_intel::desktop_window_state,
             desktop_intel::desktop_scan_elements,
+            desktop_intel::desktop_scan_active_window,
             desktop_intel::click_element_by_query,
+            desktop_intel::desktop_click_ui,
+            desktop_intel::desktop_click_element_id,
             desktop_intel::desktop_click_at,
+            desktop_intel::desktop_mouse_move,
+            desktop_intel::desktop_drag,
             desktop_intel::desktop_scroll_at,
             desktop_intel::desktop_type_text,
+            desktop_intel::desktop_press_keys,
+            desktop_intel::desktop_capture_screen,
+            desktop_intel::desktop_start_recording,
+            desktop_intel::desktop_stop_recording,
+            desktop_intel::desktop_recording_status,
+            desktop_intel::desktop_capture_scan_control,
             desktop_intel::desktop_navigate_target,
             desktop_intel::desktop_smart_command,
+            playwright_execute,
+            run_system_action,
             control_bus::dispatch_control_action,
             control_bus::get_jarvis_state,
             control_bus::update_jarvis_state,

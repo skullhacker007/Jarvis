@@ -820,6 +820,46 @@ export const AgentSwarmUI = (() => {
         render();
       }
     },
+    openOps: () => {
+      drawerSubView = "ops";
+      drawerOpen = true;
+      render();
+    },
+    selectDepartment: (deptId) => {
+      const target = state.departments.find(
+        (d) => d.id.toLowerCase() === String(deptId || "").toLowerCase()
+      );
+      if (!target) return false;
+      selectedDeptId = target.id;
+      selectedAgentId = null;
+      activeCategory = "agents";
+      drawerSubView = "catalog";
+      drawerOpen = true;
+      render();
+      return true;
+    },
+    selectAgent: (agentKey) => {
+      const key = String(agentKey || "").toLowerCase();
+      const target = state.agents.find(
+        (a) =>
+          String(a.code || "").toLowerCase() === key ||
+          String(a.id || "").toLowerCase() === key ||
+          String(a.name || "").toLowerCase() === key
+      );
+      if (!target) return false;
+      selectedAgentId = target.id;
+      selectedDeptId = target.deptId || null;
+      activeCategory = "agents";
+      drawerSubView = "catalog";
+      drawerOpen = true;
+      render();
+      return true;
+    },
+    clearFilter: () => {
+      selectedDeptId = null;
+      selectedAgentId = null;
+      render();
+    },
     closeDrawer: () => {
       drawerOpen = false;
       render();

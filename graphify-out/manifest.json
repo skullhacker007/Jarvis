@@ -108,9 +108,9 @@
     "semantic_hash": ""
   },
   "config.py": {
-    "mtime": 1796533084.4529488,
-    "seen": 1796536503.5813115,
-    "ast_hash": "96fe816dc4b9b868515e3ae2f1837148",
+    "mtime": 1796579606.714852,
+    "seen": 1796579710.9376442,
+    "ast_hash": "806807329ceef61aac031fa2548a16e3",
     "semantic_hash": ""
   },
   "core/__init__.py": {
@@ -138,9 +138,9 @@
     "semantic_hash": ""
   },
   "core/model_selector.py": {
-    "mtime": 1796544557.693441,
-    "seen": 1796544628.0436153,
-    "ast_hash": "c84906d577de305f9e29b661291571b9",
+    "mtime": 1796579667.1288462,
+    "seen": 1796579710.9376442,
+    "ast_hash": "5ff3e85c3d5cd0e7f7586a30226831a8",
     "semantic_hash": ""
   },
   "core/persona.py": {
@@ -348,9 +348,9 @@
     "semantic_hash": ""
   },
   "src-tauri/Cargo.toml": {
-    "mtime": 1796402922.4913616,
-    "seen": 1796405213.2554011,
-    "ast_hash": "898b5838caab85479fb0391486416bab",
+    "mtime": 1796575421.8687503,
+    "seen": 1796579710.9376442,
+    "ast_hash": "f7fce8f39a8478f9bca3556e210cef7a",
     "semantic_hash": ""
   },
   "src-tauri/build.rs": {
@@ -366,9 +366,9 @@
     "semantic_hash": ""
   },
   "src-tauri/src/desktop_intel.rs": {
-    "mtime": 1796567328.3252134,
-    "seen": 1796567711.0950792,
-    "ast_hash": "fb439d1443f0eac9d6530ffe0262aa58",
+    "mtime": 1796576989.0916257,
+    "seen": 1796579710.9376442,
+    "ast_hash": "3fc5ea2609699cbc3b7ae1c9ea044a26",
     "semantic_hash": ""
   },
   "src-tauri/src/hotkey_ptt.rs": {
@@ -378,9 +378,9 @@
     "semantic_hash": ""
   },
   "src-tauri/src/lib.rs": {
-    "mtime": 1796567350.4612992,
-    "seen": 1796567711.0950792,
-    "ast_hash": "47bcfbad2eac4719b32dfce84b2b5fd1",
+    "mtime": 1796581506.749269,
+    "seen": 1796581814.840901,
+    "ast_hash": "ffc021922e4c69f96ef01be82e5a0360",
     "semantic_hash": ""
   },
   "src-tauri/src/main.rs": {
@@ -420,9 +420,9 @@
     "semantic_hash": ""
   },
   "src/main.js": {
-    "mtime": 1796572170.02471,
-    "seen": 1796572483.2803595,
-    "ast_hash": "8362f3e0a0ab499d79a476d0710850c3",
+    "mtime": 1796582660.2718942,
+    "seen": 1796582940.9988594,
+    "ast_hash": "29ca95fa4ca1e1d8bfa16f10f1929e42",
     "semantic_hash": ""
   },
   "src/modules/agentRing.js": {
@@ -432,9 +432,9 @@
     "semantic_hash": ""
   },
   "src/modules/agentSwarm.js": {
-    "mtime": 1796533084.5438533,
-    "seen": 1796536503.5813115,
-    "ast_hash": "42cca1b6242fac0a6158925c4156ef7e",
+    "mtime": 1796581454.0587592,
+    "seen": 1796581814.840901,
+    "ast_hash": "00995ac3442d776bec36ed9657ab73f8",
     "semantic_hash": ""
   },
   "src/modules/ai.js": {
@@ -624,9 +624,9 @@
     "semantic_hash": ""
   },
   "tools/playwright_browser.py": {
-    "mtime": 1796533084.553827,
-    "seen": 1796536503.5818143,
-    "ast_hash": "c3d0407756576ebf4205f2c9e6ccb3ec",
+    "mtime": 1796575558.9588504,
+    "seen": 1796579710.9376442,
+    "ast_hash": "4d1f0bc7db53c49918e6203dad0fc308",
     "semantic_hash": ""
   },
   "tools/web_search.py": {
@@ -660,9 +660,9 @@
     "semantic_hash": ""
   },
   "voice/mode_router.py": {
-    "mtime": 1796547116.0687664,
-    "seen": 1796547154.4393523,
-    "ast_hash": "e80bc7b080cf40623f5f4ac36c20c35c",
+    "mtime": 1796577020.9840403,
+    "seen": 1796579710.9376442,
+    "ast_hash": "7e3b1deb4d3bf21ed3e61583c8ff10ef",
     "semantic_hash": ""
   },
   "voice/pipecat_voice_agent.py": {
@@ -1221,6 +1221,24 @@
     "mtime": 1796567379.8812847,
     "seen": 1796567711.0950792,
     "ast_hash": "8b426c8f512649d018f09e7e4e6b8538",
+    "semantic_hash": ""
+  },
+  "tests/test_playwright_controller.py": {
+    "mtime": 1796575607.5275524,
+    "seen": 1796579710.9376442,
+    "ast_hash": "42a415295a1d56aab3262ca6bb924abf",
+    "semantic_hash": ""
+  },
+  "FUTUREPLAN.md": {
+    "mtime": 1796575173.4738066,
+    "seen": 1796579710.9376442,
+    "ast_hash": "f898c621b35e7624f7634de383ed3c94",
+    "semantic_hash": ""
+  },
+  "JARVISFLOW.md": {
+    "mtime": 1796582649.1259303,
+    "seen": 1796582940.9988594,
+    "ast_hash": "4983c2e274180df040fca38889912fa3",
     "semantic_hash": ""
   },
   "package-lock.json": {
