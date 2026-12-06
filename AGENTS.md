@@ -68,24 +68,24 @@ flowchart LR
 ```
 
 ### Agent 1: Pipecat Voice Agent, Anti-Collision Arbiter & Speaker Verification
-* **Locations:** [`voice/pipecat_voice_agent.py`](file:///C:/Users/Chowdary/Desktop/Project/Jarvis/voice/pipecat_voice_agent.py), [`voice/audio_device_binding.py`](file:///C:/Users/Chowdary/Desktop/Project/Jarvis/voice/audio_device_binding.py), [`voice/audio_enhancer.py`](file:///C:/Users/Chowdary/Desktop/Project/Jarvis/voice/audio_enhancer.py), [`voice/ecapa_verifier.py`](file:///C:/Users/Chowdary/Desktop/Project/Jarvis/voice/ecapa_verifier.py), [`scripts/neural_tts_service.py`](file:///C:/Users/Chowdary/Desktop/Project/Jarvis/scripts/neural_tts_service.py), [`src/main.js`](file:///C:/Users/Chowdary/Desktop/Project/Jarvis/src/main.js)
-* **Responsibility:** Full-duplex audio pipeline, WebRTC AEC3 (`pyaec`) echo cancellation, ECAPA-TDNN speaker verification, streaming Kokoro-82M / Piper TTS, system audio ducking (`set_system_ducking`), Promise-locked `processDirective`, and `stopAllSpokenAudio()` instant barge-in.
+* **Locations:** [`voice/pipecat_voice_agent.py`](file:///C:/Users/Chowdary/Desktop/Project/Jarvis/voice/pipecat_voice_agent.py), [`voice/audio_device_binding.py`](file:///C:/Users/Chowdary/Desktop/Project/Jarvis/voice/audio_device_binding.py), [`voice/audio_enhancer.py`](file:///C:/Users/Chowdary/Desktop/Project/Jarvis/voice/audio_enhancer.py), [`voice/ecapa_verifier.py`](file:///C:/Users/Chowdary/Desktop/Project/Jarvis/voice/ecapa_verifier.py), [`voice/mode_router.py`](file:///C:/Users/Chowdary/Desktop/Project/Jarvis/voice/mode_router.py), [`voice/text_postprocess.py`](file:///C:/Users/Chowdary/Desktop/Project/Jarvis/voice/text_postprocess.py), [`scripts/neural_tts_service.py`](file:///C:/Users/Chowdary/Desktop/Project/Jarvis/scripts/neural_tts_service.py), [`src/modules/voicePipeline.js`](file:///C:/Users/Chowdary/Desktop/Project/Jarvis/src/modules/voicePipeline.js), [`src-tauri/src/hotkey_ptt.rs`](file:///C:/Users/Chowdary/Desktop/Project/Jarvis/src-tauri/src/hotkey_ptt.rs), [`src/main.js`](file:///C:/Users/Chowdary/Desktop/Project/Jarvis/src/main.js)
+* **Responsibility:** Full-duplex audio pipeline, WebRTC AEC3 (`pyaec`) echo cancellation, ECAPA-TDNN speaker verification, fast deterministic command/discussion mode routing, streaming Kokoro-82M (`:5000`) / Piper TTS, global Push-to-Talk hotkey (`ctrl+shift+space` via `handy-keys`), system audio ducking (`set_system_ducking`), Promise-locked `processDirective`, and `stopAllSpokenAudio()` instant barge-in.
 
 ### Agent 2: Speculative Preemptive Generation Agent
 * **Locations:** [`core/speculative.py`](file:///C:/Users/Chowdary/Desktop/Project/Jarvis/core/speculative.py), [`src-tauri/src/lib.rs`](file:///C:/Users/Chowdary/Desktop/Project/Jarvis/src-tauri/src/lib.rs)
 * **Responsibility:** Observes interim speech tokens and begins speculative draft generation during conversational pauses (>350ms), discarding on intent change or promoting matching prefixes to shave 200–450ms from TTFA.
 
-### Agent 3: Memory Persistence & RAG Agent
-* **Locations:** [`memory/memory_manager.py`](file:///C:/Users/Chowdary/Desktop/Project/Jarvis/memory/memory_manager.py), [`memory/rag_engine.py`](file:///C:/Users/Chowdary/Desktop/Project/Jarvis/memory/rag_engine.py), [`memory/sync_queue.py`](file:///C:/Users/Chowdary/Desktop/Project/Jarvis/memory/sync_queue.py), [`src-tauri/src/lib.rs`](file:///C:/Users/Chowdary/Desktop/Project/Jarvis/src-tauri/src/lib.rs)
-* **Responsibility:** Manages central SQLite memory and local retrieval, with optional external synchronization behind explicit configuration.
+### Agent 3: Memory Persistence, RAG & Knowledge Graph Agent
+* **Locations:** [`memory/memory_manager.py`](file:///C:/Users/Chowdary/Desktop/Project/Jarvis/memory/memory_manager.py), [`memory/rag_engine.py`](file:///C:/Users/Chowdary/Desktop/Project/Jarvis/memory/rag_engine.py), [`memory/knowledge_graph.py`](file:///C:/Users/Chowdary/Desktop/Project/Jarvis/memory/knowledge_graph.py), [`memory/sync_queue.py`](file:///C:/Users/Chowdary/Desktop/Project/Jarvis/memory/sync_queue.py), [`memory/db_postgres.py`](file:///C:/Users/Chowdary/Desktop/Project/Jarvis/memory/db_postgres.py), [`src-tauri/src/lib.rs`](file:///C:/Users/Chowdary/Desktop/Project/Jarvis/src-tauri/src/lib.rs)
+* **Responsibility:** Manages central SQLite memory (`data/jarvis_memory.db` across 5 stores with FTS5 + embeddings), zero-LLM knowledge graph extraction & Graphify `graphify-out/graph.json` symbol/path queries, and local retrieval with optional PostgreSQL synchronization behind explicit configuration.
 
 ### Agent 4: Web Research Agent
 * **Locations:** [`tools/web_search.py`](file:///C:/Users/Chowdary/Desktop/Project/Jarvis/tools/web_search.py), [`src-tauri/src/lib.rs`](file:///C:/Users/Chowdary/Desktop/Project/Jarvis/src-tauri/src/lib.rs)
 * **Responsibility:** Executes real-time web searches via Tavily API with source URLs, relevance ranking, webpage extraction, and TTL caching, failing over to DuckDuckGo when offline or unconfigured.
 
 ### Agent 5: Desktop Intelligence, UIA & Permissions Agent
-* **Locations:** [`src-tauri/src/desktop_intel.rs`](file:///C:/Users/Chowdary/Desktop/Project/Jarvis/src-tauri/src/desktop_intel.rs), [`src-tauri/src/permissions.rs`](file:///C:/Users/Chowdary/Desktop/Project/Jarvis/src-tauri/src/permissions.rs), [`src-tauri/src/lib.rs`](file:///C:/Users/Chowdary/Desktop/Project/Jarvis/src-tauri/src/lib.rs)
-* **Responsibility:** Multi-monitor enumeration, Windows Graphics Capture (WGC) with GDI fallback, Win32 UIA (`EnumChildWindows`) coordinate-free control targeting, Windows Native OCR, permission policy enforcement, and kernel Job Object lifecycle management.
+* **Locations:** [`src-tauri/src/desktop_intel.rs`](file:///C:/Users/Chowdary/Desktop/Project/Jarvis/src-tauri/src/desktop_intel.rs), [`src-tauri/src/permissions.rs`](file:///C:/Users/Chowdary/Desktop/Project/Jarvis/src-tauri/src/permissions.rs), [`src-tauri/src/paste_tx.rs`](file:///C:/Users/Chowdary/Desktop/Project/Jarvis/src-tauri/src/paste_tx.rs), [`src-tauri/src/lib.rs`](file:///C:/Users/Chowdary/Desktop/Project/Jarvis/src-tauri/src/lib.rs)
+* **Responsibility:** Multi-monitor enumeration, Windows Graphics Capture (WGC) with GDI fallback, Win32 UIA (`EnumChildWindows`) coordinate-free control targeting, Windows Native OCR, receipt-sequenced delayed-render clipboard paste, permission policy enforcement, and kernel Job Object lifecycle management.
 
 ### Agent 6: Phone Sync & Device Radar Agent
 * **Locations:** [`src-tauri/src/lib.rs`](file:///C:/Users/Chowdary/Desktop/Project/Jarvis/src-tauri/src/lib.rs), [`src/main.js`](file:///C:/Users/Chowdary/Desktop/Project/Jarvis/src/main.js), [`data/telephone_directory.json`](file:///C:/Users/Chowdary/Desktop/Project/Jarvis/data/telephone_directory.json)
@@ -103,17 +103,25 @@ flowchart LR
 * **Locations:** [`core/task_planner.py`](file:///C:/Users/Chowdary/Desktop/Project/Jarvis/core/task_planner.py), [`src/modules/planner.js`](file:///C:/Users/Chowdary/Desktop/Project/Jarvis/src/modules/planner.js), [`src-tauri/src/lib.rs`](file:///C:/Users/Chowdary/Desktop/Project/Jarvis/src-tauri/src/lib.rs)
 * **Responsibility:** Decomposes compound multi-action requests into dependency-sequenced atomic steps (`execute_task_pipeline`) with permission filtering and compensatory rollback on failure.
 
-### Agent 10: Dynamic Skills & Browser Automation Agent
-* **Locations:** [`core/skills_registry.py`](file:///C:/Users/Chowdary/Desktop/Project/Jarvis/core/skills_registry.py), [`skills/`](file:///C:/Users/Chowdary/Desktop/Project/Jarvis/skills/), [`tools/playwright_browser.py`](file:///C:/Users/Chowdary/Desktop/Project/Jarvis/tools/playwright_browser.py), [`tools/dev_tools.py`](file:///C:/Users/Chowdary/Desktop/Project/Jarvis/tools/dev_tools.py)
-* **Responsibility:** Hot-loads custom JSON macros from `skills/`, exposes persistent Chromium Playwright automation on port `5006`, and runs developer environment diagnostics.
+### Agent 10: Dynamic Skills, Swarm & Browser Automation Agent
+* **Locations:** [`core/skills_registry.py`](file:///C:/Users/Chowdary/Desktop/Project/Jarvis/core/skills_registry.py), [`skills/`](file:///C:/Users/Chowdary/Desktop/Project/Jarvis/skills/), [`core/swarm_engine.py`](file:///C:/Users/Chowdary/Desktop/Project/Jarvis/core/swarm_engine.py), [`src-tauri/src/swarm.rs`](file:///C:/Users/Chowdary/Desktop/Project/Jarvis/src-tauri/src/swarm.rs), [`src/modules/agentRing.js`](file:///C:/Users/Chowdary/Desktop/Project/Jarvis/src/modules/agentRing.js), [`src/modules/agentSwarm.js`](file:///C:/Users/Chowdary/Desktop/Project/Jarvis/src/modules/agentSwarm.js), [`tools/playwright_browser.py`](file:///C:/Users/Chowdary/Desktop/Project/Jarvis/tools/playwright_browser.py), [`tools/dev_tools.py`](file:///C:/Users/Chowdary/Desktop/Project/Jarvis/tools/dev_tools.py)
+* **Responsibility:** Hot-loads custom JSON macros from `skills/`, coordinates multi-agent swarm tasks (`data/swarm_state.db` + `:5008`), exposes persistent Chromium Playwright automation on port `5006`, and runs developer/Graphify environment diagnostics.
 
 ### Legal Department Agent Definitions
 
-The Legal department has three dedicated agent definitions in [`agents/legal/`](file:///C:/Users/Chowdary/Desktop/Project/Jarvis/agents/legal/):
+The Legal department has three dedicated agent definitions in [`agents/legal/`](file:///C:/Users/Chowdary/Desktop/Project/Jarvis/agents/legal/), backed by Playwright court update scrapers, SQLite databases in `JarvisDB/AgentMode/agents/legal/`, and the HUD workflow module [`src/modules/tirupatiWorkflow.js`](file:///C:/Users/Chowdary/Desktop/Project/Jarvis/src/modules/tirupatiWorkflow.js):
 
-* [`High Court Case`](file:///C:/Users/Chowdary/Desktop/Project/Jarvis/agents/legal/high-court-case.md) (`LEG-01`)
-* [`Tirupati Court Case`](file:///C:/Users/Chowdary/Desktop/Project/Jarvis/agents/legal/tirupati-court-case.md) (`LEG-02`)
-* [`Company Policies`](file:///C:/Users/Chowdary/Desktop/Project/Jarvis/agents/legal/company-policies.md) (`LEG-03`)
+* [`High Court Case`](file:///C:/Users/Chowdary/Desktop/Project/Jarvis/agents/legal/high-court-case.md) (`LEG-01` — [`high_court_case.py`](file:///C:/Users/Chowdary/Desktop/Project/Jarvis/agents/legal/high_court_case.py), [`high_court_update.py`](file:///C:/Users/Chowdary/Desktop/Project/Jarvis/agents/legal/high_court_update.py), [`high_court_case_db.py`](file:///C:/Users/Chowdary/Desktop/Project/Jarvis/agents/legal/high_court_case_db.py))
+* [`Tirupati Court Case`](file:///C:/Users/Chowdary/Desktop/Project/Jarvis/agents/legal/tirupati-court-case.md) (`LEG-02` — [`tirupati_court_case.py`](file:///C:/Users/Chowdary/Desktop/Project/Jarvis/agents/legal/tirupati_court_case.py), [`tpty_court_update.py`](file:///C:/Users/Chowdary/Desktop/Project/Jarvis/agents/legal/tpty_court_update.py), [`tpty_court_update_db.py`](file:///C:/Users/Chowdary/Desktop/Project/Jarvis/agents/legal/tpty_court_update_db.py))
+* [`Company Policies`](file:///C:/Users/Chowdary/Desktop/Project/Jarvis/agents/legal/company-policies.md) (`LEG-03` — [`company_policies.py`](file:///C:/Users/Chowdary/Desktop/Project/Jarvis/agents/legal/company_policies.py))
+
+### BizDev Department Agent Definitions
+
+The BizDev department has three specialized agents in [`agents/bizdev/`](file:///C:/Users/Chowdary/Desktop/Project/Jarvis/agents/bizdev/) inheriting from [`base.py`](file:///C:/Users/Chowdary/Desktop/Project/Jarvis/agents/bizdev/base.py):
+
+* [`Job Scout`](file:///C:/Users/Chowdary/Desktop/Project/Jarvis/agents/bizdev/job_scout.py) (`BIZ-01`) — Finds and tracks relevant job opportunities, requirements, and next actions.
+* [`Company Project Manager`](file:///C:/Users/Chowdary/Desktop/Project/Jarvis/agents/bizdev/project_manager.py) (`BIZ-02`) — Creates, prioritizes, and tracks company projects, milestones, owners, and deadlines.
+* [`Freelance Scout`](file:///C:/Users/Chowdary/Desktop/Project/Jarvis/agents/bizdev/freelance_scout.py) (`BIZ-03`) — Evaluates freelance projects/clients, prepares bid angles, and tracks proposals.
 
 ---
 

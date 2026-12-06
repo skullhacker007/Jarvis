@@ -63,22 +63,36 @@ Configured provider catalogs are discovered at runtime. Candidates are probed an
 ```text
 Jarvis/
 ├── Jarvis.exe                      # Production Windows executable
+├── Run_Jarvis.bat                  # Desktop application launcher
 ├── package.json                    # Project configuration and Tauri build scripts
 ├── README.md                       # Master system documentation
-├── SKILLS.md                       # Action taxonomy, skill registry & tool definitions
 ├── AGENTS.md                       # Agent architecture & multi-agent orchestration
+├── CLAUDE.md                       # AI coding assistant project guide
+├── LOGIC.md                        # End-to-end system logic & architecture map
+├── SKILLS.md                       # Action taxonomy, skill registry & tool definitions
 ├── requirements.txt                # Python dependencies for neural voice & memory engines
 ├── config.py                       # Central configuration, DPAPI vault & env loader
 ├── .env.example                    # Template for provider credentials and optional integrations
 │
-├── core/                           # Python Intelligence & Context Engines
+├── agents/                         # Domain & Department Agent Implementations
+│   ├── bizdev/                     # BizDev agents (BIZ-01..03: job_scout, project_manager, freelance_scout)
+│   └── legal/                      # Legal agents (LEG-01..03), court update scrapers & SQLite DB handlers
+│
+├── core/                           # Python Intelligence, Routing & Security Engines
 │   ├── context.py                  # Dynamic live timezone & hardware context injector
+│   ├── llm_client.py               # Unified AI router HTTP/WS server (port 5008) & provider discovery
+│   ├── local_auth.py               # Per-session local HTTP/WS token authentication
+│   ├── local_router.py             # Local-first router (Ollama, Faster-Whisper, Kokoro -> Piper)
+│   ├── model_selector.py           # Dynamic runtime model probing & P1-P5 ranking
+│   ├── permissions.py              # Python-side tool & action permission checks
 │   ├── persona.py                  # Socratic debate & conversational persona
-│   ├── llm_client.py               # Central model router and provider discovery
-│   ├── speculative.py              # Speculative draft & discard turn agent
-│   ├── task_planner.py             # Autonomous multi-step compound action planner
+│   ├── reliability.py              # Reliability & circuit-breaker helpers
 │   ├── skills_registry.py          # Dynamic skill loader & macro registry
-│   └── telemetry.py                # Millisecond TTFA & component health diagnostics
+│   ├── speculative.py              # Speculative draft & discard turn agent
+│   ├── swarm_engine.py             # SQLite-backed multi-agent swarm orchestration
+│   ├── task_planner.py             # Autonomous multi-step compound action planner
+│   ├── telemetry.py                # Millisecond TTFA & component health diagnostics
+│   └── url_safety.py               # URL & SSRF validation
 │
 ├── skills/                         # Dynamic user-extensible skill manifests & macros
 │   ├── build_jarvis_exe.json       # Rebuild Jarvis Windows executable
@@ -88,21 +102,25 @@ Jarvis/
 │   ├── run_tests_suite.json        # Run automated unit tests
 │   └── system_diagnostics.json     # Full hardware telemetry report macro
 │
-├── voice/                          # Real-Time Audio & Speaker Verification Pipeline
+├── voice/                          # Real-Time Audio, Routing & Speaker Verification Pipeline
 │   ├── audio_device_binding.py     # Windows microphone & speaker hardware capture
 │   ├── audio_enhancer.py           # WebRTC AEC3 (pyaec) & RNNoise enhancement
 │   ├── ecapa_verifier.py           # SpeechBrain ECAPA-TDNN speaker verification
+│   ├── mode_router.py              # Fast deterministic command/discussion voice mode router
 │   ├── pipecat_voice_agent.py      # Pipecat full-duplex voice agent
+│   ├── text_postprocess.py         # Spoken-text normalization & TTS post-processing
 │   └── tts_piper.py                # Local offline Piper / Kokoro TTS failover
 │
-├── memory/                         # Local SQLite memory and optional integrations
-│   ├── memory_manager.py           # SQLite memory stores and retrieval
-│   ├── rag_engine.py               # Optional document retrieval with citations
-│   └── sync_queue.py               # Local write-ahead queue
+├── memory/                         # Local SQLite Memory, Knowledge Graph & Optional RAG
+│   ├── db_postgres.py              # Optional PostgreSQL pgvector adapter
+│   ├── knowledge_graph.py          # Zero-LLM entity graph & Graphify query engine
+│   ├── memory_manager.py           # Central SQLite memory (FTS5 + embeddings) across 5 stores
+│   ├── rag_engine.py               # Hybrid RAG retrieval with BM25/TF-IDF & citations
+│   └── sync_queue.py               # JSONL write-ahead offline sync queue
 │
 ├── tools/                          # External Integrations & Tooling
 │   ├── web_search.py               # Tavily real-time research with DuckDuckGo fallback
-│   ├── dev_tools.py                # Git, venv/uv/Node/Cargo doctor & test runner
+│   ├── dev_tools.py                # Git, venv/uv/Node/Cargo doctor, test runner & Graphify tools
 │   ├── playwright_browser.py       # Persistent Chromium Playwright controller (port 5006)
 │   ├── platform-tools/             # Android ADB binaries (adb.exe, AdbWinApi.dll, etc.)
 │   └── pair_qr.bat                 # Wireless ADB pairing script
@@ -110,20 +128,30 @@ Jarvis/
 ├── models/                         # Local Neural Models
 │   └── kokoro/                     # Kokoro-82M ONNX model weights, voices & tokenizer
 │
-├── data/                           # Runtime State & Cache
+├── data/                           # Runtime State, Databases & Cache
+│   ├── jarvis_memory.db            # Central SQLite memory database
+│   ├── swarm_state.db              # Swarm agents, departments & tasks database
 │   ├── telephone_directory.json    # Dynamic user-managed contact directory
-│   └── cache/                      # Write-ahead offline sync buffer & dead-letter logs
+│   ├── vault.enc                   # Windows DPAPI encrypted secrets vault
+│   └── cache/                      # Write-ahead sync buffers, audio samples & local auth token
 │
 ├── scripts/                        # Automation & Native Workers
 │   ├── neural_tts_service.py       # Kokoro-82M ONNX local HTTP synthesis daemon (port 5000)
 │   ├── setup-env.js                # Environment setup script
 │   ├── copy-exe.js                 # Production binary bundler
+│   ├── migrate_memories.py         # Legacy memory migration utility
+│   ├── verify_memory_consolidation.py # Memory consolidation verification script
 │   └── asset_generators/           # Offline hologram asset generation utilities
 │
-├── tests/                          # Automated Test Suites
+├── tests/                          # Automated Test Suites (Python, Rust, Node.js)
 │   ├── test_core.py                # Core context, LLM router, speculative, planner & skills tests
 │   ├── test_memory.py              # Offline sync queue & BM25 RAG tests
+│   ├── test_memory_manager.py      # Central 5-store MemoryManager tests
 │   ├── test_tools.py               # Web search, DevTools & skills loading tests
+│   ├── test_legal_agents.py        # Legal department & court workflow tests
+│   ├── test_bizdev_agents.py       # BizDev department agent tests
+│   ├── test_phase1_security.py     # Security, DPAPI, SSRF & auth tests (Phases 1-5)
+│   ├── test_voice_pipeline_controller.mjs # Frontend VoicePipelineController tests
 │   └── test_jarvis_brain.mjs       # End-to-end JS brain & action dispatch test
 │
 ├── src/                            # Frontend Holographic UI (HTML5, CSS3, ES Modules)
@@ -132,16 +160,19 @@ Jarvis/
 │   ├── styles.css                  # Sci-fi holographic neon styling
 │   ├── assets/                     # Visual assets & human_particles_preset.js
 │   ├── vendor/mediapipe/           # Local MediaPipe Tasks Vision WASM & TFLite models
-│   └── modules/                    # Focused ES Modules (ai, dialer, notifications, planner, soundscape, telemetry)
+│   └── modules/                    # Focused ES Modules (ai, agentRing, agentSwarm, dialer, notifications, planner, soundscape, tauriBridge, telemetry, tirupatiWorkflow, voicePipeline)
 │
 └── src-tauri/                      # Native Rust Core Backend
-    ├── Cargo.toml                  # Rust dependencies (Tauri, Sysinfo, Reqwest, Tokio, Windows)
+    ├── Cargo.toml                  # Rust dependencies (Tauri, Sysinfo, Reqwest, Tokio, Windows, handy-keys)
     ├── tauri.conf.json             # Tauri window, security & capability settings
     └── src/
         ├── main.rs                 # Tauri application entrypoint
         ├── lib.rs                  # Core backend: IPC commands, Win32 API, LLM & ADB
         ├── desktop_intel.rs        # WGC/GDI screen capture, UIA tree & Windows Native OCR
-        └── permissions.rs          # Dynamic tool & action permission policy manager
+        ├── hotkey_ptt.rs           # Global Push-to-Talk hotkey listener (handy-keys)
+        ├── paste_tx.rs             # Receipt-sequenced delayed-render clipboard paste
+        ├── permissions.rs          # Dynamic tool & action permission policy manager
+        └── swarm.rs                # Native Rust swarm coordinator
 ```
 
 ---
@@ -175,6 +206,10 @@ Copy `.env.example` to `.env.local` and add credentials for the providers you in
 
 # Rust backend library tests
 cargo test --manifest-path src-tauri\Cargo.toml --lib
+
+# Frontend JS controller tests
+node tests/test_voice_pipeline_controller.mjs
+node tests/test_jarvis_brain.mjs
 ```
 
 ### 4. Build & Run Desktop Application
