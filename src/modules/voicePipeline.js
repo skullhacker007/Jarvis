@@ -116,6 +116,9 @@ export class VoicePipelineController {
     this.micState = "idle"; // "idle" | "starting" | "listening" | "stopping"
     this.micStartPromise = null;
     this.keepAliveTimer = null;
+    this._lastAudioSentAt = 0;
+    this._wsReconnectTimer = null;
+    this._wsReconnectAttempts = 0;
 
     // Transcript deduplication & utterance accumulation
     this.utteranceBuffer = "";
@@ -514,25 +517,17 @@ export class VoicePipelineController {
         }
 
         const AudioCtx = window.AudioContext || window.webkitAudioContext;
-        const ctx = new AudioCtx({ sampleRate: TARGET_SAMPLE_RATE });
+        let ctx;
+        try {
+          ctx = new AudioCtx({ sampleRate: TARGET_SAMPLE_RATE });
+        } catch (_) {
+          ctx = new AudioCtx();
+        }
         if (ctx.state === "suspended") {
           await ctx.resume().catch(() => {});
         }
 
-        const ws = new WebSocket(await withWsAuth(`${ROUTER_WS_BASE}/stt/ws`));
-        ws.binaryType = "arraybuffer";
-
-        await new Promise((resolve, reject) => {
-          const timer = setTimeout(() => reject(new Error("STT WebSocket connection timeout")), 6000);
-          ws.onopen = () => {
-            clearTimeout(timer);
-            resolve();
-          };
-          ws.onerror = () => {
-            clearTimeout(timer);
-            reject(new Error("STT WebSocket connection failed"));
-          };
-        });
+        const ws = await this._connectSttWebSocket();
 
         if (this.micState !== "starting" || this._destroyed) {
           try { ws.close(); } catch (e) {}
@@ -556,12 +551,13 @@ export class VoicePipelineController {
           const pcm16 = float32ToPcm16(input, ctx.sampleRate);
           if (pcm16.byteLength > 0) {
             this.sttWs.send(pcm16.buffer);
+            this._lastAudioSentAt = Date.now();
           }
         };
 
-        // Connect through a zero-gain node to avoid mic playback feedback
+        // Connect through near-zero gain node to avoid mic playback feedback while keeping graph active
         const silentGain = ctx.createGain();
-        silentGain.gain.value = 0;
+        silentGain.gain.value = 0.00001;
         source.connect(processor);
         processor.connect(silentGain);
         silentGain.connect(ctx.destination);
@@ -570,16 +566,7 @@ export class VoicePipelineController {
           try { this.onMicReady(source, ctx); } catch (e) {}
         }
 
-        ws.onmessage = (evt) => this._handleDeepgramMessage(evt.data);
-        ws.onerror = () => {
-          this.onStateChange(VOICE_STATES.ERROR, "Voice recognition connection error");
-          this.onError("Deepgram STT connection error");
-        };
-        ws.onclose = () => {
-          if (this.micState === "listening") {
-            this.stopListening({ keepPlayback: true });
-          }
-        };
+        this._attachSttWsHandlers(ws);
 
         this.micStream = stream;
         this.micCtx = ctx;
@@ -588,14 +575,19 @@ export class VoicePipelineController {
         this.sttWs = ws;
         this.micState = "listening";
         this.utteranceBuffer = "";
+        this._wsReconnectAttempts = 0;
+        this._lastAudioSentAt = Date.now();
 
         this.keepAliveTimer = setInterval(() => {
           if (this.sttWs && this.sttWs.readyState === WebSocket.OPEN) {
-            if (!this.interruptionEnabled && this.isPlaying) {
-              try { this.sttWs.send(JSON.stringify({ type: "KeepAlive" })); } catch (e) {}
+            if (Date.now() - this._lastAudioSentAt >= 3500) {
+              try {
+                this.sttWs.send(JSON.stringify({ type: "KeepAlive" }));
+                this._lastAudioSentAt = Date.now();
+              } catch (e) {}
             }
           }
-        }, 4000);
+        }, 3500);
 
         if (!this.isPlaying) {
           this.onStateChange(VOICE_STATES.LISTENING);
@@ -612,6 +604,68 @@ export class VoicePipelineController {
     })();
 
     return this.micStartPromise;
+  }
+
+  async _connectSttWebSocket() {
+    const ws = new WebSocket(await withWsAuth(`${ROUTER_WS_BASE}/stt/ws`));
+    ws.binaryType = "arraybuffer";
+    await new Promise((resolve, reject) => {
+      const timer = setTimeout(() => reject(new Error("STT WebSocket connection timeout")), 6000);
+      ws.onopen = () => {
+        clearTimeout(timer);
+        resolve();
+      };
+      ws.onerror = () => {
+        clearTimeout(timer);
+        reject(new Error("STT WebSocket connection failed"));
+      };
+    });
+    return ws;
+  }
+
+  _attachSttWsHandlers(ws) {
+    ws.onmessage = (evt) => this._handleDeepgramMessage(evt.data);
+    ws.onerror = () => {
+      this.onStateChange(VOICE_STATES.ERROR, "Voice recognition connection error");
+      this.onError("Deepgram STT connection error");
+    };
+    ws.onclose = () => {
+      if (this.sttWs !== ws) return;
+      this.sttWs = null;
+      if (this.micState === "listening" && !this._destroyed) {
+        this._scheduleSttReconnect();
+      }
+    };
+  }
+
+  _scheduleSttReconnect() {
+    if (this._wsReconnectTimer || this.micState !== "listening" || this._destroyed) return;
+    if (this._wsReconnectAttempts >= 4) {
+      this.stopListening({ keepPlayback: true });
+      return;
+    }
+    const delayMs = 800 * Math.pow(2, this._wsReconnectAttempts);
+    this._wsReconnectAttempts += 1;
+    this._wsReconnectTimer = setTimeout(async () => {
+      this._wsReconnectTimer = null;
+      if (this.micState !== "listening" || this._destroyed) return;
+      try {
+        const nextWs = await this._connectSttWebSocket();
+        if (this.micState !== "listening" || this._destroyed) {
+          try { nextWs.close(); } catch (_) {}
+          return;
+        }
+        this._attachSttWsHandlers(nextWs);
+        this.sttWs = nextWs;
+        this._wsReconnectAttempts = 0;
+        this._lastAudioSentAt = Date.now();
+        if (!this.isPlaying) {
+          this.onStateChange(VOICE_STATES.LISTENING);
+        }
+      } catch (_) {
+        this._scheduleSttReconnect();
+      }
+    }, delayMs);
   }
 
   _isEchoOfJarvis(transcript) {
@@ -693,6 +747,7 @@ export class VoicePipelineController {
       // While JARVIS is speaking/processing, only interrupt on explicit start-of-utterance
       // "stop" or "wait" (including interim results). All other speech finishes normally.
       if (this.isPlaying || this.activeLlmController) {
+        this.utteranceBuffer = "";
         if (this.interruptionEnabled && /^(?:jarvis[, ]+)?(?:sir[, ]+)?(?:stop|wait)\b/i.test(transcript)) {
           this.stopAllAudio("interrupted");
           // Intentionally clear any half-finished words before "stop"/"wait" so they don't fire as a stray query.
@@ -745,6 +800,11 @@ export class VoicePipelineController {
     if (this.keepAliveTimer) {
       clearInterval(this.keepAliveTimer);
       this.keepAliveTimer = null;
+    }
+
+    if (this._wsReconnectTimer) {
+      clearTimeout(this._wsReconnectTimer);
+      this._wsReconnectTimer = null;
     }
 
     if (this.sttWs) {

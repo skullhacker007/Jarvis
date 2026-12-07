@@ -65,6 +65,8 @@ export const AgentSwarmUI = (() => {
   let activeCategory = "departments";
   let selectedDeptId = null;
   let selectedAgentId = null;
+  let highlightedDeptId = null;
+  let highlightedAgentId = null;
   let drawerOpen = false;
   let searchQuery = "";
   let drawerSubView = "catalog"; // "catalog" | "ops" (Tasks, Approvals, Activity)
@@ -338,10 +340,31 @@ export const AgentSwarmUI = (() => {
     });
   }
 
+  function ensureDefaultHighlight(items) {
+    if (!drawerOpen || drawerSubView !== "catalog" || !Array.isArray(items) || items.length === 0) {
+      return;
+    }
+    if (activeCategory === "departments") {
+      if (!highlightedDeptId || !items.some((d) => d.id === highlightedDeptId)) {
+        highlightedDeptId = items[0].id;
+      }
+    } else if (activeCategory === "agents") {
+      if (!highlightedAgentId || !items.some((a) => a.id === highlightedAgentId)) {
+        highlightedAgentId = items[0].id;
+      }
+    }
+  }
+
+  function scrollHighlightedIntoView() {
+    const el = rootEl?.querySelector("#swarm-drawer-list .swarm-item-card.is-selected");
+    el?.scrollIntoView({ block: "nearest", behavior: "smooth" });
+  }
+
   function renderDrawerItem(item) {
     if (activeCategory === "departments") {
+      const isHighlighted = highlightedDeptId === item.id;
       return `
-        <div class="swarm-item-card" data-dept-id="${escapeHtml(item.id)}" style="--item-accent: ${escapeHtml(item.color)};">
+        <div class="swarm-item-card ${isHighlighted ? "is-selected" : ""}" data-dept-id="${escapeHtml(item.id)}" role="button" tabindex="0" aria-pressed="${isHighlighted}" style="--item-accent: ${escapeHtml(item.color)};">
           <div class="swarm-item-head">
             <span class="swarm-item-dot" style="background: ${escapeHtml(item.color)};"></span>
             <span class="swarm-item-title">${escapeHtml(item.name)}</span>
@@ -356,8 +379,9 @@ export const AgentSwarmUI = (() => {
       const isWorkingAgent = ["active", "working", "ready"].includes(String(item.status || "").toLowerCase());
       const statusDotColor = isWorkingAgent ? "#10b981" : "#64748b";
       const statusDotShadow = isWorkingAgent ? "box-shadow: 0 0 6px rgba(16, 185, 129, 0.7);" : "";
+      const isHighlighted = highlightedAgentId === item.id || selectedAgentId === item.id;
       return `
-        <div class="swarm-item-card ${selectedAgentId === item.id ? "is-selected" : ""}" data-agent-id="${escapeHtml(item.id)}" data-dept-id="${escapeHtml(item.deptId)}" role="button" tabindex="0" aria-pressed="${selectedAgentId === item.id}" style="--item-accent: ${escapeHtml(item.color)};">
+        <div class="swarm-item-card ${isHighlighted ? "is-selected" : ""}" data-agent-id="${escapeHtml(item.id)}" data-dept-id="${escapeHtml(item.deptId)}" role="button" tabindex="0" aria-pressed="${isHighlighted}" style="--item-accent: ${escapeHtml(item.color)};">
           <div class="swarm-item-head">
             <span class="swarm-item-dot" style="background: ${statusDotColor}; ${statusDotShadow}"></span>
             <span class="swarm-item-title">${escapeHtml(item.name)}</span>
@@ -505,6 +529,7 @@ export const AgentSwarmUI = (() => {
     if (!drawerOpen) return "";
     const meta = CATEGORY_META.find((c) => c.key === activeCategory) || CATEGORY_META[0];
     const items = getFilteredItems();
+    ensureDefaultHighlight(items);
     const selectedAgent = state.agents.find((agent) => agent.id === selectedAgentId);
     const isLegalAgentView = drawerSubView === "catalog"
       && activeCategory === "agents"
@@ -626,6 +651,120 @@ export const AgentSwarmUI = (() => {
     }
   }
 
+  function getHighlightItems() {
+    if (!drawerOpen || drawerSubView !== "catalog") return [];
+    if (activeCategory !== "departments" && activeCategory !== "agents") return [];
+    const items = getFilteredItems();
+    ensureDefaultHighlight(items);
+    return items;
+  }
+
+  function stepHighlight(delta) {
+    const items = getHighlightItems();
+    if (!items.length) return null;
+    const currentId = activeCategory === "departments" ? highlightedDeptId : highlightedAgentId;
+    const curIdx = Math.max(0, items.findIndex((item) => item.id === currentId));
+    const nextIdx = Math.max(0, Math.min(items.length - 1, curIdx + delta));
+    const target = items[nextIdx];
+    if (activeCategory === "departments") {
+      highlightedDeptId = target.id;
+    } else {
+      highlightedAgentId = target.id;
+    }
+    render();
+    scrollHighlightedIntoView();
+    return target;
+  }
+
+  function highlightByIndex(oneBasedIndex) {
+    const items = getHighlightItems();
+    if (!items.length) return { ok: false, total: 0, item: null };
+    const idx = Number(oneBasedIndex) - 1;
+    if (!Number.isInteger(idx) || idx < 0 || idx >= items.length) {
+      return { ok: false, total: items.length, item: null };
+    }
+    const target = items[idx];
+    if (activeCategory === "departments") {
+      highlightedDeptId = target.id;
+    } else {
+      highlightedAgentId = target.id;
+    }
+    render();
+    scrollHighlightedIntoView();
+    return { ok: true, total: items.length, item: target };
+  }
+
+  function openHighlighted() {
+    const items = getHighlightItems();
+    if (!items.length) return null;
+    const currentId = activeCategory === "departments" ? highlightedDeptId : highlightedAgentId;
+    const target = items.find((item) => item.id === currentId) || items[0];
+    if (!target) return null;
+    if (activeCategory === "departments") {
+      selectedDeptId = target.id;
+      highlightedDeptId = target.id;
+      selectedAgentId = null;
+      highlightedAgentId = null;
+      activeCategory = "agents";
+      drawerSubView = "catalog";
+      drawerOpen = true;
+      render();
+      return { type: "department", item: target };
+    }
+    selectedAgentId = target.id;
+    highlightedAgentId = target.id;
+    selectedDeptId = target.deptId || selectedDeptId;
+    activeCategory = "agents";
+    drawerSubView = "catalog";
+    drawerOpen = true;
+    render();
+    return { type: "agent", item: target };
+  }
+
+  function bindDrawerListEvents() {
+    if (!rootEl) return;
+    rootEl.querySelectorAll(".swarm-item-card[data-dept-id]:not([data-agent-id])").forEach((el) => {
+      const openDept = () => {
+        const deptId = el.getAttribute("data-dept-id");
+        selectedDeptId = deptId;
+        highlightedDeptId = deptId;
+        selectedAgentId = null;
+        highlightedAgentId = null;
+        activeCategory = "agents";
+        drawerSubView = "catalog";
+        drawerOpen = true;
+        render();
+      };
+      el.addEventListener("click", openDept);
+      el.addEventListener("keydown", (event) => {
+        if (event.key === "Enter" || event.key === " ") {
+          event.preventDefault();
+          openDept();
+        }
+      });
+    });
+
+    rootEl.querySelectorAll(".swarm-item-card[data-agent-id]").forEach((el) => {
+      const selectAgent = () => {
+        const agentId = el.getAttribute("data-agent-id");
+        selectedAgentId = agentId;
+        highlightedAgentId = agentId;
+        selectedDeptId = el.getAttribute("data-dept-id");
+        activeCategory = "agents";
+        drawerSubView = "catalog";
+        drawerOpen = true;
+        render();
+      };
+      el.addEventListener("click", selectAgent);
+      el.addEventListener("keydown", (event) => {
+        if (event.key === "Enter" || event.key === " ") {
+          event.preventDefault();
+          selectAgent();
+        }
+      });
+    });
+  }
+
   function bindEvents() {
     if (!rootEl) return;
 
@@ -694,11 +833,13 @@ export const AgentSwarmUI = (() => {
         const countEl = rootEl.querySelector(".swarm-drawer-count");
         const meta = CATEGORY_META.find((c) => c.key === activeCategory) || CATEGORY_META[0];
         const items = getFilteredItems();
+        ensureDefaultHighlight(items);
         if (countEl) countEl.textContent = `${items.length} / ${state.totals[meta.key] ?? 0}`;
         if (listEl) {
           listEl.innerHTML = items.length
             ? items.map(renderDrawerItem).join("")
             : `<div class="swarm-empty-state">No matching ${meta.label.toLowerCase()}</div>`;
+          bindDrawerListEvents();
         }
       });
     }
@@ -733,7 +874,9 @@ export const AgentSwarmUI = (() => {
       el.addEventListener("click", () => {
         const deptId = el.getAttribute("data-dept-id");
         selectedDeptId = selectedDeptId === deptId ? null : deptId;
+        highlightedDeptId = selectedDeptId;
         selectedAgentId = null;
+        highlightedAgentId = null;
         activeCategory = "agents";
         drawerSubView = "catalog";
         drawerOpen = true;
@@ -743,7 +886,9 @@ export const AgentSwarmUI = (() => {
 
     rootEl.querySelectorAll(".swarm-agent-node").forEach((el) => {
       el.addEventListener("click", () => {
-        selectedAgentId = el.getAttribute("data-agent-id");
+        const agentId = el.getAttribute("data-agent-id");
+        selectedAgentId = agentId;
+        highlightedAgentId = agentId;
         selectedDeptId = el.getAttribute("data-dept-id");
         activeCategory = "agents";
         drawerSubView = "catalog";
@@ -752,22 +897,20 @@ export const AgentSwarmUI = (() => {
       });
     });
 
-    rootEl.querySelectorAll(".swarm-item-card[data-agent-id]").forEach((el) => {
-      const selectAgent = () => {
-        selectedAgentId = el.getAttribute("data-agent-id");
-        selectedDeptId = el.getAttribute("data-dept-id");
-        activeCategory = "agents";
-        drawerSubView = "catalog";
-        drawerOpen = true;
-        render();
-      };
-      el.addEventListener("click", selectAgent);
-      el.addEventListener("keydown", (event) => {
-        if (event.key === "Enter" || event.key === " ") {
-          event.preventDefault();
-          selectAgent();
-        }
-      });
+    bindDrawerListEvents();
+
+    rootEl.querySelector("#agent-swarm-drawer")?.addEventListener("keydown", (event) => {
+      if (drawerSubView !== "catalog" || (activeCategory !== "departments" && activeCategory !== "agents")) return;
+      if (event.key === "ArrowDown") {
+        event.preventDefault();
+        stepHighlight(1);
+      } else if (event.key === "ArrowUp") {
+        event.preventDefault();
+        stepHighlight(-1);
+      } else if (event.key === "Enter" && event.target?.id === "swarm-drawer-search") {
+        event.preventDefault();
+        openHighlighted();
+      }
     });
   }
 
@@ -874,7 +1017,9 @@ export const AgentSwarmUI = (() => {
       );
       if (!target) return false;
       selectedDeptId = target.id;
+      highlightedDeptId = target.id;
       selectedAgentId = null;
+      highlightedAgentId = null;
       activeCategory = "agents";
       drawerSubView = "catalog";
       drawerOpen = true;
@@ -906,6 +1051,7 @@ export const AgentSwarmUI = (() => {
         );
       if (!target) return false;
       selectedAgentId = target.id;
+      highlightedAgentId = target.id;
       selectedDeptId = target.deptId || null;
       activeCategory = "agents";
       drawerSubView = "catalog";
@@ -913,9 +1059,16 @@ export const AgentSwarmUI = (() => {
       render();
       return true;
     },
+    isDrawerOpen: () => drawerOpen && drawerSubView === "catalog",
+    getActiveCategory: () => activeCategory,
+    stepHighlight,
+    highlightByIndex,
+    openHighlighted,
     clearFilter: () => {
       selectedDeptId = null;
       selectedAgentId = null;
+      highlightedDeptId = null;
+      highlightedAgentId = null;
       render();
     },
     closeDrawer: () => {

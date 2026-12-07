@@ -10026,6 +10026,8 @@ pub fn run() {
             desktop_intel::desktop_mouse_move,
             desktop_intel::desktop_drag,
             desktop_intel::desktop_scroll_at,
+            desktop_intel::gesture_pointer_event,
+            desktop_intel::gesture_snap_cursor,
             desktop_intel::desktop_type_text,
             desktop_intel::desktop_press_keys,
             desktop_intel::desktop_capture_screen,

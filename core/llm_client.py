@@ -698,8 +698,8 @@ async def serve_ai_router(port: int = 5008):
             return client_ws
 
         dg_model = os.getenv("JARVIS_DEEPGRAM_MODEL", "nova-3").strip() or "nova-3"
-        dg_endpointing = int(os.getenv("DEEPGRAM_ENDPOINTING_MS", "400") or "400")
-        dg_utterance_end = int(os.getenv("DEEPGRAM_UTTERANCE_END_MS", "1000") or "1000")
+        dg_endpointing = int(os.getenv("DEEPGRAM_ENDPOINTING_MS", "600") or "600")
+        dg_utterance_end = int(os.getenv("DEEPGRAM_UTTERANCE_END_MS", "1200") or "1200")
         if dg_model.lower().startswith("flux"):
             dg_url = (
                 "wss://api.deepgram.com/v2/listen"
@@ -710,7 +710,7 @@ async def serve_ai_router(port: int = 5008):
                 "wss://api.deepgram.com/v1/listen"
                 f"?model={dg_model}&language=en&encoding=linear16&sample_rate=16000&channels=1"
                 f"&interim_results=true&endpointing={dg_endpointing}&utterance_end_ms={dg_utterance_end}"
-                "&vad_events=true&smart_format=true&punctuate=true"
+                "&vad_events=true&smart_format=true&punctuate=true&filler_words=false"
             )
         session = router.selector._get_session()
         dg_ws = None

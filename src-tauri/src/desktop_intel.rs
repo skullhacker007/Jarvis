@@ -3962,6 +3962,217 @@ pub fn desktop_capture_scan_control(
     })
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct GestureSnapResult {
+    pub snapped: bool,
+    pub x: i32,
+    pub y: i32,
+    pub label: Option<String>,
+    pub control_type: Option<String>,
+}
+
+fn make_mouse_input(flags: windows::Win32::UI::Input::KeyboardAndMouse::MOUSE_EVENT_FLAGS, mouse_data: u32) -> INPUT {
+    INPUT {
+        r#type: INPUT_MOUSE,
+        Anonymous: INPUT_0 {
+            mi: MOUSEINPUT {
+                dx: 0,
+                dy: 0,
+                mouseData: mouse_data,
+                dwFlags: flags,
+                time: 0,
+                dwExtraInfo: 0,
+            },
+        },
+    }
+}
+
+/// High-frequency relative pointer, drag, click, and wheel execution for webcam gesture PC control.
+#[tauri::command]
+pub async fn gesture_pointer_event(
+    _app: tauri::AppHandle,
+    action: String,
+    dx: Option<i32>,
+    dy: Option<i32>,
+) -> Result<(), String> {
+    if crate::safety::is_aborted() {
+        return Err("ABORTED: Emergency abort is active.".to_string());
+    }
+    ensure_dpi_awareness();
+    let dx = dx.unwrap_or(0);
+    let dy = dy.unwrap_or(0);
+
+    tokio::task::spawn_blocking(move || -> Result<(), String> {
+        let _guard = crate::safety::input_lock()
+            .lock()
+            .map_err(|_| "Input lock poisoned")?;
+
+        match action.as_str() {
+            "move_rel" => {
+                if dx == 0 && dy == 0 {
+                    return Ok(());
+                }
+                let mut pt = POINT::default();
+                unsafe { GetCursorPos(&mut pt) }
+                    .map_err(|e| format!("GetCursorPos failed: {}", e))?;
+                unsafe {
+                    let _ = SetCursorPos(pt.x.saturating_add(dx), pt.y.saturating_add(dy));
+                }
+                Ok(())
+            }
+            "left_down" => {
+                ensure_foreground_integrity_allows_input()?;
+                let inp = [make_mouse_input(MOUSEEVENTF_LEFTDOWN, 0)];
+                unsafe {
+                    if SendInput(&inp, std::mem::size_of::<INPUT>() as i32) == 0 {
+                        return Err("SendInput left_down failed".to_string());
+                    }
+                }
+                Ok(())
+            }
+            "left_up" => {
+                let inp = [make_mouse_input(MOUSEEVENTF_LEFTUP, 0)];
+                unsafe {
+                    if SendInput(&inp, std::mem::size_of::<INPUT>() as i32) == 0 {
+                        return Err("SendInput left_up failed".to_string());
+                    }
+                }
+                Ok(())
+            }
+            "left_click" => {
+                ensure_foreground_integrity_allows_input()?;
+                let inp = [
+                    make_mouse_input(MOUSEEVENTF_LEFTDOWN, 0),
+                    make_mouse_input(MOUSEEVENTF_LEFTUP, 0),
+                ];
+                unsafe {
+                    if SendInput(&inp, std::mem::size_of::<INPUT>() as i32) == 0 {
+                        return Err("SendInput left_click failed".to_string());
+                    }
+                }
+                Ok(())
+            }
+            "double_click" => {
+                ensure_foreground_integrity_allows_input()?;
+                let inp = [
+                    make_mouse_input(MOUSEEVENTF_LEFTDOWN, 0),
+                    make_mouse_input(MOUSEEVENTF_LEFTUP, 0),
+                    make_mouse_input(MOUSEEVENTF_LEFTDOWN, 0),
+                    make_mouse_input(MOUSEEVENTF_LEFTUP, 0),
+                ];
+                unsafe {
+                    if SendInput(&inp, std::mem::size_of::<INPUT>() as i32) == 0 {
+                        return Err("SendInput double_click failed".to_string());
+                    }
+                }
+                Ok(())
+            }
+            "right_click" => {
+                ensure_foreground_integrity_allows_input()?;
+                let inp = [
+                    make_mouse_input(MOUSEEVENTF_RIGHTDOWN, 0),
+                    make_mouse_input(MOUSEEVENTF_RIGHTUP, 0),
+                ];
+                unsafe {
+                    if SendInput(&inp, std::mem::size_of::<INPUT>() as i32) == 0 {
+                        return Err("SendInput right_click failed".to_string());
+                    }
+                }
+                Ok(())
+            }
+            "scroll" => {
+                if dy == 0 {
+                    return Ok(());
+                }
+                let inp = [make_mouse_input(MOUSEEVENTF_WHEEL, dy as u32)];
+                unsafe {
+                    SendInput(&inp, std::mem::size_of::<INPUT>() as i32);
+                }
+                Ok(())
+            }
+            other => Err(format!("Unsupported gesture_pointer_event action: {}", other)),
+        }
+    })
+    .await
+    .map_err(|e| format!("Gesture pointer task failed: {}", e))?
+}
+
+/// Magnetic UIA target snap for webcam hover precision without GPU.
+#[tauri::command]
+pub async fn gesture_snap_cursor(radius: Option<i32>) -> Result<GestureSnapResult, String> {
+    if crate::safety::is_aborted() {
+        return Err("ABORTED: Emergency abort is active.".to_string());
+    }
+    let radius = radius.unwrap_or(28).clamp(8, 96);
+    tokio::task::spawn_blocking(move || -> Result<GestureSnapResult, String> {
+        let pt = get_cursor_pos_sync()?;
+        let elements = scan_foreground_uia_cached(80, false).unwrap_or_default();
+        let mut best: Option<(f64, i32, i32, String, String)> = None;
+        let max_dist_sq = (radius as f64) * (radius as f64);
+
+        for el in elements {
+            let r = &el.rect;
+            if r.w <= 2 || r.h <= 2 || r.w > 480 || r.h > 140 {
+                continue;
+            }
+            let ct = el.control_type.as_str();
+            let is_interactive = matches!(
+                ct,
+                "Button"
+                    | "MenuItem"
+                    | "TabItem"
+                    | "Hyperlink"
+                    | "CheckBox"
+                    | "RadioButton"
+                    | "ComboBox"
+                    | "ListItem"
+                    | "TreeItem"
+                    | "Edit"
+                    | "SplitButton"
+            );
+            if !is_interactive {
+                continue;
+            }
+            let cx = r.x + r.w / 2;
+            let cy = r.y + r.h / 2;
+            let ddx = (cx - pt.x) as f64;
+            let ddy = (cy - pt.y) as f64;
+            let dist_sq = ddx * ddx + ddy * ddy;
+            if dist_sq <= max_dist_sq {
+                if best.as_ref().map_or(true, |b| dist_sq < b.0) {
+                    best = Some((dist_sq, cx, cy, el.name.clone(), el.control_type.clone()));
+                }
+            }
+        }
+
+        if let Some((_, cx, cy, label, control_type)) = best {
+            let _guard = crate::safety::input_lock()
+                .lock()
+                .map_err(|_| "Input lock poisoned")?;
+            unsafe {
+                let _ = SetCursorPos(cx, cy);
+            }
+            Ok(GestureSnapResult {
+                snapped: true,
+                x: cx,
+                y: cy,
+                label: if label.is_empty() { None } else { Some(label) },
+                control_type: Some(control_type),
+            })
+        } else {
+            Ok(GestureSnapResult {
+                snapped: false,
+                x: pt.x,
+                y: pt.y,
+                label: None,
+                control_type: None,
+            })
+        }
+    })
+    .await
+    .map_err(|e| format!("Gesture snap task failed: {}", e))?
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

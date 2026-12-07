@@ -177,11 +177,15 @@
           <button type="button" class="holistic-tab-pill" id="holistic-mode-tab-btn" title="Holistic Visual Effects & Gesture Tracking">
             ✨ HOLISTIC
           </button>
+          <button type="button" class="holistic-tab-pill" id="holistic-pc-ctrl-tab-btn" title="Hands-Free PC Control (CPU-Optimized, Ctrl+Alt+G Pause)">
+            🖐️ PC CTRL
+          </button>
         </div>
 
         <!-- Real-Time Interactive Canvas Container with Live Camera Stream -->
         <div class="gesture-canvas-container holistic-canvas-container" id="holistic-canvas-container">
           <div class="holistic-viewport" id="holistic-viewport">
+            <div id="gesture-pc-ctrl-badge" style="display:none;position:absolute;top:8px;left:8px;z-index:12;padding:3px 8px;border-radius:4px;background:rgba(2,6,23,0.88);border:1px solid rgba(56,189,248,0.65);color:#38bdf8;font:600 10px 'JetBrains Mono',monospace;letter-spacing:0.06em;pointer-events:none;">PC CTRL: ARMED</div>
             <!-- Real Physical Webcam Video Feed -->
             <video id="holistic-webcam-video" class="holistic-webcam-video" autoplay playsinline muted></video>
             <!-- Real-Time MediaPipe Holistic Landmarker & Gesture Canvas -->

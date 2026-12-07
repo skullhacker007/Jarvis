@@ -11,6 +11,7 @@ import { JarvisTaskPlanner } from "./modules/planner.js";
 import { AgentVoiceRing } from "./modules/agentRing.js";
 import { AgentSwarmUI } from "./modules/agentSwarm.js";
 import { VoicePipelineController, VOICE_STATES } from "./modules/voicePipeline.js";
+import { GestureControlEngine } from "./modules/gestureControl.js";
 import { authFetch, escapeHtml, getTauriInvoke } from "./modules/tauriBridge.js";
 
 async function invoke(cmd, args = {}) {
@@ -1119,7 +1120,31 @@ const NaviHolisticGestureTracker = (() => {
   let animId = null;
   let isTracking = true;
   let isHolisticEffect = false; // Default OFF: standby screen on startup, 0% CPU/GPU overhead
+  let isPcControlMode = false; // CPU-optimized webcam PC control mode
   let currentMode = "combined"; // "holistic" | "gestures" | "combined"
+
+  const pcControlEngine = new GestureControlEngine({
+    invokeFn: (cmd, args) => invoke(cmd, args),
+    onStatusChange: (st) => {
+      const badge = document.getElementById("gesture-pc-ctrl-badge");
+      if (!badge) return;
+      if (!st.enabled) {
+        badge.style.display = "none";
+      } else {
+        badge.style.display = "block";
+        badge.textContent = `PC CTRL: ${st.label || st.state}`;
+        badge.style.borderColor = st.paused ? "rgba(245,158,11,0.8)" : "rgba(56,189,248,0.65)";
+        badge.style.color = st.paused ? "#fbbf24" : "#38bdf8";
+      }
+    }
+  });
+
+  window.addEventListener("keydown", (e) => {
+    if (!isPcControlMode) return;
+    if ((e.ctrlKey && e.altKey && e.key.toLowerCase() === "g") || e.key === "Escape") {
+      pcControlEngine.togglePause();
+    }
+  });
   let activeGestureKey = "victory";
   let currentZoom = 1;
   let zoomPills = [];
@@ -1225,6 +1250,11 @@ const NaviHolisticGestureTracker = (() => {
             const res = holisticLandmarker.detectForVideo(videoEl, timestampMs);
             if (res) {
               lastResult = res;
+              if (isPcControlMode) {
+                const handLm = (res.rightHandLandmarks && res.rightHandLandmarks[0]) ||
+                  (res.leftHandLandmarks && res.leftHandLandmarks[0]) || null;
+                pcControlEngine.processLandmarks(handLm, tCurrent, isMirrored);
+              }
             }
             latencyMs = performance.now() - t0;
           } catch (e) {
@@ -1831,6 +1861,16 @@ const NaviHolisticGestureTracker = (() => {
     }
   }
 
+  function setPcControlMode(state) {
+    isPcControlMode = Boolean(state);
+    pcControlEngine.setEnabled(isPcControlMode);
+    const badge = document.getElementById("gesture-pc-ctrl-badge");
+    if (badge) {
+      badge.style.display = isPcControlMode ? "block" : "none";
+      if (isPcControlMode) badge.textContent = "PC CTRL: ARMED (POINT TO MOVE)";
+    }
+  }
+
   function setHolisticEffect(state) {
     isHolisticEffect = Boolean(state);
     if (isHolisticEffect) {
@@ -2212,8 +2252,8 @@ const NaviHolisticGestureTracker = (() => {
     const drawingUtils = new DrawingUtils(ctx);
     let totalPoints = 0;
 
-    // Face Landmarks (468 points - exact colors from official Google sample)
-    if (result.faceLandmarks && result.faceLandmarks.length > 0) {
+    // Face Landmarks (468 points - skipped in PC Control mode to save CPU/iGPU)
+    if (!isPcControlMode && result.faceLandmarks && result.faceLandmarks.length > 0) {
       for (const landmarks of result.faceLandmarks) {
         totalPoints += landmarks.length;
         if (FL) {
@@ -2497,7 +2537,14 @@ const NaviHolisticGestureTracker = (() => {
 
                 try {
                   const res = holisticLandmarker.detectForVideo(videoEl, timestampMs);
-                  if (res) lastResult = res;
+                  if (res) {
+                    lastResult = res;
+                    if (isPcControlMode) {
+                      const handLm = (res.rightHandLandmarks && res.rightHandLandmarks[0]) ||
+                        (res.leftHandLandmarks && res.leftHandLandmarks[0]) || null;
+                      pcControlEngine.processLandmarks(handLm, tNow, isMirrored);
+                    }
+                  }
                   latencyMs = performance.now() - t0;
                 } catch (e) {
                   console.warn("[NAVI Holistic] detectForVideo warning:", e);
@@ -2731,6 +2778,9 @@ const NaviHolisticGestureTracker = (() => {
     setHolisticEffect,
     toggleHolisticEffect,
     isHolisticActive: () => isHolisticEffect,
+    setPcControlMode,
+    isPcControlActive: () => isPcControlMode,
+    togglePcControlPause: () => pcControlEngine.togglePause(),
     setZoom,
     getZoom: () => currentZoom,
     setGesture,
@@ -6268,6 +6318,71 @@ async function processDirective(prompt, shouldOpenInput = false, source = "text"
     return;
   }
 
+  // Fast-Path: Drawer List Highlight & Open ("open", "come down", "go up", "select 2")
+  if (
+    typeof AgentSwarmUI !== "undefined" &&
+    AgentSwarmUI.isDrawerOpen?.() &&
+    ["departments", "agents"].includes(AgentSwarmUI.getActiveCategory?.())
+  ) {
+    if (/^(?:please\s+)?(?:open(?:\s+(?:it|this|that|selected|highlighted))?|enter|click(?:\s+(?:it|this))?)[.!?]*$/i.test(clean)) {
+      const opened = AgentSwarmUI.openHighlighted();
+      if (opened?.item) {
+        const replyMsg = opened.type === "department"
+          ? `Opening ${opened.item.name} Department, sir.`
+          : `Opening ${opened.item.name}, sir.`;
+        showJarvisFeedback(replyMsg, "flow");
+        await speakResponse(replyMsg, { fastCommand: true });
+        return;
+      }
+    }
+    if (/^(?:please\s+)?(?:come\s+down|go\s+down|move\s+down|scroll\s+down|next(?:\s+one)?|down)[.!?]*$/i.test(clean)) {
+      const target = AgentSwarmUI.stepHighlight(1);
+      if (target) {
+        const replyMsg = `Highlighted ${target.name}, sir.`;
+        showJarvisFeedback(replyMsg, "flow");
+        await speakResponse(replyMsg, { fastCommand: true });
+        return;
+      }
+    }
+    if (/^(?:please\s+)?(?:go\s+up|come\s+up|move\s+up|scroll\s+up|previous(?:\s+one)?|prev|up)[.!?]*$/i.test(clean)) {
+      const target = AgentSwarmUI.stepHighlight(-1);
+      if (target) {
+        const replyMsg = `Highlighted ${target.name}, sir.`;
+        showJarvisFeedback(replyMsg, "flow");
+        await speakResponse(replyMsg, { fastCommand: true });
+        return;
+      }
+    }
+    const idxMatch = clean.match(
+      /^(?:please\s+)?(?:(?:select|highlight|choose|pick|go\s+to|number)\s+)?(?:number\s+|#)?(\d+|first|second|third|fourth|fifth|sixth|seventh|eighth|ninth|tenth|one|two|three|four|five|six|seven|eight|nine|ten|1st|2nd|3rd|\d+th)(?:\s+one)?[.!?]*$/i
+    );
+    if (idxMatch) {
+      const wordToNum = {
+        one: 1, first: 1, "1st": 1,
+        two: 2, second: 2, "2nd": 2,
+        three: 3, third: 3, "3rd": 3,
+        four: 4, fourth: 4,
+        five: 5, fifth: 5,
+        six: 6, sixth: 6,
+        seven: 7, seventh: 7,
+        eight: 8, eighth: 8,
+        nine: 9, ninth: 9,
+        ten: 10, tenth: 10,
+      };
+      const rawToken = idxMatch[1].toLowerCase();
+      const parsedNum = wordToNum[rawToken] || parseInt(rawToken, 10);
+      if (Number.isInteger(parsedNum) && parsedNum >= 1) {
+        const res = AgentSwarmUI.highlightByIndex(parsedNum);
+        const replyMsg = res.ok && res.item
+          ? `Highlighted ${res.item.name}, sir.`
+          : `There are only ${res.total} items in this list, sir.`;
+        showJarvisFeedback(replyMsg, res.ok ? "flow" : "error");
+        await speakResponse(replyMsg, { fastCommand: true });
+        return;
+      }
+    }
+  }
+
   // Fast-Path: Agent & Department Guard (never fall through to open_app or Playwright browser)
   const agentOrDeptMatch = clean.match(
     /^(?:please\s+)?(?:open|launch|start|run|show|go\s+to|switch\s+to|select|enter|view|click|tap)\s+(.+?)[.!?]*$/i
@@ -6276,6 +6391,14 @@ async function processDirective(prompt, shouldOpenInput = false, source = "text"
     const reqTarget = agentOrDeptMatch[1]
       .replace(/^(?:the|a|an)\s+/i, "")
       .trim();
+    if (/^departments?$/i.test(reqTarget)) {
+      if (currentJarvisMode !== "agent") setJarvisMode("agent");
+      AgentSwarmUI.openCategory("departments");
+      const replyMsg = "Opening Departments, sir.";
+      showJarvisFeedback(replyMsg, "flow");
+      await speakResponse(replyMsg, { fastCommand: true });
+      return;
+    }
     const matchedAgent = AgentSwarmUI.findAgent(reqTarget);
     if (matchedAgent) {
       if (currentJarvisMode !== "agent") setJarvisMode("agent");
@@ -7299,7 +7422,7 @@ async function processDirective(prompt, shouldOpenInput = false, source = "text"
     liveStreamActive = false;
     console.warn("Directive processing error:", err);
     showJarvisFeedback(`Directive error: ${err}`);
-    setSystemState(voicePipeline?.listening && !voiceMutedByUser ? "listening" : "idle");
+    setSystemState(voicePipeline?.isListening?.() && !voiceMutedByUser ? "listening" : "idle");
   }
 }
 
@@ -8038,6 +8161,7 @@ const NaviDesktopIntelligence = (() => {
     sysTabBtn = document.getElementById("holistic-sys-tab-btn");
     objTabBtn = document.getElementById("webcam-obj-toggle-btn");
     holisticTabBtn = document.getElementById("holistic-mode-tab-btn");
+    const pcCtrlTabBtn = document.getElementById("holistic-pc-ctrl-tab-btn");
     sysConsoleEl = document.getElementById("holistic-sys-console");
     sysStatusEl = document.getElementById("sys-console-status");
     sysOutputEl = document.getElementById("sys-console-output");
@@ -8048,6 +8172,10 @@ const NaviDesktopIntelligence = (() => {
 
     if (sysTabBtn) {
       sysTabBtn.addEventListener("click", () => {
+        if (pcCtrlTabBtn) pcCtrlTabBtn.classList.remove("active");
+        if (typeof NaviHolisticGestureTracker !== "undefined") {
+          NaviHolisticGestureTracker.setPcControlMode?.(false);
+        }
         openSysTab();
       });
     }
@@ -8057,7 +8185,9 @@ const NaviDesktopIntelligence = (() => {
         if (isSysTabOpen) closeSysTab();
         objTabBtn.classList.add("active");
         if (holisticTabBtn) holisticTabBtn.classList.remove("active");
+        if (pcCtrlTabBtn) pcCtrlTabBtn.classList.remove("active");
         if (typeof NaviHolisticGestureTracker !== "undefined") {
+          NaviHolisticGestureTracker.setPcControlMode?.(false);
           NaviHolisticGestureTracker.setHolisticEffect?.(false);
           NaviHolisticGestureTracker.toggleObjectDetection?.(true);
           if (!NaviHolisticGestureTracker.isWebcamRunning?.()) {
@@ -8072,9 +8202,28 @@ const NaviDesktopIntelligence = (() => {
         if (isSysTabOpen) closeSysTab();
         holisticTabBtn.classList.add("active");
         if (objTabBtn) objTabBtn.classList.remove("active");
+        if (pcCtrlTabBtn) pcCtrlTabBtn.classList.remove("active");
+        if (typeof NaviHolisticGestureTracker !== "undefined") {
+          NaviHolisticGestureTracker.setPcControlMode?.(false);
+          NaviHolisticGestureTracker.toggleObjectDetection?.(false);
+          NaviHolisticGestureTracker.setHolisticEffect?.(true);
+          if (!NaviHolisticGestureTracker.isWebcamRunning?.()) {
+            NaviHolisticGestureTracker.startWebcam?.();
+          }
+        }
+      });
+    }
+
+    if (pcCtrlTabBtn) {
+      pcCtrlTabBtn.addEventListener("click", () => {
+        if (isSysTabOpen) closeSysTab();
+        pcCtrlTabBtn.classList.add("active");
+        if (objTabBtn) objTabBtn.classList.remove("active");
+        if (holisticTabBtn) holisticTabBtn.classList.remove("active");
         if (typeof NaviHolisticGestureTracker !== "undefined") {
           NaviHolisticGestureTracker.toggleObjectDetection?.(false);
           NaviHolisticGestureTracker.setHolisticEffect?.(true);
+          NaviHolisticGestureTracker.setPcControlMode?.(true);
           if (!NaviHolisticGestureTracker.isWebcamRunning?.()) {
             NaviHolisticGestureTracker.startWebcam?.();
           }
