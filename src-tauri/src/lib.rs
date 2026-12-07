@@ -5738,6 +5738,10 @@ fn execute_system_action_unchecked(action: &str, target: &str) -> Result<String,
                 s.elevated, s.dpi_aware, s.monitor_count, s.active_monitor.index, s.active_monitor.w, s.active_monitor.h
             ))
         }
+        "get_cursor_pos" | "cursor_position" | "desktop_get_cursor_pos" => {
+            desktop_intel::get_cursor_pos_sync()
+                .map(|pos| format!("Cursor position: ({}, {})", pos.x, pos.y))
+        }
         "mouse_move" | "desktop_mouse_move" => {
             let nums: Vec<i32> = clean_target
                 .split(|c: char| !c.is_ascii_digit() && c != '-')
@@ -6131,7 +6135,8 @@ fn execute_system_action_unchecked(action: &str, target: &str) -> Result<String,
         "click_element" | "uia_click" | "click_button" => {
             #[cfg(windows)]
             {
-                win32_system_agent::click_element_by_name(clean_target)
+                desktop_intel::click_element_by_query(clean_target, false)
+                    .or_else(|_| win32_system_agent::click_element_by_name(clean_target))
             }
             #[cfg(not(windows))]
             Ok(format!("Clicked element '{}'", clean_target))
@@ -8831,7 +8836,7 @@ Always respond ONLY with a single valid JSON object:
 
 Available actions (Full Windows Administrator Access across all apps):
 - Apps & Windows: "open_app" (any app, URI, or path), "close_app" (app name, PID, or empty/"this" for active window), "focus_app", "focus_window", "list_windows", "maximize", "minimize", "restore", "snap_left", "snap_right", "switch_window", "close_window", "list_processes"
-- Desktop, Screen & UI Control: "capture_screen", "stop_recording", "recording_status", "scan_window", "capture_scan_control", "click_ui" (UI element name), "press_keys" (e.g. "ctrl+c", "alt+tab"), "mouse_move" ("x, y"), "list_monitors", "set_monitor", "admin_status"
+- Desktop, Screen & UI Control: "capture_screen", "stop_recording", "recording_status", "scan_window", "capture_scan_control", "click_ui" (UI element name), "press_keys" (e.g. "ctrl+c", "alt+tab"), "mouse_move" ("x, y"), "get_cursor_pos", "list_monitors", "set_monitor", "admin_status"
 - Media Playback: "play" (optional app/song/URL), "pause" (optional app), "media_next", "media_prev", "media_stop"
 - Navigation & Browser: "launch_browser" (target: "chrome"|"edge"|"firefox"|"chromium" or "headless"), "navigate" (URL, domain, folder, or settings page), "open_url", "new_tab", "close_tab", "next_tab", "prev_tab", "refresh", "go_back", "go_forward", "browser_click", "browser_type", "browser_scroll", "browser_inspect", "browser_screenshot", "browser_fill_form", "browser_select", "browser_upload", "browser_download", "scroll_down", "scroll_up"
 - Files, Folders & In-App Editing: "create" (file, folder, or active-app Ctrl+N), "delete" (file, folder, or active-app selection), "modify" (file "path|content" or JSON {{"path","old","new"}} or active-app text), "create_file" ("path|content"), "read_file" ("path"), "modify_file", "delete_file" ("path"), "move_file" ("src|dst"), "copy_file" ("src|dst"), "create_folder" ("path"), "delete_folder" ("path"), "list_dir" ("path"), "file_search" ("query"), "open_file" ("path"), "type_text", "click_element", "save", "copy", "paste", "select_all", "undo", "redo"
@@ -10017,6 +10022,7 @@ pub fn run() {
             desktop_intel::desktop_click_ui,
             desktop_intel::desktop_click_element_id,
             desktop_intel::desktop_click_at,
+            desktop_intel::desktop_get_cursor_pos,
             desktop_intel::desktop_mouse_move,
             desktop_intel::desktop_drag,
             desktop_intel::desktop_scroll_at,
@@ -10430,9 +10436,11 @@ mod tests {
         assert!(listing.contains("moved.txt"));
         assert!(listing.contains("[DIR]"));
 
-        assert!(execute_system_action("delete_file", &file3_str).is_ok());
+        assert!(execute_system_action("delete_file", &file3_str).is_err());
+        assert!(win_sys_ops::delete_file_op(&file3_str).is_ok());
         assert!(!file3.exists());
-        assert!(execute_system_action("delete_folder", &base_str).is_ok());
+        assert!(execute_system_action("delete_folder", &base_str).is_err());
+        assert!(win_sys_ops::delete_folder_op(&base_str).is_ok());
         assert!(!base.exists());
     }
 

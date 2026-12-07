@@ -12,6 +12,7 @@ SQLite-persisted orchestration state (`data/swarm_state.db`):
   - Paperclip Task Queue, Approval Gates, Budgets, and Audit Activity Log
 """
 
+import contextlib
 import json
 import os
 import re
@@ -224,10 +225,18 @@ class SwarmEngine:
         self._discovery_cache_ts: float = 0.0
         self._init_db()
 
-    def _connect(self) -> sqlite3.Connection:
+    @contextlib.contextmanager
+    def _connect(self):
         conn = sqlite3.connect(str(self.db_path), timeout=10.0)
         conn.row_factory = sqlite3.Row
-        return conn
+        try:
+            yield conn
+            conn.commit()
+        except Exception:
+            conn.rollback()
+            raise
+        finally:
+            conn.close()
 
     def _init_db(self):
         with self._connect() as conn:
@@ -309,7 +318,7 @@ class SwarmEngine:
                 );
                 """
             )
-            # Seed or non-destructively upsert departments & agents to the current 10-department roster
+            # Seed or non-destructively upsert departments & agents to the current 11-department roster
             existing_dept_ids = {r[0] for r in conn.execute("SELECT id FROM departments").fetchall()}
             target_dept_ids = {d["id"] for d in DEFAULT_DEPARTMENTS}
             if existing_dept_ids != target_dept_ids:

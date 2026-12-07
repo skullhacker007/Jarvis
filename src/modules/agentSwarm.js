@@ -825,9 +825,52 @@ export const AgentSwarmUI = (() => {
       drawerOpen = true;
       render();
     },
-    selectDepartment: (deptId) => {
+    findDepartment: (query) => {
+      const norm = String(query || "")
+        .toLowerCase()
+        .replace(/\b(?:department|dept)\b/g, "")
+        .replace(/\s+/g, " ")
+        .trim();
+      if (!norm) return null;
+      const aliasMap = { bizdev: "sales", "biz dev": "sales", cybersecurity: "security", ai: "ai_auto" };
+      const resolved = aliasMap[norm] || norm;
+      return (
+        state.departments.find((d) => d.id.toLowerCase() === resolved || d.name.toLowerCase() === resolved) ||
+        state.departments.find((d) => d.name.toLowerCase().includes(resolved) || (resolved.length >= 4 && resolved.includes(d.name.toLowerCase()))) ||
+        null
+      );
+    },
+    findAgent: (query) => {
+      const norm = String(query || "")
+        .toLowerCase()
+        .replace(/\b(?:sub-?agent|agent)\b/g, "")
+        .replace(/\b(?:tirupathi|thirupati|thirupathi|tripathi|tpty)\b/g, "tirupati")
+        .replace(/\s+/g, " ")
+        .trim();
+      if (!norm) return null;
+      return (
+        state.agents.find(
+          (a) =>
+            String(a.code || "").toLowerCase() === norm ||
+            String(a.id || "").toLowerCase() === norm ||
+            String(a.name || "").toLowerCase() === norm ||
+            String(a.modulePath || "").toLowerCase() === norm
+        ) ||
+        state.agents.find(
+          (a) =>
+            String(a.name || "").toLowerCase().includes(norm) ||
+            (norm.length >= 4 && norm.includes(String(a.name || "").toLowerCase()))
+        ) ||
+        null
+      );
+    },
+    selectDepartment: async (deptId) => {
+      if (state.departments.length === 0) {
+        await fetchLiveState(true);
+      }
+      const key = String(deptId || "").toLowerCase().trim();
       const target = state.departments.find(
-        (d) => d.id.toLowerCase() === String(deptId || "").toLowerCase()
+        (d) => d.id.toLowerCase() === key || d.name.toLowerCase() === key
       );
       if (!target) return false;
       selectedDeptId = target.id;
@@ -838,14 +881,29 @@ export const AgentSwarmUI = (() => {
       render();
       return true;
     },
-    selectAgent: (agentKey) => {
-      const key = String(agentKey || "").toLowerCase();
-      const target = state.agents.find(
-        (a) =>
-          String(a.code || "").toLowerCase() === key ||
-          String(a.id || "").toLowerCase() === key ||
-          String(a.name || "").toLowerCase() === key
-      );
+    selectAgent: async (agentKey) => {
+      if (state.agents.length === 0) {
+        await fetchLiveState(true);
+      }
+      const key = String(agentKey || "")
+        .toLowerCase()
+        .replace(/\b(?:sub-?agent|agent)\b/g, "")
+        .replace(/\b(?:tirupathi|thirupati|thirupathi|tripathi|tpty)\b/g, "tirupati")
+        .replace(/\s+/g, " ")
+        .trim();
+      const target =
+        state.agents.find(
+          (a) =>
+            String(a.code || "").toLowerCase() === key ||
+            String(a.id || "").toLowerCase() === key ||
+            String(a.name || "").toLowerCase() === key ||
+            String(a.modulePath || "").toLowerCase() === key
+        ) ||
+        state.agents.find(
+          (a) =>
+            String(a.name || "").toLowerCase().includes(key) ||
+            (key.length >= 4 && key.includes(String(a.name || "").toLowerCase()))
+        );
       if (!target) return false;
       selectedAgentId = target.id;
       selectedDeptId = target.deptId || null;

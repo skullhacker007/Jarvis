@@ -39,7 +39,7 @@ This document maps every runtime layer of **JARVIS** from the native Windows Tau
 
 ## 4. Core AI, Routing, Planning & Security Logic (Python)
 
-* **Unified AI Router & Dynamic Model Selector** (`core/llm_client.py`, `core/model_selector.py`) — HTTP/WS server on `http://127.0.0.1:5008` providing `/health`, `/probe`, `/models`, `/route_mode`, `/chat`, `/chat/stream`, `/memory/*`, and `/swarm/*`. Discovers and probes OpenAI-compatible provider catalogs (Groq, FreeModel, optional ExpLabs/CoArena) with automatic P1–P5 failover.
+* **Unified AI Router & Dynamic Model Selector** (`core/llm_client.py`, `core/model_selector.py`) — HTTP/WS server on `http://127.0.0.1:5008` providing `/health`, `/probe`, `/models`, `/route_mode`, `/chat`, `/chat/stream`, `/memory/*`, and `/swarm/*`. Discovers and probes OpenAI-compatible provider catalogs (Groq, Google, FreeModel, optional ExpLabs/CoArena) with automatic P1–P10 failover.
 * **Local-First Router** (`core/local_router.py`) — Routes LLM (Ollama), STT (Faster-Whisper), and TTS (Kokoro -> Piper) locally by default when `LOCAL_FIRST_MODE` is active, gating cloud fallback behind explicit flags.
 * **Speculative Preemptive Engine** (`core/speculative.py`) — Drafts responses on >350 ms interim speech pauses and promotes or discards prefixes to cut 200–450 ms from TTFA.
 * **Autonomous Task Planner** (`core/task_planner.py`) — Decomposes compound requests into dependency-sequenced steps with compensatory rollback on failure.

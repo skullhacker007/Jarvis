@@ -47,7 +47,7 @@ flowchart TD
 ```
 
 ### Dynamic Model Discovery and Selection
-The Python model selector discovers catalog IDs from configured OpenAI-compatible provider catalogs: Groq, FreeModel, and optional ExpLabs or CoArena when their API keys and base URLs are configured. It probes candidates, evaluates measured performance and task suitability, selects the highest-scoring available candidate, and retries the next candidate after failures. Model IDs are runtime data and do not determine ranking.
+The Python model selector discovers catalog IDs from configured OpenAI-compatible provider catalogs: Groq, Google, FreeModel, and optional ExpLabs or CoArena when their API keys and base URLs are configured. It probes candidates, evaluates measured performance and task suitability, selects the highest-scoring available candidate, and retries the next candidate after failures. Model IDs are runtime data and do not determine ranking.
 
 ---
 
@@ -130,7 +130,7 @@ The BizDev department has three specialized agents in [`agents/bizdev/`](file://
 | Model | Size / Context | Priority | Where & When Allotted | Purpose |
 | :--- | :--- | :--- | :--- | :--- |
 | **Live ranked P1** | **Dynamic** | **System + Agent** | Both modes and swarm agents | Automatically selected from measured speed, latency, availability, and quality. |
-| **Ranked P2-P5** | **Dynamic** | **Automatic fallback** | Both modes and swarm agents | Used in priority order when the primary fails or becomes unavailable. |
+| **Ranked P2-P10** | **Dynamic** | **Automatic fallback** | Both modes and swarm agents | Used in priority order when the primary fails or becomes unavailable. |
 
 ---
 

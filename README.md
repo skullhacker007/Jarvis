@@ -83,7 +83,7 @@ Jarvis/
 │   ├── llm_client.py               # Unified AI router HTTP/WS server (port 5008) & provider discovery
 │   ├── local_auth.py               # Per-session local HTTP/WS token authentication
 │   ├── local_router.py             # Local-first router (Ollama, Faster-Whisper, Kokoro -> Piper)
-│   ├── model_selector.py           # Dynamic runtime model probing & P1-P5 ranking
+│   ├── model_selector.py           # Dynamic runtime model probing & P1-P10 ranking
 │   ├── permissions.py              # Python-side tool & action permission checks
 │   ├── persona.py                  # Socratic debate & conversational persona
 │   ├── reliability.py              # Reliability & circuit-breaker helpers

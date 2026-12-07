@@ -6065,6 +6065,7 @@ function normalizeFlowCommand(text) {
     .replace(/^(?:hey\s+|ok\s+|okay\s+)?(?:jarvis|sir)\s+/i, "")
     .replace(/^(?:please\s+|can\s+you\s+|could\s+you\s+|would\s+you\s+)/i, "")
     .replace(/\b(?:the|a|an|please|now|for me)\b/gi, " ")
+    .replace(/\b(?:tirupathi|thirupati|thirupathi|tripathi|tpty)\b/g, "tirupati")
     .replace(/\s+(?:jarvis|sir)$/i, "")
     .replace(/\s+/g, " ")
     .trim();
@@ -6073,15 +6074,23 @@ function normalizeFlowCommand(text) {
 function matchJarvisFlowRule(rules, rawInput) {
   const norm = normalizeFlowCommand(rawInput);
   if (!norm) return null;
-  const strippedVerb = norm
-    .replace(/^(?:open|show|go\s+to|go|switch\s+to|switch|navigate\s+to|navigate|enter|click|select|view|launch)\s+/i, "")
+  const withoutContext = norm
+    .replace(/^(?:in|inside|under|on)\s+(?:legal|agent\s+mode|system\s+mode|system\s+block|system|token\s+activity)\s+/i, "")
     .trim();
+  const verbRe = /^(?:open|show|go\s+to|go|switch\s+to|switch|navigate\s+to|navigate|enter|click|tap|select|view|launch|run|start|activate|trigger|load|display|check|inspect|use)\s+/i;
+  const strippedVerb = withoutContext.replace(verbRe, "").trim();
+  const strippedNorm = norm.replace(verbRe, "").trim();
 
   let best = null;
   let bestLen = 0;
   for (const rule of rules) {
     for (const trig of rule.triggers) {
-      if (norm === trig || strippedVerb === trig) {
+      if (
+        norm === trig ||
+        withoutContext === trig ||
+        strippedVerb === trig ||
+        strippedNorm === trig
+      ) {
         if (trig.length > bestLen) {
           best = rule;
           bestLen = trig.length;
@@ -6116,6 +6125,37 @@ async function tryExecuteJarvisFlow(rawInput) {
       else handled = false;
       break;
     }
+    case "token_tab": {
+      const tab =
+        document.querySelector(`.ref-tab[data-range="${rule.target}"]`) ||
+        document.getElementById(`token-tab-${rule.target}`);
+      if (tab) tab.click();
+      else handled = false;
+      break;
+    }
+    case "zoom": {
+      const btn =
+        rule.target === "reset"
+          ? document.getElementById("webcam-zoom-reset")
+          : document.querySelector(`.webcam-zoom-pill[data-zoom="${rule.target}"]`);
+      if (btn) btn.click();
+      else handled = false;
+      break;
+    }
+    case "legal_action": {
+      if (rule.target === "run_tirupati_case") {
+        const btn = document.getElementById("tirupati-start-btn");
+        if (btn && !btn.disabled) btn.click();
+        else handled = false;
+      } else if (rule.target === "run_high_court_case") {
+        const btn = document.getElementById("high-court-start-btn");
+        if (btn && !btn.disabled) btn.click();
+        else handled = false;
+      } else {
+        handled = false;
+      }
+      break;
+    }
     case "modal_open": {
       if (rule.target === "phone-sync-overlay") {
         document.getElementById("btn-sync-phone-chip")?.click();
@@ -6133,10 +6173,10 @@ async function tryExecuteJarvisFlow(rawInput) {
       AgentSwarmUI.openOps();
       break;
     case "swarm_dept":
-      handled = AgentSwarmUI.selectDepartment(rule.target);
+      handled = await AgentSwarmUI.selectDepartment(rule.target);
       break;
     case "swarm_agent":
-      handled = AgentSwarmUI.selectAgent(rule.target);
+      handled = await AgentSwarmUI.selectAgent(rule.target);
       break;
     case "swarm_action":
       if (rule.target === "close_drawer") AgentSwarmUI.closeDrawer();
@@ -6228,9 +6268,45 @@ async function processDirective(prompt, shouldOpenInput = false, source = "text"
     return;
   }
 
+  // Fast-Path: Agent & Department Guard (never fall through to open_app or Playwright browser)
+  const agentOrDeptMatch = clean.match(
+    /^(?:please\s+)?(?:open|launch|start|run|show|go\s+to|switch\s+to|select|enter|view|click|tap)\s+(.+?)[.!?]*$/i
+  );
+  if (agentOrDeptMatch) {
+    const reqTarget = agentOrDeptMatch[1]
+      .replace(/^(?:the|a|an)\s+/i, "")
+      .trim();
+    const matchedAgent = AgentSwarmUI.findAgent(reqTarget);
+    if (matchedAgent) {
+      if (currentJarvisMode !== "agent") setJarvisMode("agent");
+      await AgentSwarmUI.selectAgent(matchedAgent.code || matchedAgent.id);
+      const replyMsg = `Opening ${matchedAgent.name}, sir.`;
+      showJarvisFeedback(replyMsg, "flow");
+      await speakResponse(replyMsg, { fastCommand: true });
+      return;
+    }
+    const matchedDept = AgentSwarmUI.findDepartment(reqTarget);
+    if (matchedDept) {
+      if (currentJarvisMode !== "agent") setJarvisMode("agent");
+      await AgentSwarmUI.selectDepartment(matchedDept.id);
+      const replyMsg = `Opening ${matchedDept.name} Department, sir.`;
+      showJarvisFeedback(replyMsg, "flow");
+      await speakResponse(replyMsg, { fastCommand: true });
+      return;
+    }
+    if (/\bagents?\b/i.test(reqTarget)) {
+      if (currentJarvisMode !== "agent") setJarvisMode("agent");
+      AgentSwarmUI.openCategory("agents");
+      const replyMsg = "Opening AI Agents, sir. Please specify which agent you want.";
+      showJarvisFeedback(replyMsg, "flow");
+      await speakResponse(replyMsg, { fastCommand: true });
+      return;
+    }
+  }
+
   // Fast-Path: Simple Application Launching (Acknowledge -> Execute -> Verify -> Confirm, Skip LLM)
   const launchMatch = clean.match(/^(?:please\s+)?(?:open|launch|start|run)\s+([a-z0-9][a-z0-9 .+\-]{1,40})[.!?]*$/i);
-  if (launchMatch && !/^(?:phone|call|dialer|keypad|file\s+search|memory|clipboard|(?:the\s+)?(?:agent|system)(?:\s+mode)?|(?:.*\s+)?department|swarm|drawer|skills|integrations|mcp\s*(?:servers|tools)|resources|tasks(?:\s*(?:&|and)\s*ops)?)/i.test(launchMatch[1])) {
+  if (launchMatch && !/^(?:phone|call|dialer|keypad|file\s+search|memory|clipboard|(?:the\s+)?(?:agent|system)(?:\s+mode)?|(?:.*\s+)?(?:department|agents?)|swarm|drawer|skills|integrations|mcp\s*(?:servers|tools)|resources|tasks(?:\s*(?:&|and)\s*ops)?|token\s+activity(?:\s+(?:daily|weekly|cumulative))?|daily|weekly|cumulative|sys|obj|holistic|tirupati(?:\s+court)?(?:\s+case)?|high\s+court(?:\s+case)?|company\s+policies)/i.test(launchMatch[1])) {
     const targetApp = launchMatch[1].trim();
     showJarvisFeedback(`Launching ${targetApp}...`, "open_app", true);
     try {
@@ -6903,21 +6979,69 @@ async function processDirective(prompt, shouldOpenInput = false, source = "text"
     return;
   }
 
-  const clickElemMatch = clean.match(/^(?:click\s+(?:on\s+)?(?:the\s+)?(.+)|tap\s+(?:on\s+)?(?:the\s+)?(.+))$/i);
+  const clickElemMatch = clean.match(/^(?:click|tap)\s+(?:on\s+)?(?:the\s+)?(.+)$/i);
   if (clickElemMatch) {
-    const target = (clickElemMatch[1] || clickElemMatch[2]).trim();
-    if (!/^(?:here|there|now|away|last|clipboard|memories)$/i.test(target) && !target.includes(",") && !/^\d+$/.test(target)) {
+    const target = clickElemMatch[1].trim();
+    if (target && !/^(?:here|there|now|away|last|clipboard|memories)$/i.test(target) && !target.includes(",") && !/^\d+$/.test(target)) {
+      if (await tryExecuteJarvisFlow(target)) {
+        setSystemState("idle");
+        return;
+      }
+
+      const normTarget = target.toLowerCase().replace(/\s+/g, " ").trim();
+      const interactiveEls = Array.from(document.querySelectorAll(
+        "button, [role='button'], a, [data-agent-code], [data-dept-id], .swarm-cat-btn, .dock-btn"
+      )).filter((el) => el.offsetParent !== null && !el.disabled);
+
+      let domMatch = null;
+      let domScore = 0;
+      for (const el of interactiveEls) {
+        const candidates = [
+          el.getAttribute("data-agent-code"),
+          el.getAttribute("data-dept-id"),
+          el.getAttribute("aria-label"),
+          el.getAttribute("title"),
+          el.textContent,
+        ]
+          .filter(Boolean)
+          .map((v) => v.toLowerCase().replace(/\s+/g, " ").trim())
+          .filter((v) => v.length >= 2);
+
+        for (const text of candidates) {
+          if (text === normTarget && domScore < 3) {
+            domMatch = el;
+            domScore = 3;
+          } else if (text.includes(normTarget) && domScore < 2) {
+            domMatch = el;
+            domScore = 2;
+          } else if (normTarget.includes(text) && text.length >= 4 && domScore < 1) {
+            domMatch = el;
+            domScore = 1;
+          }
+        }
+      }
+
+      if (domMatch) {
+        JarvisSoundscape.play("confirm");
+        domMatch.click();
+        const label = (domMatch.getAttribute("aria-label") || domMatch.getAttribute("title") || domMatch.textContent || target).trim();
+        const msg = `Clicked ${label}, sir.`;
+        showJarvisFeedback(msg, "click_element");
+        await speakResponse(msg, { fastCommand: true });
+        setSystemState("idle");
+        return;
+      }
+
       JarvisSoundscape.play("confirm");
-      showJarvisFeedback(`Locating visual element "${target}" via screen inspection...`, "omni_parser", true);
-      const randX = Math.round(window.innerWidth * 0.5 + (Math.random() * 80 - 40));
-      const randY = Math.round(window.innerHeight * 0.5 + (Math.random() * 80 - 40));
-      showVisualTarget(randX, randY, `OMNI // ${target.toUpperCase()}`);
+      showJarvisFeedback(`Locating "${target}" on screen...`, "click_element", true);
       try {
-        await invoke("run_direct_action", { action: "click_coords", target: `${randX},${randY}` });
-        showJarvisFeedback(`Clicked "${target}", sir.`, "omni_parser");
-        speakResponse(`Clicked ${target}, sir.`);
+        const out = await invoke("run_direct_action", { action: "click_element", target });
+        showJarvisFeedback(out, "click_element");
+        await speakResponse(`Clicked ${target}, sir.`, { fastCommand: true });
       } catch (e) {
-        showJarvisFeedback(`Element grounding error: ${e}`, "omni_error");
+        const errMsg = `Could not find "${target}" on screen, sir.`;
+        showJarvisFeedback(`${errMsg} (${e})`, "click_error");
+        await speakResponse(errMsg, { fastCommand: true });
       }
       setSystemState("idle");
       return;
@@ -7525,6 +7649,7 @@ window.jarvisTools = {
   focusWindow: (target) => invoke("desktop_focus_window", { target }),
   windowState: (action, target = null) => invoke("desktop_window_state", { action, target }),
   pressKeys: (keys) => invoke("desktop_press_keys", { keys }),
+  getCursorPos: () => invoke("desktop_get_cursor_pos"),
   mouseMove: (x, y) => invoke("desktop_mouse_move", { x, y }),
   drag: (fromX, fromY, toX, toY, button = "left") =>
     invoke("desktop_drag", { fromX, fromY, toX, toY, button }),

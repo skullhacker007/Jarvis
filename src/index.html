@@ -39,7 +39,7 @@
 
       <!-- AGENT MODE STAGE: JARVIS VOICE ASSISTANT RING + SWARM ORBITAL UI -->
       <div class="agent-mode-stage" id="agent-mode-stage" aria-hidden="true">
-        <!-- Radial Swarm Topology Container (8 Departments, 32 AI Agents, 100 Skills, 20 Integrations, 10 MCP Servers, 50 MCP Tools, 174 Resources) -->
+        <!-- Radial Swarm Topology Container (11 Departments, 33 AI Agents, Live Skills, Integrations, MCP Servers & Tools, Resources) -->
         <div class="agent-swarm-hud" id="agent-swarm-hud"></div>
 
         <div class="agent-voice-core" id="agent-voice-core" data-state="idle">
@@ -159,8 +159,8 @@
           <div class="holistic-controls-group">
             <!-- Zoom Controls: 1X, 2X, RESET (Right Side) -->
             <div class="holistic-mode-selector webcam-zoom-selector" id="webcam-zoom-selector">
-              <button type="button" class="holistic-mode-pill webcam-zoom-pill active" data-zoom="1" title="1x Standard View">1X</button>
-              <button type="button" class="holistic-mode-pill webcam-zoom-pill" data-zoom="2" title="2x Zoom">2X</button>
+              <button type="button" class="holistic-mode-pill webcam-zoom-pill active" id="webcam-zoom-1x" data-zoom="1" title="1x Standard View">1X</button>
+              <button type="button" class="holistic-mode-pill webcam-zoom-pill" id="webcam-zoom-2x" data-zoom="2" title="2x Zoom">2X</button>
               <button type="button" class="holistic-mode-pill webcam-zoom-pill webcam-reset-pill" id="webcam-zoom-reset" title="Reset Zoom to 1X">RESET</button>
             </div>
           </div>
@@ -315,9 +315,9 @@
               <span class="gadget-sub-pill" id="ref-token-badge" style="font-size:9px;padding:1px 6px;">0 TOKENS</span>
             </div>
             <div class="ref-token-tabs">
-              <span class="ref-tab" data-range="daily">Daily</span>
-              <span class="ref-tab" data-range="weekly">Weekly</span>
-              <span class="ref-tab active" data-range="cumulative">Cumulative</span>
+              <span class="ref-tab" id="token-tab-daily" data-range="daily" role="button" tabindex="0">Daily</span>
+              <span class="ref-tab" id="token-tab-weekly" data-range="weekly" role="button" tabindex="0">Weekly</span>
+              <span class="ref-tab active" id="token-tab-cumulative" data-range="cumulative" role="button" tabindex="0">Cumulative</span>
             </div>
           </div>
 

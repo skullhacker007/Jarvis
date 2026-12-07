@@ -71,7 +71,7 @@ use windows::Win32::UI::Shell::{
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     DispatchMessageW, EVENT_OBJECT_FOCUS, EVENT_SYSTEM_FOREGROUND, EnumWindows, GetClassNameW,
-    GetForegroundWindow, GetSystemMetrics, GetWindowRect, GetWindowTextW,
+    GetCursorPos, GetForegroundWindow, GetSystemMetrics, GetWindowRect, GetWindowTextW,
     GetWindowThreadProcessId, IsIconic, IsWindowVisible, IsZoomed, MSG, PM_REMOVE, PeekMessageW,
     PostMessageW, SM_CXSCREEN, SM_CYSCREEN, SW_MAXIMIZE, SW_MINIMIZE, SW_RESTORE, SW_SHOWNORMAL,
     SetCursorPos, SetForegroundWindow, SetWindowDisplayAffinity, ShowWindow, TranslateMessage,
@@ -96,6 +96,12 @@ pub struct ScreenRect {
     pub y: i32,
     pub w: i32,
     pub h: i32,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CursorPosition {
+    pub x: i32,
+    pub y: i32,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -1484,6 +1490,15 @@ pub fn click_element_by_query(query: &str, double_click: bool) -> Result<String,
         }
     }
 
+    // Fallback to Windows Native OCR on the active screen when UIA does not expose the target.
+    if matched.is_none() {
+        if let Ok((_, ocr_els)) = run_native_ocr_on_screen() {
+            if let Some(found) = find_best_matching_element(&ocr_els, query) {
+                matched = Some(found);
+            }
+        }
+    }
+
     if let Some(el) = matched {
         let cx = el.rect.x + el.rect.w / 2;
         let cy = el.rect.y + el.rect.h / 2;
@@ -1651,6 +1666,7 @@ fn capture_screen_bgra() -> Result<(Vec<u8>, i32, i32), String> {
 }
 
 pub fn run_native_ocr_on_screen() -> Result<(String, Vec<DesktopElement>), String> {
+    let (_, mon) = get_selected_monitor();
     let (bgra, w, h) = capture_screen_bgra()?;
 
     let engine = OcrEngine::TryCreateFromUserProfileLanguages()
@@ -1711,8 +1727,8 @@ pub fn run_native_ocr_on_screen() -> Result<(String, Vec<DesktopElement>), Strin
                         control_type: "OCRText".to_string(),
                         source: "ocr".to_string(),
                         rect: ScreenRect {
-                            x: min_x,
-                            y: min_y,
+                            x: mon.x + min_x,
+                            y: mon.y + min_y,
                             w: max_x - min_x,
                             h: max_y - min_y,
                         },
@@ -3360,6 +3376,20 @@ pub async fn desktop_press_keys(app: tauri::AppHandle, keys: String) -> Result<S
     })
     .await
     .map_err(|e| format!("Key press task failed: {}", e))?
+}
+
+pub fn get_cursor_pos_sync() -> Result<CursorPosition, String> {
+    ensure_dpi_awareness();
+    let mut pt = POINT::default();
+    unsafe { GetCursorPos(&mut pt) }.map_err(|e| format!("GetCursorPos failed: {}", e))?;
+    Ok(CursorPosition { x: pt.x, y: pt.y })
+}
+
+#[tauri::command]
+pub async fn desktop_get_cursor_pos() -> Result<CursorPosition, String> {
+    tokio::task::spawn_blocking(get_cursor_pos_sync)
+        .await
+        .map_err(|e| format!("Cursor position query failed: {}", e))?
 }
 
 pub fn move_mouse_sync(x: i32, y: i32) -> Result<String, String> {

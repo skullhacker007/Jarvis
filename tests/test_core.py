@@ -46,6 +46,7 @@ class TestCoreModules(unittest.TestCase):
     def test_model_selector_omits_unconfigured_providers(self):
         with patch.object(Config, "GROQ_API_KEY", ""), \
                 patch.object(Config, "GROQ_BASE_URL", "https://api.groq.com/openai/v1"), \
+                patch.object(Config, "GOOGLE_API_KEY", ""), \
                 patch.object(Config, "FREEMODEL_API_KEY", ""), \
                 patch.object(Config, "EXPLABS_API_KEY", ""), \
                 patch.object(Config, "COARENA_API_KEY", ""):
@@ -53,6 +54,7 @@ class TestCoreModules(unittest.TestCase):
 
         with patch.object(Config, "GROQ_API_KEY", "configured-key"), \
                 patch.object(Config, "GROQ_BASE_URL", "https://api.groq.com/openai/v1"), \
+                patch.object(Config, "GOOGLE_API_KEY", ""), \
                 patch.object(Config, "FREEMODEL_API_KEY", ""), \
                 patch.object(Config, "EXPLABS_API_KEY", ""), \
                 patch.object(Config, "COARENA_API_KEY", ""):
@@ -62,6 +64,7 @@ class TestCoreModules(unittest.TestCase):
 
     def test_model_selector_includes_configured_free_model_catalogs(self):
         with patch.object(Config, "GROQ_API_KEY", ""), \
+                patch.object(Config, "GOOGLE_API_KEY", ""), \
                 patch.object(Config, "FREEMODEL_API_KEY", "freemodel-key"), \
                 patch.object(Config, "FREEMODEL_BASE_URL", "https://freemodel.in/v1"), \
                 patch.object(Config, "EXPLABS_API_KEY", "explabs-key"), \
@@ -83,7 +86,7 @@ class TestCoreModules(unittest.TestCase):
             ],
         )
 
-    def test_ranked_models_returns_at_most_five_by_default(self):
+    def test_ranked_models_returns_at_most_ten_by_default_and_respects_limit(self):
         selector = DynamicModelSelector()
         selector._catalog = [
             ModelCandidate(
@@ -93,15 +96,18 @@ class TestCoreModules(unittest.TestCase):
                 base_url="",
                 api_key="",
             )
-            for index in range(7)
+            for index in range(12)
         ]
         selector._benchmarked_at = time.monotonic()
 
         models = asyncio.run(selector.ranked_models())
-
-        self.assertEqual(len(models), 5)
-        self.assertEqual([model["priority"] for model in models], [1, 2, 3, 4, 5])
+        self.assertEqual(len(models), 10)
+        self.assertEqual([model["priority"] for model in models], list(range(1, 11)))
         self.assertTrue(models[0]["is_active"])
+
+        top_five = asyncio.run(selector.ranked_models(limit=5))
+        self.assertEqual(len(top_five), 5)
+        self.assertEqual([model["priority"] for model in top_five], [1, 2, 3, 4, 5])
 
     def test_swarm_integrations_reflect_configured_model_providers(self):
         with tempfile.TemporaryDirectory() as root:
