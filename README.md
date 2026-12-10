@@ -1,60 +1,85 @@
 # JARVIS
 
 [![Tauri v2](https://img.shields.io/badge/Tauri-v2.0-blue.svg)](https://tauri.app/)
-[![Rust](https://img.shields.io/badge/Rust-1.80+-orange.svg)](https://www.rust-lang.org/)
+[![Rust](https://img.shields.io/badge/Rust-Edition%202024-orange.svg)](https://www.rust-lang.org/)
 [![Kokoro-82M](https://img.shields.io/badge/TTS-Kokoro--82M%20ONNX-FF6F00.svg)](https://github.com/hexgrad/kokoro)
 [![Windows](https://img.shields.io/badge/OS-Windows%2011%20%2F%2010-0078D6.svg)](https://microsoft.com/windows)
 
-**JARVIS** (Just A Rather Very Intelligent System) is an autonomous, real-time AI desktop assistant for Windows. Its Tauri v2 and Rust application routes AI requests through one centralized Python selector, which discovers models from providers configured in `.env.local` and ranks them using live availability, measured performance, capability, context, and task requirements. It also includes local SQLite memory, Pipecat voice streaming, Faster-Whisper/Web Speech STT, Kokoro-82M/Piper TTS, speaker verification, AEC3 audio enhancement, MediaPipe vision/gesture control, and Playwright browser automation.
+**JARVIS** (Just A Rather Very Intelligent System) is an autonomous, real-time AI desktop assistant for Windows. Built on a **Tauri v2 + Rust** native shell, a **WebView2 holographic HUD**, and a **Python AI/Voice/Memory backend**, it discovers and ranks AI models dynamically from configured provider catalogs, runs full-duplex local neural voice pipelines, persists long-term SQLite memory and knowledge graphs, and automates desktop UIs, browsers, and domain workflows.
 
 ---
 
-## ⚡ 1. Finalized Component Matrix
+## ⚡ 1. Component & Technology Matrix
 
-| Component | Primary (Local / Active) | Fallback (Failover) | Technical Role |
+| Component | Primary (Local / Active) | Fallback (Failover) | Technical Role & Stack |
 | :--- | :--- | :--- | :--- |
-| **Real-Time Voice Pipeline** | **Voice Mode Router + Pipecat + Kokoro** (`voice/mode_router.py`, `voice/pipecat_voice_agent.py`, `src/modules/voicePipeline.js`) | Local Audio Loop | Manages full-duplex audio streams, Silero VAD, `openWakeWord` (`hey_jarvis`), barge-in, and deterministic command/discussion turn handling. |
-| **Audio Enhancement** | **WebRTC AEC3 (`pyaec`)** (`voice/audio_enhancer.py`) | Direct PCM Pass-Through | Acoustic echo cancellation on 16 kHz mono PCM. |
-| **Speaker Verification** | **ECAPA-TDNN** (`voice/ecapa_verifier.py`) | Open Access (Unenrolled) | 192-d SpeechBrain speaker embeddings with anti-spoofing liveness checks. |
-| **Speech-to-Text (STT)** | **Faster-Whisper** (Local) | **Web Speech API** (Browser) | Local offline & browser transcription. |
-| **Text-to-Speech (TTS)** | **Kokoro-82M ONNX (`kokoro-v0_19.onnx`)** | **Piper ONNX (`en_GB-alan-medium.onnx`) + Windows SAPI5** | Studio-quality local neural synthesis (`kokoro_onnx` -> `piper` -> `pyttsx3`). |
-| **Core LLM** | Configured Cloud Catalogs (Groq, Google, FreeModel) | Other available configured providers | Models are discovered and evaluated at runtime; no model ID is pinned in code. |
-| **Database & Vectors** | Local SQLite / FTS5 + 128-d Hash Embeddings | Local JSONL buffer | Local memory and document retrieval. |
-| **Long-Term Memory** | Central Memory Manager *(SQLite)* | Local JSONL Write-Ahead Log | Stores facts, preferences, conversations, and confirmed actions locally. |
-| **RAG & Citations** | **Hybrid RAG Engine** (`memory/rag_engine.py`, `memory/knowledge_graph.py`) | Local Document Cache | BM25/TF-IDF reranking + 1-hop Knowledge Graph expansion with strict citations. |
-| **Live Web Research** | **Tavily Search API** (`tools/web_search.py`) | DuckDuckGo | Real-time news and factual validation with cited URLs and TTL caching. |
-| **Browser Automation** | **Playwright Controller** (`tools/playwright_browser.py`) | Default System Browser | Persistent Chromium automation via local HTTP control on port `5006`. |
-| **Telemetry & Metrics** | **Custom Pipeline Profiler** (`core/telemetry.py`) | Built-in | Tracks live Time-To-First-Audio (TTFA) and probes local service health. |
-| **Security & Secrets** | **Windows DPAPI Vault** (`crypt32.dll`) | `.env.local` / `.env` | Hardware-bound credential encryption at rest without plaintext secrets. |
+| **Desktop Shell & Native Runtime** | **Tauri v2 + Rust (Edition 2024)** (`src-tauri/src/*.rs`) | — | Win32 APIs, `windows` 0.58, `webview2-com`, `sysinfo`, `rusqlite`, `handy-keys`, kernel Job Objects. |
+| **Desktop Intel & Safety** | **WGC + Win32 UIA + Native OCR** (`desktop_intel.rs`, `win_control.rs`, `safety.rs`, `control_bus.rs`) | GDI Screen Capture | Multi-monitor capture, coordinate-free UIA targeting, `Media_Ocr`, `jarvis.<domain>.<action>` control bus, emergency abort, and delete/format guards. |
+| **Frontend Holographic HUD** | **HTML5 / CSS3 / ES Modules** (`src/index.html`, `src/main.js`, `src/modules/*.js`) | — | Dual System/Agent Mode HUD, Web Audio soundscape, drag-and-drop center dock, and modal workflows. |
+| **On-Device Vision & Gestures** | **MediaPipe Tasks Vision WASM/WebGL** (`@mediapipe/tasks-vision`, `src/modules/gestureControl.js`) | — | `efficientdet_lite0.tflite`, `efficientnet_lite0.tflite`, `holistic_landmarker.task` + One-Euro Filter & clutch/hysteresis state machine. |
+| **Real-Time Voice Pipeline** | **Voice Mode Router + Pipecat + Silero VAD + openWakeWord** (`voice/mode_router.py`, `voice/pipecat_voice_agent.py`, `src/modules/voicePipeline.js`) | Local Audio Loop | Full-duplex 16 kHz audio, `hey_jarvis` wake word (80 ms frames), Silero VAD (32 ms frames), barge-in, and deterministic command/discussion routing. |
+| **Audio Enhancement** | **WebRTC AEC3 (`pyaec`)** (`voice/audio_enhancer.py`) | Direct PCM Pass-Through | Acoustic echo cancellation & RNNoise enhancement on 16 kHz mono PCM. |
+| **Speaker Verification** | **SpeechBrain ECAPA-TDNN** (`voice/ecapa_verifier.py`) | Open Access (Unenrolled) | 192-d speaker embeddings with anti-spoofing liveness checks. |
+| **Speech-to-Text (STT)** | **Faster-Whisper / Moonshine** (Local) | **Web Speech API** (Browser) | Local offline & browser transcription via `:5008` WebSocket & frontend pipeline. |
+| **Text-to-Speech (TTS)** | **Kokoro-82M ONNX** (`models/kokoro/kokoro-v0_19.onnx` on `:5000`) | **Piper ONNX** (`en_GB-alan-medium.onnx`) + **Windows SAPI5** | Studio-quality local neural synthesis (`kokoro_onnx` -> `piper` -> `pyttsx3`). |
+| **Core LLM Router** | **Dynamic Provider Discovery** (`core/model_selector.py`, `core/llm_client.py` on `:5008`) | Next ranked provider (`GROQ` -> `GOOGLE` -> `FREEMODEL`) | Runtime catalog discovery, latency/capability probing, sliding-window compression, and prompt-injection sanitization. |
+| **Long-Term Memory & Vectors** | **Central SQLite + FTS5 + 128-d Hash Embeddings** (`memory/memory_manager.py`, `data/jarvis_memory.db`) | JSONL Write-Ahead Log (`memory/sync_queue.py`) | 5-store local persistence for facts, preferences, conversations, and confirmed actions. |
+| **RAG & Knowledge Graph** | **Hybrid RAG + Graphify AST** (`memory/rag_engine.py`, `memory/knowledge_graph.py`, `graphify-out/`) | Local Document Cache | BM25/TF-IDF reranking + 1-hop entity graph & Tree-sitter codebase graph queries. |
+| **Live Web Research** | **Tavily Search API** (`tools/web_search.py`) | DuckDuckGo | Real-time research with cited URLs, webpage extraction, and TTL caching. |
+| **Browser Automation** | **Playwright Chromium Controller** (`tools/playwright_browser.py` on `:5006`) | Default System Browser | Persistent Chromium automation with emergency stop & download support. |
+| **Multi-Agent Swarm & Domain Agents** | **Swarm Engine** (`core/swarm_engine.py`, `data/swarm_state.db`, `agents/`) | — | 11 departments, 33 agents, approval gates, plus Legal (`LEG-01`–`03`) & BizDev (`BIZ-01`–`03`) agents. |
+| **Telemetry & Security** | **Pipeline Profiler + Windows DPAPI Vault** (`core/telemetry.py`, `core/local_auth.py`, `crypt32.dll`) | `.env.local` / `.env` | Live TTFA/hardware profiling, per-session `:5008` token auth, and hardware-bound credential encryption (`data/vault.enc`). |
 
 ---
 
-## 🧠 2. Core Architectural Pillars
+## 🖥️ 2. HUD Pages, Panels & Overlays (`src/index.html`)
 
-### 1. Dynamic Model Selection
-Configured provider catalogs are discovered at runtime. Candidates are probed and evaluated using availability, measured latency and throughput, provider capability metadata, context requirements, and task requirements. Failed candidates are skipped in favor of the next suitable discovered candidate. No model ID is used as a selection preference.
-* **Dynamic Temporal & Weather Context**: `TemporalContext` (`core/context.py`) dynamically reads the host's live system timezone and CPU/RAM metrics, while the HUD weather engine (`src/main.js`) resolves coordinates dynamically via IP geolocation (`ipapi.co` / `ipwho.is`) and fetches live Open-Meteo telemetry without hardcoded locations or fabricated offline estimates.
+The WebView2 HUD is organized into two primary modes, persistent telemetry decks, and interactive modals:
+
+* **Top-Center Mode Switcher**: Toggles between **System Mode** (Blue holographic theme) and **Agent Mode** (Red orbital theme).
+* **System Mode Stage (`#ironman-stage-container`)**: 16:9 Arc Reactor centerpiece with rotating rotor, 10 copper coils, plasma core, holographic projection, invisible center drop-zone, and **Expanded Center Panel Dock (`#center-panel-dock`)** for dragging any side panel into focus.
+* **Agent Mode Stage (`#agent-mode-stage`)**: Voice Assistant Ring (`agentRing.js`) + **Radial Swarm Topology (`#agent-swarm-hud`, `agentSwarm.js`)** visualizing all 11 departments, 33 AI agents, live skills, integrations, MCP servers/tools, and workspace resources.
+* **Left Master Deck**:
+  * **Date/Time & Weather HUD**: Live host timezone (`core/context.py`) + dynamic IP geolocation (`ipapi.co` / `ipwho.is` / `get.geojs.io`) and Open-Meteo weather.
+  * **Holistic Biometric Sensor Panel (`#holistic-gesture-panel`)**: 3-tab viewport (`SYS` Windows PowerShell Console, `OBJ` MediaPipe object detection/classification, `HOLISTIC` MediaPipe Holistic Landmarker & webcam gesture PC control) with `1X` / `2X` / `RESET` zoom and `ON`/`OFF` toggle.
+  * **Hardware Telemetry Cluster**: Live CPU, RAM, Network I/O, and GPU gauges (`telemetry.js` + `sysinfo`).
+* **Right Side Deck**:
+  * **Neural Network Canvas & AI Telemetry Grid**: Live model activity and architecture metrics.
+  * **Token Activity Panel**: 8×32 (256-slot) live token matrix with `Cumulative` / `Daily` / `Weekly` tabs and 4-column KV & decoding telemetry.
+  * **Available AI Models & Auto-Failover Roster**: Live ranked P1–P10 model list with latency and status.
+* **Floating Visor Input Pill & App Dock**: Compact STT mic / text command bar (`#visor-command-form`) + bottom launchers for **Phone** (Wi-Fi ADB), **Mail** (Outlook), **Message** (WhatsApp), **Music** (Spotify), and **Unified Globe** (Web Search, Screen Vision, System Actions).
+* **Modals & Overlays**:
+  * **Holographic Phone Dialer (`#phone-dialer-overlay`)** & **Universal Phone Uplink / QR Sync (`#phone-sync-overlay`)**
+  * **Smart AI Clipboard History (`#clipboard-history-modal`)**
+  * **Persistent Vector Memory (`#memory-history-modal`)**
+  * **Semantic Local File Search (`#file-search-modal`)**
+  * **P2P Local AirDrop Dropzone** & **Visual Element Grounding Reticle**
+  * **HUD Notification Toasts (`#hud-toast-container`)** & **Legal Court Workflow Tables** (`TptyCourtTableUI`, `HighCourtTableUI` in `src/modules/tirupatiWorkflow.js`)
+
+---
+
+## 🧠 3. Core Architectural Pillars
+
+### 1. Dynamic Model Selection & Temporal Context
+Configured provider catalogs (`GROQ`, `GOOGLE`, `FREEMODEL`) are discovered at runtime by `core/model_selector.py`. Candidates are probed and evaluated using availability, measured latency/throughput, capability metadata, and task fit—no model ID is pinned in code. `TemporalContext` (`core/context.py`) injects live host timezone and hardware metrics on every turn.
 
 ### 2. Real-Time Voice Engine, Audio Enhancement & ECAPA-TDNN
-* **Unified Anti-Collision Voice Arbiter**: Prevents overlapping responses by wrapping speech synthesis in a Promise-based lock (`processDirective`), ensuring single-voice natural flow.
-* **Background System Audio Ducking**: Automatically pauses or ducks other PC audio sessions via `set_system_ducking` when listening or speaking.
-* **Acoustic Echo Cancellation & Voiceprint Verification**: `AudioEnhancer` (`voice/audio_enhancer.py`) cancels far-end TTS playback echoes, while `EcapaSpeakerVerifier` (`voice/ecapa_verifier.py`) authenticates sensitive commands using 192-d speaker embeddings.
-* **Kokoro-82M Local Neural Voice**: Local ONNX neural TTS service (`scripts/neural_tts_service.py`) running on `localhost:5000` with `voice/tts_piper.py` fallback.
+* **Anti-Collision Arbiter & Ducking**: Promise-locked `processDirective` (`src/main.js`) prevents overlapping speech, `stopAllSpokenAudio()` enables instant barge-in, and `set_system_ducking` ducks background PC audio during listening/speaking.
+* **Acoustic Echo Cancellation & Speaker ID**: `AudioEnhancer` (`voice/audio_enhancer.py`) cancels far-end TTS playback echoes via `pyaec`, while `EcapaSpeakerVerifier` (`voice/ecapa_verifier.py`) authenticates sensitive commands with 192-d SpeechBrain embeddings.
+* **Local Neural TTS & STT**: Kokoro-82M (`scripts/neural_tts_service.py` on `:5000`) with Piper ONNX (`voice/tts_piper.py`) and Windows SAPI5 fallback; Faster-Whisper / Moonshine / Web Speech API for STT.
 
-### 3. Windows DPAPI Key Vault & Kernel Process Lifecycle
-* **Windows Credential Manager / DPAPI**: Directly interfaces with `crypt32.dll` (`CryptProtectData` & `CryptUnprotectData`) to encrypt API keys at rest in `data/vault.enc`.
-* **Kernel Job Object Binding**: Binds all child worker processes (`neural_tts_service.py`, `playwright_browser.py`, `llm_client.py`) to Windows kernel Job Objects with `JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE`, ensuring zero orphan processes on exit.
-* **Dynamic Permission Policies**: `src-tauri/src/permissions.rs` enforces configurable `Allow` / `Ask` / `Deny` rules across system actions.
+### 3. Windows DPAPI Vault, Safety Guards & Kernel Process Lifecycle
+* **DPAPI Key Vault**: Interfaces with `crypt32.dll` (`CryptProtectData` / `CryptUnprotectData`) to encrypt secrets at rest in `data/vault.enc`.
+* **Kernel Job Object Binding**: Binds child workers (`neural_tts_service.py`, `playwright_browser.py`, `llm_client.py`) to Windows kernel Job Objects (`JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE`) for zero orphan processes on exit.
+* **Safety & Permissions**: `src-tauri/src/safety.rs` permanently blocks destructive delete/format/memory-clear commands and obfuscated shell payloads, while `permissions.rs` enforces `Allow` / `Ask` / `Deny` rules.
 
-### 4. Local Long-Term Memory & Optional RAG
-* **SQLite Memory Manager**: Stores user preferences, conversations, project context, and confirmed actions locally.
-* **Local Document Retrieval**: Uses local document indexing and citation data; optional integrations remain inactive unless configured.
+### 4. Local Long-Term Memory, Hybrid RAG & Knowledge Graph
+* **SQLite Memory Manager (`memory/memory_manager.py`)**: 5-store SQLite database (`data/jarvis_memory.db`) with FTS5 full-text search and 128-d hash embeddings, backed by a JSONL write-ahead log (`memory/sync_queue.py`).
+* **Hybrid RAG & Graphify**: `memory/rag_engine.py` and `memory/knowledge_graph.py` combine BM25/TF-IDF reranking with 1-hop entity expansion and `graphify-out/graph.json` codebase queries.
 
-### 5. Desktop Intelligence, WGC Capture, Gesture Control & Holographic HUD
-* **Desktop Intelligence (`src-tauri/src/desktop_intel.rs`)**: Multi-monitor enumeration, Windows Graphics Capture (WGC) with GDI fallback, Win32 UI Automation (`EnumChildWindows`), and Windows Native OCR.
-* **Dynamic Phone Sync Radar & Directory**: Discovers Android devices dynamically via USB ADB and mDNS (`_adb._tcp`, `_adb-tls-connect._tcp`) without static IPs or embedded device configs, paired with a user-managed `data/telephone_directory.json`.
-* **Hardware Telemetry & Token Activity Matrix**: Live CPU, RAM, GPU, and network RX/TX counters via `sysinfo` + Win32, plus a 256-slot Token Activity Matrix and Page Visibility frame throttling.
-* **Real-Time MediaPipe Vision & Gesture PC Control**: On-device `efficientdet_lite0.tflite`, `efficientnet_lite0.tflite`, and `holistic_landmarker.task` running via WebAssembly/WebGL, paired with `src/modules/gestureControl.js` (One-Euro Filter + clutch/hysteresis state machine) and `src/modules/soundscape.js` (Web Audio synthesizer).
+### 5. Desktop Intelligence, Phone Radar & Gesture Control
+* **Desktop Intel (`src-tauri/src/desktop_intel.rs`)**: Multi-monitor WGC/GDI screen capture, Win32 UIA (`EnumChildWindows`), Windows Native OCR, and receipt-sequenced delayed-render clipboard paste (`paste_tx.rs`).
+* **Dynamic Phone Sync Radar**: Discovers Android devices dynamically via USB ADB (`tools/platform-tools/adb.exe`) and mDNS (`_adb._tcp`, `_adb-tls-connect._tcp`) with 37×37 QR pairing and user-managed `data/telephone_directory.json`.
 
 ---
 
@@ -64,29 +89,21 @@ Configured provider catalogs are discovered at runtime. Candidates are probed an
 Jarvis/
 ├── Jarvis.exe                      # Production Windows executable
 ├── Run_Jarvis.bat                  # Desktop application launcher
-├── package.json                    # Project configuration and Tauri build scripts
+├── package.json                    # Project config, MediaPipe dep & Tauri build scripts
+├── requirements.txt                # Python dependencies
+├── config.py                       # Central config, DPAPI vault & .env.local loader
+├── .env.example                    # Template for provider keys & optional integrations
 ├── README.md                       # Master system documentation
-├── AGENTS.md                       # Agent architecture & multi-agent orchestration
 ├── CLAUDE.md                       # AI coding assistant project guide
-├── FUTUREPLAN.md                   # Future architecture & roadmap notes
+├── AGENTS.md                       # Multi-agent orchestration & build/verification rules
+├── LOGIC.md                        # Technical architecture & pipeline notes
 ├── JARVISFLOW.md                   # End-to-end runtime data & control flow
-├── LOGIC.md                        # Human study notes: pipelines & every technology used
 ├── SKILLS.md                       # Action taxonomy, skill registry & tool definitions
-├── requirements.txt                # Python dependencies for neural voice & memory engines
-├── config.py                       # Central configuration, DPAPI vault & env loader
-├── .env.example                    # Template for provider credentials and optional integrations
+├── FUTUREPLAN.md                   # Future architecture & roadmap notes
 ├── check_local_voice.py            # Local voice stack diagnostic script
 ├── check_oneai_auth.py             # Auth check helper
 ├── pick_jarvis_voice.py            # Voice selection helper
 ├── test_voice_apis.py              # Voice API connectivity diagnostic
-│
-├── agents/                         # Domain & Department Agent Implementations
-│   ├── bizdev/                     # BizDev agents (BIZ-01..03: job_scout, project_manager, freelance_scout)
-│   └── legal/                      # Legal agents (LEG-01..03), court update scrapers & SQLite DB handlers
-│
-├── docs/                           # Audit & Baseline Reports (`BASELINE_REPORT.md`, `PHASE6_CLEANUP_AUDIT.md`)
-├── graphify-out/                   # Graphify Tree-sitter AST codebase knowledge graph (`graph.json`, `GRAPH_REPORT.md`)
-├── JarvisDB/                       # Domain agent SQLite databases (`AgentMode/agents/legal/`)
 │
 ├── agents/                         # Domain & Department Agent Implementations
 │   ├── bizdev/                     # BizDev agents (BIZ-01..03: job_scout, project_manager, freelance_scout)
@@ -102,31 +119,23 @@ Jarvis/
 │   ├── persona.py                  # Socratic debate & conversational persona
 │   ├── reliability.py              # Reliability & circuit-breaker helpers
 │   ├── skills_registry.py          # Dynamic skill loader & macro registry
-│   ├── swarm_engine.py             # SQLite-backed multi-agent swarm orchestration
+│   ├── swarm_engine.py             # SQLite-backed 11-dept / 33-agent swarm orchestration
 │   ├── task_planner.py             # Autonomous multi-step compound action planner
 │   ├── telemetry.py                # Millisecond TTFA & component health diagnostics
 │   └── url_safety.py               # URL & SSRF validation
-│
-├── skills/                         # Dynamic user-extensible skill manifests & macros
-│   ├── build_jarvis_exe.json       # Rebuild Jarvis Windows executable
-│   ├── developer_workspace.json    # Dev layout macro (VS Code + Chrome split)
-│   ├── dev_terminal.json           # Open Windows Terminal in project root
-│   ├── git_status_check.json       # Inspect git status & diff summary
-│   ├── run_tests_suite.json        # Run automated unit tests
-│   └── system_diagnostics.json     # Full hardware telemetry report macro
 │
 ├── voice/                          # Real-Time Audio, Routing & Speaker Verification Pipeline
 │   ├── audio_device_binding.py     # Windows microphone & speaker hardware capture
 │   ├── audio_enhancer.py           # WebRTC AEC3 (pyaec) & RNNoise enhancement
 │   ├── ecapa_verifier.py           # SpeechBrain ECAPA-TDNN speaker verification
 │   ├── mode_router.py              # Fast deterministic command/discussion voice mode router
-│   ├── pipecat_voice_agent.py      # Pipecat full-duplex voice agent
+│   ├── pipecat_voice_agent.py      # Pipecat full-duplex voice agent (Silero VAD + openWakeWord)
 │   ├── text_postprocess.py         # Spoken-text normalization & TTS post-processing
 │   └── tts_piper.py                # Local offline Piper / Kokoro TTS failover
 │
 ├── memory/                         # Local SQLite Memory, Knowledge Graph & RAG
 │   ├── knowledge_graph.py          # Zero-LLM entity graph & Graphify query engine
-│   ├── memory_manager.py           # Central SQLite memory (FTS5 + embeddings) across 5 stores
+│   ├── memory_manager.py           # Central SQLite memory (FTS5 + 128-d embeddings) across 5 stores
 │   ├── rag_engine.py               # Hybrid RAG retrieval with BM25/TF-IDF & citations
 │   └── sync_queue.py               # JSONL write-ahead offline sync queue
 │
@@ -137,16 +146,31 @@ Jarvis/
 │   ├── platform-tools/             # Android ADB binaries (adb.exe, AdbWinApi.dll, etc.)
 │   └── pair_qr.bat                 # Wireless ADB pairing script
 │
+├── skills/                         # Dynamic user-extensible JSON skill macros
+│   ├── build_jarvis_exe.json       # Rebuild Jarvis Windows executable
+│   ├── developer_workspace.json    # Dev layout macro (VS Code + Chrome split)
+│   ├── dev_terminal.json           # Open Windows Terminal in project root
+│   ├── git_status_check.json       # Inspect git status & diff summary
+│   ├── run_tests_suite.json        # Run automated unit tests
+│   └── system_diagnostics.json     # Full hardware telemetry report macro
+│
 ├── models/                         # Local Neural Models
-│   ├── kokoro/                     # Kokoro-82M ONNX model weights, voices & tokenizer
+│   ├── kokoro/                     # Kokoro-82M ONNX weights, voices & tokenizer
 │   └── piper/                      # Piper ONNX fallback voice (`en_GB-alan-medium.onnx` + `.json`)
 │
 ├── data/                           # Runtime State, Databases & Cache
 │   ├── jarvis_memory.db            # Central SQLite memory database
-│   ├── swarm_state.db              # Swarm agents, departments & tasks database
+│   ├── swarm_state.db              # Swarm departments, agents, tasks & activity database
 │   ├── telephone_directory.json    # Dynamic user-managed contact directory
 │   ├── vault.enc                   # Windows DPAPI encrypted secrets vault
+│   ├── ack_clips/                  # Instant acknowledgment WAV clips
+│   ├── backups/                    # Automated memory backups & tombstones
+│   ├── browser_profile/            # Persistent Playwright Chromium profile
 │   └── cache/                      # Write-ahead sync buffers, audio samples & local auth token
+│
+├── docs/                           # Audit & Baseline Reports (`BASELINE_REPORT.md`, `PHASE6_CLEANUP_AUDIT.md`)
+├── graphify-out/                   # Graphify Tree-sitter AST codebase knowledge graph (`graph.json`, `GRAPH_REPORT.md`)
+├── JarvisDB/                       # Domain agent SQLite databases (`AgentMode/agents/legal/`)
 │
 ├── scripts/                        # Automation & Native Workers
 │   ├── neural_tts_service.py       # Kokoro-82M ONNX local HTTP synthesis daemon (port 5000)
@@ -154,9 +178,9 @@ Jarvis/
 │   ├── copy-exe.js                 # Production binary bundler
 │   ├── migrate_memories.py         # Legacy memory migration utility
 │   ├── verify_memory_consolidation.py # Memory consolidation verification script
-│   └── asset_generators/           # Offline hologram asset generation utilities
+│   └── _archive/asset_generators/  # Offline hologram asset generation utilities
 │
-├── tests/                          # Automated Test Suites (23 suites: Python, Rust, Node.js)
+├── tests/                          # Automated Test Suites (23 suites: 21 Python + 2 Node.js)
 │   ├── test_core.py                # Core context, LLM router, planner & skills tests
 │   ├── test_memory.py              # Offline sync queue & BM25 RAG tests
 │   ├── test_memory_manager.py      # Central 5-store MemoryManager tests
@@ -182,24 +206,39 @@ Jarvis/
 │   └── test_jarvis_brain.mjs       # End-to-end JS brain & action dispatch test
 │
 ├── src/                            # Frontend Holographic UI (HTML5, CSS3, ES Modules)
-│   ├── index.html                  # HUD layout, Visor, Matrix & Stage
+│   ├── index.html                  # HUD layout, System/Agent stages, decks & modals
 │   ├── main.js                     # Master coordinator and lifecycle orchestration
 │   ├── styles.css                  # Sci-fi holographic neon styling
 │   ├── assets/                     # Visual assets & human_particles_preset.js
 │   ├── vendor/mediapipe/           # Local MediaPipe Tasks Vision WASM & TFLite models
-│   └── modules/                    # Focused ES Modules (ai, agentRing, agentSwarm, dialer, gestureControl, notifications, planner, soundscape, tauriBridge, telemetry, tirupatiWorkflow, voicePipeline)
+│   └── modules/                    # Focused ES Modules:
+│       ├── agentRing.js            # Agent Mode voice ring visualizer
+│       ├── agentSwarm.js           # 11-dept / 33-agent orbital swarm UI
+│       ├── ai.js                   # JarvisNeuralClient (:5008 AI/chat/stream client)
+│       ├── dialer.js               # Holographic phone dialer & keypad matrix
+│       ├── gestureControl.js       # One-Euro Filter + webcam gesture PC controller
+│       ├── notifications.js        # HUD toasts & Android notification sync
+│       ├── planner.js              # Multi-step task planner UI bridge
+│       ├── soundscape.js           # Web Audio API HUD sound synthesizer
+│       ├── tauriBridge.js          # Tauri invoke wrapper & authFetch/withWsAuth
+│       ├── telemetry.js            # System & phone telemetry polling
+│       ├── tirupatiWorkflow.js     # Tirupati & High Court case workflow tables
+│       └── voicePipeline.js        # VoicePipelineController (STT/TTS/barge-in)
 │
 └── src-tauri/                      # Native Rust Core Backend
-    ├── Cargo.toml                  # Rust dependencies (Tauri, Sysinfo, Reqwest, Tokio, Windows, handy-keys)
-    ├── tauri.conf.json             # Tauri window, security & capability settings
+    ├── Cargo.toml                  # Rust dependencies (Tauri v2, sysinfo, reqwest, tokio, windows, rusqlite, handy-keys)
+    ├── tauri.conf.json             # Tauri window, CSP & capability settings
     └── src/
         ├── main.rs                 # Tauri application entrypoint
-        ├── lib.rs                  # Core backend: IPC commands, Win32 API, LLM & ADB
+        ├── lib.rs                  # Core IPC commands, Win32 APIs, DPAPI, LLM & ADB
+        ├── control_bus.rs          # Validated `jarvis.<domain>.<action>` control bus & runtime state
         ├── desktop_intel.rs        # WGC/GDI screen capture, UIA tree & Windows Native OCR
         ├── hotkey_ptt.rs           # Global Push-to-Talk hotkey listener (handy-keys)
         ├── paste_tx.rs             # Receipt-sequenced delayed-render clipboard paste
         ├── permissions.rs          # Dynamic tool & action permission policy manager
-        └── swarm.rs                # Native Rust swarm coordinator
+        ├── safety.rs               # Emergency abort, audit log & delete/format/memory-clear guards
+        ├── swarm.rs                # Native Rust swarm coordinator
+        └── win_control.rs          # Throttled live-context loop & post-action UIA verification
 ```
 
 ---
@@ -219,8 +258,8 @@ Copy `.env.example` to `.env.local` and add credentials for the providers you in
 * `GROQ_API_KEY` (optional `GROQ_BASE_URL`): discovers Groq's OpenAI-compatible model catalog.
 * `GOOGLE_API_KEY` (optional `GOOGLE_BASE_URL`): discovers Google Gemini models.
 * `FREEMODEL_API_KEY` (optional `FREEMODEL_BASE_URL`): FreeModel catalog; defaults to `https://freemodel.in/v1`.
-* `TAVILY_API_KEY`: Tavily web search API key
-* `JARVIS_DEFAULT_LOCAL_TTS`: Local neural TTS (`kokoro` primary, `piper` fallback)
+* `TAVILY_API_KEY`: Tavily web search API key.
+* `JARVIS_DEFAULT_LOCAL_TTS`: Local neural TTS (`kokoro` primary, `piper` fallback).
 
 ### 3. Run Automated Tests
 ```powershell
