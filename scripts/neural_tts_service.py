@@ -36,12 +36,10 @@ GREETING_DIR = os.path.join(PROJECT_ROOT, "data", "greeting_clips")
 
 MODEL_CANDIDATES = [
     os.path.join(PROJECT_ROOT, "models", "kokoro", "kokoro-v0_19.onnx"),
-    os.path.join(PROJECT_ROOT, "models", "kokoro", "kokoro-v1.0.int8.onnx"),
 ]
 
 VOICES_CANDIDATES = [
     os.path.join(PROJECT_ROOT, "models", "kokoro", "voices.bin"),
-    os.path.join(PROJECT_ROOT, "models", "kokoro", "voices-v1.0.bin"),
 ]
 
 PIPER_MODEL_CANDIDATES = [

@@ -454,27 +454,8 @@ async def serve_ai_router(port: int = 5008):
     from dataclasses import asdict
     from voice.mode_router import LocalModeRouter
     from memory.memory_manager import get_memory_manager
-    from core.speculative import SpeculativeTurnAgent
     mode_router = LocalModeRouter()
     mem_mgr = get_memory_manager()
-    spec_enabled = os.getenv("JARVIS_ENABLE_SPECULATIVE", "0").strip().lower() in ("1", "true", "yes", "on")
-    spec_agent = SpeculativeTurnAgent(router) if spec_enabled else None
-
-    async def handle_speculative_draft(req):
-        if not spec_agent:
-            return web.json_response({"ok": False, "enabled": False})
-        data, err = await _parse_json_body(req)
-        if err:
-            return err
-        partial = str(data.get("partial_text", "")).strip()
-        history = data.get("history") if isinstance(data.get("history"), list) else None
-        await spec_agent.consider_speculative_draft(partial, history=history)
-        return web.json_response({"ok": True, "enabled": True, "drafting": spec_agent.is_drafting})
-
-    async def handle_speculative_abort(_req):
-        if spec_agent:
-            spec_agent.discard_draft()
-        return web.json_response({"ok": True})
 
     async def handle_memory_health(_req):
         return web.json_response(mem_mgr.health())
@@ -597,12 +578,6 @@ async def serve_ai_router(port: int = 5008):
 
         req_result: dict = {}
         try:
-            promoted_prefix = spec_agent.promote_draft_if_matches(prompt) if spec_agent else None
-            if promoted_prefix:
-                first_token_ms = round((time.perf_counter() - t_start) * 1000, 1)
-                token_count += 1
-                full_reply_chunks.append(promoted_prefix)
-                await resp.write((_json.dumps({"token": promoted_prefix, "first_token_ms": first_token_ms, "speculative": True}) + "\n").encode("utf-8"))
             async for tok in router.stream_reply(
                 prompt,
                 history=history,
@@ -676,8 +651,7 @@ async def serve_ai_router(port: int = 5008):
         return web.json_response({
             "ok": True,
             "tts_default": "kokoro",
-            "stt_default": "deepgram",
-            "deepgram": bool(Config.DEEPGRAM_API_KEY),
+            "stt_default": "faster-whisper",
             "kokoro": True,
             "voice": configured_voice,
             "groq": bool(Config.GROQ_API_KEY),
@@ -686,85 +660,10 @@ async def serve_ai_router(port: int = 5008):
         })
 
     async def handle_stt_ws(req):
-        import json as _json
-        import aiohttp as _aiohttp
-
         client_ws = web.WebSocketResponse(heartbeat=20.0)
         await client_ws.prepare(req)
-
-        if not Config.DEEPGRAM_API_KEY:
-            await client_ws.send_json({"type": "error", "error": "DEEPGRAM_API_KEY not configured"})
-            await client_ws.close()
-            return client_ws
-
-        dg_model = os.getenv("JARVIS_DEEPGRAM_MODEL", "nova-3").strip() or "nova-3"
-        dg_endpointing = int(os.getenv("DEEPGRAM_ENDPOINTING_MS", "600") or "600")
-        dg_utterance_end = int(os.getenv("DEEPGRAM_UTTERANCE_END_MS", "1200") or "1200")
-        if dg_model.lower().startswith("flux"):
-            dg_url = (
-                "wss://api.deepgram.com/v2/listen"
-                f"?model={dg_model}&encoding=linear16&sample_rate=16000"
-            )
-        else:
-            dg_url = (
-                "wss://api.deepgram.com/v1/listen"
-                f"?model={dg_model}&language=en&encoding=linear16&sample_rate=16000&channels=1"
-                f"&interim_results=true&endpointing={dg_endpointing}&utterance_end_ms={dg_utterance_end}"
-                "&vad_events=true&smart_format=true&punctuate=true&filler_words=false"
-            )
-        session = router.selector._get_session()
-        dg_ws = None
-        try:
-            dg_ws = await session.ws_connect(
-                dg_url,
-                headers={"Authorization": f"Token {Config.DEEPGRAM_API_KEY}"},
-                heartbeat=15.0,
-            )
-            await client_ws.send_json({"type": "ready"})
-
-            async def forward_client_to_dg():
-                async for msg in client_ws:
-                    if msg.type == _aiohttp.WSMsgType.BINARY:
-                        await dg_ws.send_bytes(msg.data)
-                    elif msg.type == _aiohttp.WSMsgType.TEXT:
-                        # Allow KeepAlive / CloseStream / Finalize control JSON
-                        await dg_ws.send_str(msg.data)
-                    elif msg.type in (_aiohttp.WSMsgType.CLOSE, _aiohttp.WSMsgType.ERROR):
-                        break
-
-            async def forward_dg_to_client():
-                async for msg in dg_ws:
-                    if msg.type == _aiohttp.WSMsgType.TEXT:
-                        if not client_ws.closed:
-                            await client_ws.send_str(msg.data)
-                    elif msg.type in (_aiohttp.WSMsgType.CLOSE, _aiohttp.WSMsgType.CLOSED, _aiohttp.WSMsgType.ERROR):
-                        break
-
-            t1 = asyncio.create_task(forward_client_to_dg())
-            t2 = asyncio.create_task(forward_dg_to_client())
-            done, pending = await asyncio.wait({t1, t2}, return_when=asyncio.FIRST_COMPLETED)
-            for task in pending:
-                task.cancel()
-            await asyncio.gather(*pending, return_exceptions=True)
-            for task in done:
-                if not task.cancelled() and task.exception():
-                    logger.warning("STT WS task ended with error: %s", task.exception())
-        except Exception as exc:
-            logger.warning("Deepgram STT WebSocket proxy error: %s", exc)
-            if not client_ws.closed:
-                try:
-                    await client_ws.send_json({"type": "error", "error": str(exc)})
-                except Exception:
-                    pass
-        finally:
-            if dg_ws is not None and not dg_ws.closed:
-                try:
-                    await dg_ws.send_str(_json.dumps({"type": "CloseStream"}))
-                except Exception:
-                    pass
-                await dg_ws.close()
-            if not client_ws.closed:
-                await client_ws.close()
+        await client_ws.send_json({"type": "error", "error": "Cloud Deepgram STT is disabled"})
+        await client_ws.close()
         return client_ws
 
     async def handle_tts_stream(req):
@@ -844,8 +743,6 @@ async def serve_ai_router(port: int = 5008):
     app.router.add_post("/memory/restore", handle_memory_restore)
     app.router.add_get("/models", handle_models)
     app.router.add_post("/route_mode", handle_route_mode)
-    app.router.add_post("/speculative/draft", handle_speculative_draft)
-    app.router.add_post("/speculative/abort", handle_speculative_abort)
     app.router.add_post("/chat", handle_chat)
     app.router.add_post("/chat/stream", handle_chat_stream)
     app.router.add_post("/chat_tool", handle_chat_tool)

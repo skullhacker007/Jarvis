@@ -471,8 +471,6 @@ class SwarmEngine:
         model_providers = [
             ("Groq AI", bool(Config.GROQ_API_KEY), "Runtime-discovered Groq model catalog"),
             ("FreeModel AI", bool(Config.FREEMODEL_API_KEY and Config.FREEMODEL_BASE_URL), "Runtime-discovered FreeModel catalog"),
-            ("ExpLabs AI", bool(Config.EXPLABS_API_KEY and Config.EXPLABS_BASE_URL), "Runtime-discovered ExpLabs catalog"),
-            ("CoArena AI", bool(Config.COARENA_API_KEY and Config.COARENA_BASE_URL), "Runtime-discovered CoArena catalog"),
         ]
         items.extend(
             (name, "Model Provider", "connected" if configured else "unconfigured", None, detail)

@@ -7,15 +7,6 @@ numpy>=1.26.0
 # Browser Automation
 playwright>=1.60.0
 
-# LLM Providers (Groq OpenAI-compatible)
-openai>=1.0.0
-
-# Memory, Database & RAG
-psycopg2-binary>=2.9.9
-pgvector>=0.3.5
-llama-index>=0.11.0
-llama-index-vector-stores-postgres>=0.1.0
-
 # Web Search & Utilities
 tavily-python>=0.4.0
 pydantic>=2.0.0

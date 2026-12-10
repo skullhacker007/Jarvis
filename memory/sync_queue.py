@@ -1,8 +1,8 @@
 import json
 import logging
 import threading
+from typing import Any
 from config import Config
-from memory.db_postgres import PostgresManager
 
 logger = logging.getLogger("NAVI_SyncQueue")
 
@@ -15,7 +15,7 @@ class OfflineSyncQueue:
     - Clean queue flushing upon network reconnection
     """
 
-    def __init__(self, db_manager: PostgresManager):
+    def __init__(self, db_manager: Any = None):
         self.db_manager = db_manager
         self.queue_path = Config.OFFLINE_QUEUE_FILE
         self.dead_letter_path = Config.CACHE_DIR / "dead_letter_queue.jsonl"

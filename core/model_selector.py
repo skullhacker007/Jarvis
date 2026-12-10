@@ -223,8 +223,6 @@ class DynamicModelSelector:
             ("GROQ", Config.GROQ_API_KEY, Config.GROQ_BASE_URL or "https://api.groq.com/openai/v1"),
             ("GOOGLE", Config.GOOGLE_API_KEY, Config.GOOGLE_BASE_URL or "https://generativelanguage.googleapis.com/v1beta/openai"),
             ("FREEMODEL", Config.FREEMODEL_API_KEY, Config.FREEMODEL_BASE_URL),
-            ("EXPLABS", Config.EXPLABS_API_KEY, Config.EXPLABS_BASE_URL),
-            ("COARENA", Config.COARENA_API_KEY, Config.COARENA_BASE_URL),
         )
         for provider, api_key, base_url in providers:
             if api_key and base_url:

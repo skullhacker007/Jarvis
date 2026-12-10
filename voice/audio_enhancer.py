@@ -9,7 +9,6 @@ class AudioEnhancer:
     """
     Real-time front-end audio enhancement pipeline:
     1. WebRTC-style Acoustic Echo Cancellation (pyaec / AEC)
-    2. Neural Noise Suppression (pyrnnoise / RNNoise)
     Operates on 16 kHz mono int16 PCM frames.
     """
 
@@ -17,7 +16,6 @@ class AudioEnhancer:
         self.sample_rate = sample_rate
         self.aec_frame_size = aec_frame_size
         self._aec = None
-        self._rnnoise = None
         self._ref_queue: collections.deque[np.ndarray] = collections.deque(maxlen=200)
 
         try:
@@ -26,9 +24,6 @@ class AudioEnhancer:
             logger.info("AEC3 (pyaec) initialized.")
         except Exception as e:
             logger.warning(f"AEC unavailable, bypassing: {e}")
-
-        # pyrnnoise is intentionally bypassed (48kHz denoiser attenuates 16kHz Silero VAD frames)
-        self._rnnoise = None
 
     def push_playback_reference(self, ref_pcm_i16: np.ndarray):
         """Feeds far-end TTS playback PCM frames into the echo-cancellation reference buffer."""
@@ -47,7 +42,7 @@ class AudioEnhancer:
         return np.zeros(self.aec_frame_size, dtype=np.int16)
 
     def process(self, mic_pcm_i16: np.ndarray) -> np.ndarray:
-        """Applies AEC + RNNoise to an int16 mono PCM frame and returns enhanced int16 PCM."""
+        """Applies AEC to an int16 mono PCM frame and returns enhanced int16 PCM."""
         out = np.asarray(mic_pcm_i16, dtype=np.int16).reshape(-1)
         if len(out) == 0:
             return out
@@ -69,6 +64,4 @@ class AudioEnhancer:
                 aec_chunks.append(out[usable:])
             out = np.concatenate(aec_chunks)
 
-        # Note: pyrnnoise is bypassed because its 48kHz-oriented chunk denoiser
-        # attenuates 16kHz 512-sample Silero VAD frames to near-zero.
         return out

@@ -38,13 +38,9 @@ from config import Config, LOCAL_ENV
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
 DEFAULT_DB_PATH = PROJECT_ROOT / "data" / "jarvis_memory.db"
 DEFAULT_BACKUP_DIR = PROJECT_ROOT / "data" / "backups"
-ONNX_MODEL_PATH = os.getenv("MEMORY_ONNX_MODEL_PATH", "").strip()
-DEFAULT_ONNX_MODEL_DIR = Path(ONNX_MODEL_PATH) if ONNX_MODEL_PATH else PROJECT_ROOT / "data" / "models" / "embeddings"
 MAX_ROLLING_BACKUPS = 5
 HASH_EMBEDDING_DIM = 128
 EMBEDDING_DIM = HASH_EMBEDDING_DIM
-ONNX_MODEL_NAME = os.getenv("MEMORY_ONNX_MODEL_NAME", "").strip()
-ONNX_EMBEDDING_DIM = 384
 HASH_MODEL_NAME = "hash-128"
 
 VALID_STORES = ("explicit", "conversation", "project", "action", "session")
@@ -150,99 +146,13 @@ def _compute_hash_embedding(text: str, dim: int = HASH_EMBEDDING_DIM) -> list[fl
     return vec
 
 
-class _OnnxMemoryEmbedder:
-    """Optional configured ONNX embedder with lazy singleton loading."""
-
-    def __init__(self, model_dir: Path = DEFAULT_ONNX_MODEL_DIR):
-        self.model_dir = Path(model_dir)
-        self._lock = threading.Lock()
-        self._session = None
-        self._tokenizer = None
-        self._np = None
-        self._init_attempted = False
-        self._available = False
-
-    def _ensure_loaded(self) -> bool:
-        if self._init_attempted:
-            return self._available
-        with self._lock:
-            if self._init_attempted:
-                return self._available
-            self._init_attempted = True
-            if not ONNX_MODEL_PATH or not ONNX_MODEL_NAME:
-                return False
-            model_path = self.model_dir / "model.onnx"
-            tok_path = self.model_dir / "tokenizer.json"
-            if not (model_path.exists() and tok_path.exists()):
-                return False
-            try:
-                import numpy as np
-                import onnxruntime as ort
-                from tokenizers import Tokenizer
-
-                tok = Tokenizer.from_file(str(tok_path))
-                tok.enable_truncation(max_length=128)
-                tok.enable_padding(pad_id=0, pad_token="[PAD]", length=128)
-
-                opts = ort.SessionOptions()
-                opts.inter_op_num_threads = 1
-                opts.intra_op_num_threads = 2
-                sess = ort.InferenceSession(str(model_path), sess_options=opts, providers=["CPUExecutionProvider"])
-
-                self._np = np
-                self._tokenizer = tok
-                self._session = sess
-                self._available = True
-            except Exception:
-                self._available = False
-            return self._available
-
-    @property
-    def available(self) -> bool:
-        return self._ensure_loaded()
-
-    def embed(self, text: str) -> tuple[list[float], str, int]:
-        if not self._ensure_loaded():
-            if not getattr(self, "_warned_fallback", False):
-                _logger.warning("Configured ONNX memory embedder unavailable; falling back to hash-128 embeddings.")
-                self._warned_fallback = True
-            return _compute_hash_embedding(text), HASH_MODEL_NAME, HASH_EMBEDDING_DIM
-        try:
-            np = self._np
-            enc = self._tokenizer.encode(text or "")
-            ids = np.array([enc.ids], dtype=np.int64)
-            mask = np.array([enc.attention_mask], dtype=np.int64)
-            input_names = {inp.name for inp in self._session.get_inputs()}
-            feed = {"input_ids": ids, "attention_mask": mask}
-            if "token_type_ids" in input_names:
-                feed["token_type_ids"] = np.zeros_like(ids, dtype=np.int64)
-            outputs = self._session.run(None, feed)
-            token_embs = outputs[0]  # (1, seq_len, 384)
-            mask_exp = mask[:, :, None].astype(np.float32)
-            pooled = (token_embs * mask_exp).sum(axis=1) / np.clip(mask_exp.sum(axis=1), 1e-9, None)
-            vec = pooled[0]
-            norm = float(np.linalg.norm(vec))
-            if norm > 0.0:
-                vec = vec / norm
-            return vec.astype(float).tolist(), ONNX_MODEL_NAME, ONNX_EMBEDDING_DIM
-        except Exception as exc:
-            _logger.warning("ONNX embedding failed (%s); falling back to hash-128 embeddings.", exc)
-            return _compute_hash_embedding(text), HASH_MODEL_NAME, HASH_EMBEDDING_DIM
-
-
-_EMBEDDER = _OnnxMemoryEmbedder()
-
-
 def _compute_embedding(text: str, dim: int | None = None) -> list[float]:
-    """Compute an optional configured ONNX embedding or use the 128-d hash fallback."""
-    if dim == HASH_EMBEDDING_DIM:
-        return _compute_hash_embedding(text, dim=HASH_EMBEDDING_DIM)
-    vec, _, _ = _EMBEDDER.embed(text)
-    return vec
+    """Compute a deterministic 128-d hash embedding."""
+    return _compute_hash_embedding(text, dim=dim or HASH_EMBEDDING_DIM)
 
 
 def _compute_embedding_with_meta(text: str) -> tuple[list[float], str, int]:
-    return _EMBEDDER.embed(text)
+    return _compute_hash_embedding(text), HASH_MODEL_NAME, HASH_EMBEDDING_DIM
 
 
 def _pack_embedding(vec: list[float]) -> bytes:
@@ -303,22 +213,10 @@ class MemoryManager:
         self.tombstone_log_path = self.backup_dir / "tombstones.jsonl"
         self._lock = threading.RLock()
 
-        # PostgreSQL sync is opt-in and requires complete credentials.
-        postgres_configured = all((
-            Config.PG_HOST,
-            Config.PG_DATABASE,
-            Config.PG_USER,
-            Config.PG_PASSWORD,
-        ))
-        if oci_sync_enabled is None:
-            requested_sync = (os.getenv("JARVIS_OCI_MEMORY_SYNC") or LOCAL_ENV.get("JARVIS_OCI_MEMORY_SYNC", "0")) == "1"
-            self.oci_sync_enabled = requested_sync and postgres_configured
-            if requested_sync and not postgres_configured:
-                _logger.warning("PostgreSQL sync requested but credentials are incomplete.")
-        else:
-            self.oci_sync_enabled = bool(oci_sync_enabled) and postgres_configured
-            if oci_sync_enabled and not postgres_configured:
-                _logger.warning("PostgreSQL sync requested but credentials are incomplete; keeping disabled.")
+        # Local SQLite is the sole memory store (remote PostgreSQL sync removed).
+        self.oci_sync_enabled = False
+        if oci_sync_enabled:
+            _logger.warning("Remote PostgreSQL sync is disabled; using local SQLite memory only.")
 
         # Store 5: Session Memory (ephemeral in-RAM only)
         self._session_memory: deque[MemoryEntry] = deque(maxlen=40)
@@ -1201,8 +1099,8 @@ class MemoryManager:
                 "fts_count": fts_count,
                 "tombstone_count": tombstone_count,
                 "backup_count": len(self._list_backups()),
-                "embedding_model": ONNX_MODEL_NAME if _EMBEDDER.available else HASH_MODEL_NAME,
-                "embedding_dim": ONNX_EMBEDDING_DIM if _EMBEDDER.available else HASH_EMBEDDING_DIM,
+                "embedding_model": HASH_MODEL_NAME,
+                "embedding_dim": HASH_EMBEDDING_DIM,
                 "oci_sync_enabled": self.oci_sync_enabled,
                 "mem0_hot_path": False,
             }

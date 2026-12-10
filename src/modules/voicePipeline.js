@@ -113,6 +113,8 @@ export class VoicePipelineController {
     this.micSource = null;
     this.micProcessor = null;
     this.sttWs = null;
+    this.speechRecognition = null;
+    this._sttDisabled = false;
     this.micState = "idle"; // "idle" | "starting" | "listening" | "stopping"
     this.micStartPromise = null;
     this.keepAliveTimer = null;
@@ -639,7 +641,7 @@ export class VoicePipelineController {
   }
 
   _scheduleSttReconnect() {
-    if (this._wsReconnectTimer || this.micState !== "listening" || this._destroyed) return;
+    if (this._sttDisabled || this._wsReconnectTimer || this.micState !== "listening" || this._destroyed) return;
     if (this._wsReconnectAttempts >= 4) {
       this.stopListening({ keepPlayback: true });
       return;
@@ -706,6 +708,12 @@ export class VoicePipelineController {
     }
 
     if (msg.type === "error") {
+      if (String(msg.error || "").toLowerCase().includes("disabled")) {
+        this._sttDisabled = true;
+        if (this._startWebSpeechFallback()) {
+          return;
+        }
+      }
       this.onStateChange(VOICE_STATES.ERROR, msg.error || "STT error");
       this.onError(msg.error || "STT error");
       return;
@@ -790,12 +798,62 @@ export class VoicePipelineController {
     this.onFinalTranscript(clean);
   }
 
+  _startWebSpeechFallback() {
+    const SpeechRec = window.SpeechRecognition || window.webkitSpeechRecognition;
+    if (!SpeechRec || this.speechRecognition) return false;
+    try {
+      const rec = new SpeechRec();
+      rec.continuous = true;
+      rec.interimResults = true;
+      rec.lang = "en-US";
+      rec.onresult = (event) => {
+        if (this.micState !== "listening" || this._destroyed) return;
+        let interim = "";
+        for (let i = event.resultIndex; i < event.results.length; i++) {
+          const text = String(event.results[i][0]?.transcript || "").trim();
+          if (!text) continue;
+          if (event.results[i].isFinal) {
+            this._emitFinalUtterance(text);
+          } else {
+            interim += (interim ? " " : "") + text;
+          }
+        }
+        if (interim && !(this.isPlaying || this.activeLlmController)) {
+          this.onInterimTranscript(interim);
+        }
+      };
+      rec.onerror = () => {};
+      rec.onend = () => {
+        if (this.speechRecognition === rec && this.micState === "listening" && !this._destroyed) {
+          try { rec.start(); } catch (_) {}
+        }
+      };
+      rec.start();
+      this.speechRecognition = rec;
+      this.onStateChange(VOICE_STATES.LISTENING);
+      return true;
+    } catch (_) {
+      return false;
+    }
+  }
+
   /**
-   * Cleanly stop microphone capture and Deepgram WebSocket.
+   * Cleanly stop microphone capture and STT sessions.
    */
   stopListening({ keepPlayback = false } = {}) {
     if (this.micState === "idle") return;
     this.micState = "stopping";
+
+    if (this.speechRecognition) {
+      const rec = this.speechRecognition;
+      this.speechRecognition = null;
+      try {
+        rec.onresult = null;
+        rec.onerror = null;
+        rec.onend = null;
+        rec.stop();
+      } catch (e) {}
+    }
 
     if (this.keepAliveTimer) {
       clearInterval(this.keepAliveTimer);

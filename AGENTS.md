@@ -6,17 +6,17 @@ This document outlines the cognitive architecture of JARVIS, its dynamically dis
 
 ## ⚡ 1. Finalized Component Matrix
 
-| Component | Primary (Online) | Fallback (Offline / Failover) | Technical Role |
+| Component | Primary (Local / Active) | Fallback (Failover) | Technical Role |
 | :--- | :--- | :--- | :--- |
-| **Real-Time Voice Pipeline** | **Voice Mode Router + Deepgram/Kokoro** (`voice/mode_router.py`, `src/modules/voicePipeline.js`) | Local Audio Loop | Manages full-duplex audio streams, barge-in, and deterministic turn handling (`pipecat_voice_agent.py` archived). |
-| **Audio Enhancement** | **WebRTC AEC3 (`pyaec`) + RNNoise** (`voice/audio_enhancer.py`) | Direct PCM Pass-Through | Acoustic echo cancellation and noise suppression on 16 kHz mono PCM. |
+| **Real-Time Voice Pipeline** | **Voice Mode Router + Pipecat + Kokoro** (`voice/mode_router.py`, `voice/pipecat_voice_agent.py`, `src/modules/voicePipeline.js`) | Local Audio Loop | Manages full-duplex audio streams, Silero VAD, `openWakeWord` (`hey_jarvis`), barge-in, and deterministic turn handling. |
+| **Audio Enhancement** | **WebRTC AEC3 (`pyaec`)** (`voice/audio_enhancer.py`) | Direct PCM Pass-Through | Acoustic echo cancellation on 16 kHz mono PCM. |
 | **Speaker Verification** | **ECAPA-TDNN** (`voice/ecapa_verifier.py`) | Open Access (Unenrolled) | 192-d SpeechBrain speaker embeddings with anti-spoofing liveness checks. |
-| **Speech-to-Text (STT)** | **Deepgram Flux** | **Faster-Whisper / Web Speech** (Local) | Real-time streaming transcription with conversational boundary awareness. |
-| **Text-to-Speech (TTS)** | **Cartesia Sonic** | **Kokoro-82M ONNX + Piper TTS** | Primary: ~90ms conversational audio. Fallback: studio-quality local neural synthesis. |
-| **Core LLM** | Configured provider catalogs | Other available configured providers | Runtime discovery, task-aware selection, monitoring, and fallback without pinned model IDs. |
-| **Database & Vectors** | Local SQLite / FTS | Local JSONL buffer | Local memory and retrieval; external database sync is optional and inactive unless configured. |
-| **Long-Term Memory** | Central Memory Manager *(SQLite)* | Local JSONL Write-Ahead Log | Stores facts, preferences, conversations, and confirmed actions with optional synchronization. |
-| **RAG & Citations** | **LlamaIndex** *(Hybrid Engine)* | Local Document Cache | Vector similarity + SQL full-text search with strict page/document citations. |
+| **Speech-to-Text (STT)** | **Faster-Whisper** (Local) | **Web Speech API** (Browser) | Local offline & browser transcription. |
+| **Text-to-Speech (TTS)** | **Kokoro-82M ONNX (`kokoro-v0_19.onnx`)** | **Piper ONNX (`en_GB-alan-medium.onnx`) + Windows SAPI5** | Studio-quality local neural synthesis (`kokoro_onnx` -> `piper` -> `pyttsx3`). |
+| **Core LLM** | Configured Cloud Catalogs (Groq, Google, FreeModel) | Other available configured providers | Runtime discovery, task-aware selection, monitoring, and fallback without pinned model IDs. |
+| **Database & Vectors** | Local SQLite / FTS5 + 128-d Hash Embeddings | Local JSONL buffer | Local memory and retrieval. |
+| **Long-Term Memory** | Central Memory Manager *(SQLite)* | Local JSONL Write-Ahead Log | Stores facts, preferences, conversations, and confirmed actions locally. |
+| **RAG & Citations** | **Hybrid RAG Engine** (`memory/rag_engine.py`, `memory/knowledge_graph.py`) | Local Document Cache | BM25/TF-IDF reranking + 1-hop Knowledge Graph expansion with strict page/document citations. |
 | **Live Web Research** | **Tavily Search API** (`tools/web_search.py`) | DuckDuckGo | Real-time news and factual validation with cited URLs and TTL caching. |
 | **Browser Automation** | **Playwright Controller** (`tools/playwright_browser.py`) | Default System Browser | Persistent Chromium automation via local HTTP control on port `5006`. |
 | **Telemetry & Metrics** | **Custom Pipeline Profiler** (`core/telemetry.py`) | Built-in | Tracks live Time-To-First-Audio (TTFA) and probes local service health. |
@@ -30,7 +30,7 @@ JARVIS uses a **Central Dynamic Model Architecture** (`core/llm_client.py`) with
 
 ```mermaid
 flowchart TD
-    User([User Voice / Text]) --> VoiceEngine[Pipecat Voice Engine / Deepgram Flux]
+    User([User Voice / Text]) --> VoiceEngine[Pipecat Voice Engine / Faster-Whisper]
     VoiceEngine --> ContextInjector[Dynamic Local Timezone & Hardware Context]
     ContextInjector --> BrainRouter{Discover and evaluate available providers}
     
@@ -43,11 +43,11 @@ flowchart TD
 
     Dispatcher --> FastPath[Win32 / Desktop Intel Execution]
     Dispatcher --> Subagents[Specialized Subagents]
-    Dispatcher --> AudioStream[Cartesia Sonic / Kokoro-82M / Piper]
+    Dispatcher --> AudioStream[Kokoro-82M / Piper / Windows SAPI5]
 ```
 
 ### Dynamic Model Discovery and Selection
-The Python model selector discovers catalog IDs from configured OpenAI-compatible provider catalogs: Groq, Google, FreeModel, and optional ExpLabs or CoArena when their API keys and base URLs are configured. It probes candidates, evaluates measured performance and task suitability, selects the highest-scoring available candidate, and retries the next candidate after failures. Model IDs are runtime data and do not determine ranking.
+The Python model selector discovers catalog IDs from configured OpenAI-compatible provider catalogs: Groq, Google, FreeModel, and local Ollama. It probes candidates, evaluates measured performance and task suitability, selects the highest-scoring available candidate, and retries the next candidate after failures. Model IDs are runtime data and do not determine ranking.
 
 ---
 
@@ -56,7 +56,6 @@ The Python model selector discovers catalog IDs from configured OpenAI-compatibl
 ```mermaid
 flowchart LR
     Dispatcher[JARVIS Dispatcher] --> Agent1[Voice Agent\nPipecat + Anti-Collision + ECAPA]
-    Dispatcher --> Agent2[Speculative Turn Agent\nDraft & Discard Engine]
     Dispatcher --> Agent3[Memory & RAG Agent\nCentral Memory Manager + Sync Queue]
     Dispatcher --> Agent4[Web Research Agent\nTavily + DuckDuckGo]
     Dispatcher --> Agent5[Desktop Intel & UIA Agent\nWGC + UIA + Native OCR]
@@ -68,16 +67,12 @@ flowchart LR
 ```
 
 ### Agent 1: Pipecat Voice Agent, Anti-Collision Arbiter & Speaker Verification
-* **Locations:** [`voice/pipecat_voice_agent.py`](file:///C:/Users/Chowdary/Desktop/Project/Jarvis/voice/pipecat_voice_agent.py), [`voice/audio_device_binding.py`](file:///C:/Users/Chowdary/Desktop/Project/Jarvis/voice/audio_device_binding.py), [`voice/audio_enhancer.py`](file:///C:/Users/Chowdary/Desktop/Project/Jarvis/voice/audio_enhancer.py), [`voice/ecapa_verifier.py`](file:///C:/Users/Chowdary/Desktop/Project/Jarvis/voice/ecapa_verifier.py), [`voice/mode_router.py`](file:///C:/Users/Chowdary/Desktop/Project/Jarvis/voice/mode_router.py), [`voice/text_postprocess.py`](file:///C:/Users/Chowdary/Desktop/Project/Jarvis/voice/text_postprocess.py), [`scripts/neural_tts_service.py`](file:///C:/Users/Chowdary/Desktop/Project/Jarvis/scripts/neural_tts_service.py), [`src/modules/voicePipeline.js`](file:///C:/Users/Chowdary/Desktop/Project/Jarvis/src/modules/voicePipeline.js), [`src-tauri/src/hotkey_ptt.rs`](file:///C:/Users/Chowdary/Desktop/Project/Jarvis/src-tauri/src/hotkey_ptt.rs), [`src/main.js`](file:///C:/Users/Chowdary/Desktop/Project/Jarvis/src/main.js)
-* **Responsibility:** Full-duplex audio pipeline, WebRTC AEC3 (`pyaec`) echo cancellation, ECAPA-TDNN speaker verification, fast deterministic command/discussion mode routing, streaming Kokoro-82M (`:5000`) / Piper TTS, global Push-to-Talk hotkey (`ctrl+shift+space` via `handy-keys`), system audio ducking (`set_system_ducking`), Promise-locked `processDirective`, and `stopAllSpokenAudio()` instant barge-in.
-
-### Agent 2: Speculative Preemptive Generation Agent
-* **Locations:** [`core/speculative.py`](file:///C:/Users/Chowdary/Desktop/Project/Jarvis/core/speculative.py), [`src-tauri/src/lib.rs`](file:///C:/Users/Chowdary/Desktop/Project/Jarvis/src-tauri/src/lib.rs)
-* **Responsibility:** Observes interim speech tokens and begins speculative draft generation during conversational pauses (>350ms), discarding on intent change or promoting matching prefixes to shave 200–450ms from TTFA.
+* **Locations:** [`voice/pipecat_voice_agent.py`](file:///C:/Users/Chowdary/Desktop/Project/Jarvis/voice/pipecat_voice_agent.py), [`voice/audio_device_binding.py`](file:///C:/Users/Chowdary/Desktop/Project/Jarvis/voice/audio_device_binding.py), [`voice/audio_enhancer.py`](file:///C:/Users/Chowdary/Desktop/Project/Jarvis/voice/audio_enhancer.py), [`voice/ecapa_verifier.py`](file:///C:/Users/Chowdary/Desktop/Project/Jarvis/voice/ecapa_verifier.py), [`voice/mode_router.py`](file:///C:/Users/Chowdary/Desktop/Project/Jarvis/voice/mode_router.py), [`voice/text_postprocess.py`](file:///C:/Users/Chowdary/Desktop/Project/Jarvis/voice/text_postprocess.py), [`voice/tts_piper.py`](file:///C:/Users/Chowdary/Desktop/Project/Jarvis/voice/tts_piper.py), [`scripts/neural_tts_service.py`](file:///C:/Users/Chowdary/Desktop/Project/Jarvis/scripts/neural_tts_service.py), [`src/modules/voicePipeline.js`](file:///C:/Users/Chowdary/Desktop/Project/Jarvis/src/modules/voicePipeline.js), [`src/modules/soundscape.js`](file:///C:/Users/Chowdary/Desktop/Project/Jarvis/src/modules/soundscape.js), [`src-tauri/src/hotkey_ptt.rs`](file:///C:/Users/Chowdary/Desktop/Project/Jarvis/src-tauri/src/hotkey_ptt.rs), [`src/main.js`](file:///C:/Users/Chowdary/Desktop/Project/Jarvis/src/main.js)
+* **Responsibility:** Full-duplex audio pipeline, Silero VAD + `openWakeWord` (`hey_jarvis`), WebRTC AEC3 (`pyaec`) echo cancellation, ECAPA-TDNN speaker verification, fast deterministic command/discussion mode routing, streaming Kokoro-82M (`:5000`) / Piper / SAPI5 TTS, Web Audio UI soundscape synthesizer, global Push-to-Talk hotkey (`ctrl+shift+space` via `handy-keys`), system audio ducking (`set_system_ducking`), Promise-locked `processDirective`, and `stopAllSpokenAudio()` instant barge-in.
 
 ### Agent 3: Memory Persistence, RAG & Knowledge Graph Agent
-* **Locations:** [`memory/memory_manager.py`](file:///C:/Users/Chowdary/Desktop/Project/Jarvis/memory/memory_manager.py), [`memory/rag_engine.py`](file:///C:/Users/Chowdary/Desktop/Project/Jarvis/memory/rag_engine.py), [`memory/knowledge_graph.py`](file:///C:/Users/Chowdary/Desktop/Project/Jarvis/memory/knowledge_graph.py), [`memory/sync_queue.py`](file:///C:/Users/Chowdary/Desktop/Project/Jarvis/memory/sync_queue.py), [`memory/db_postgres.py`](file:///C:/Users/Chowdary/Desktop/Project/Jarvis/memory/db_postgres.py), [`src-tauri/src/lib.rs`](file:///C:/Users/Chowdary/Desktop/Project/Jarvis/src-tauri/src/lib.rs)
-* **Responsibility:** Manages central SQLite memory (`data/jarvis_memory.db` across 5 stores with FTS5 + embeddings), zero-LLM knowledge graph extraction & Graphify `graphify-out/graph.json` symbol/path queries, and local retrieval with optional PostgreSQL synchronization behind explicit configuration.
+* **Locations:** [`memory/memory_manager.py`](file:///C:/Users/Chowdary/Desktop/Project/Jarvis/memory/memory_manager.py), [`memory/rag_engine.py`](file:///C:/Users/Chowdary/Desktop/Project/Jarvis/memory/rag_engine.py), [`memory/knowledge_graph.py`](file:///C:/Users/Chowdary/Desktop/Project/Jarvis/memory/knowledge_graph.py), [`memory/sync_queue.py`](file:///C:/Users/Chowdary/Desktop/Project/Jarvis/memory/sync_queue.py), [`src-tauri/src/lib.rs`](file:///C:/Users/Chowdary/Desktop/Project/Jarvis/src-tauri/src/lib.rs)
+* **Responsibility:** Manages central SQLite memory (`data/jarvis_memory.db` across 5 stores with FTS5 + 128-d hash embeddings), zero-LLM knowledge graph extraction & Graphify `graphify-out/graph.json` symbol/path queries, and local BM25/TF-IDF retrieval.
 
 ### Agent 4: Web Research Agent
 * **Locations:** [`tools/web_search.py`](file:///C:/Users/Chowdary/Desktop/Project/Jarvis/tools/web_search.py), [`src-tauri/src/lib.rs`](file:///C:/Users/Chowdary/Desktop/Project/Jarvis/src-tauri/src/lib.rs)
@@ -95,9 +90,9 @@ flowchart LR
 * **Locations:** [`core/telemetry.py`](file:///C:/Users/Chowdary/Desktop/Project/Jarvis/core/telemetry.py), [`core/context.py`](file:///C:/Users/Chowdary/Desktop/Project/Jarvis/core/context.py), [`src/main.js`](file:///C:/Users/Chowdary/Desktop/Project/Jarvis/src/main.js), [`src-tauri/src/lib.rs`](file:///C:/Users/Chowdary/Desktop/Project/Jarvis/src-tauri/src/lib.rs)
 * **Responsibility:** Samples live CPU, RAM, GPU, and network RX/TX counters, probes active local services, injects dynamic host timezone, resolves live IP geolocation + Open-Meteo weather, and applies Page Visibility frame throttling.
 
-### Agent 8: Multimodal Vision & Optical Object Detection Agent
-* **Locations:** [`src-tauri/src/lib.rs`](file:///C:/Users/Chowdary/Desktop/Project/Jarvis/src-tauri/src/lib.rs), [`src/main.js`](file:///C:/Users/Chowdary/Desktop/Project/Jarvis/src/main.js), [`src/vendor/mediapipe/models/`](file:///C:/Users/Chowdary/Desktop/Project/Jarvis/src/vendor/mediapipe/models/)
-* **Responsibility:** In-memory screen capture sent to a dynamically selected vision-capable configured model with UI Automation context, plus on-device MediaPipe object detection (`efficientdet_lite0.tflite`, `efficientnet_lite0.tflite`, `holistic_landmarker.task`).
+### Agent 8: Multimodal Vision, Gesture Control & Optical Object Detection Agent
+* **Locations:** [`src-tauri/src/lib.rs`](file:///C:/Users/Chowdary/Desktop/Project/Jarvis/src-tauri/src/lib.rs), [`src/main.js`](file:///C:/Users/Chowdary/Desktop/Project/Jarvis/src/main.js), [`src/modules/gestureControl.js`](file:///C:/Users/Chowdary/Desktop/Project/Jarvis/src/modules/gestureControl.js), [`src/vendor/mediapipe/models/`](file:///C:/Users/Chowdary/Desktop/Project/Jarvis/src/vendor/mediapipe/models/), [`src/vendor/mediapipe/wasm/`](file:///C:/Users/Chowdary/Desktop/Project/Jarvis/src/vendor/mediapipe/wasm/)
+* **Responsibility:** In-memory screen capture sent to a dynamically selected vision-capable configured model with UI Automation context, on-device MediaPipe WASM object detection/classification/holistic tracking (`efficientdet_lite0.tflite`, `efficientnet_lite0.tflite`, `holistic_landmarker.task`), and CPU-only webcam gesture PC control (`OneEuroFilter1D` + clutch/hysteresis state machine).
 
 ### Agent 9: Autonomous Task Planner & Chained Execution Agent
 * **Locations:** [`core/task_planner.py`](file:///C:/Users/Chowdary/Desktop/Project/Jarvis/core/task_planner.py), [`src/modules/planner.js`](file:///C:/Users/Chowdary/Desktop/Project/Jarvis/src/modules/planner.js), [`src-tauri/src/lib.rs`](file:///C:/Users/Chowdary/Desktop/Project/Jarvis/src-tauri/src/lib.rs)

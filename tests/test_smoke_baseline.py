@@ -15,7 +15,6 @@ class TestBaselineSmoke(unittest.TestCase):
         "core.model_selector",
         "core.persona",
         "core.skills_registry",
-        "core.speculative",
         "core.swarm_engine",
         "core.task_planner",
         "core.telemetry",

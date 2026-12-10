@@ -97,10 +97,6 @@ class Config:
     GOOGLE_BASE_URL = _cfg("GOOGLE_BASE_URL", "https://generativelanguage.googleapis.com/v1beta/openai").rstrip("/")
     FREEMODEL_API_KEY = _cfg("FREEMODEL_API_KEY")
     FREEMODEL_BASE_URL = _cfg("FREEMODEL_BASE_URL", "https://freemodel.in/v1").rstrip("/")
-    EXPLABS_API_KEY = _cfg("EXPLABS_API_KEY")
-    EXPLABS_BASE_URL = _cfg("EXPLABS_BASE_URL").rstrip("/")
-    COARENA_API_KEY = _cfg("COARENA_API_KEY")
-    COARENA_BASE_URL = _cfg("COARENA_BASE_URL").rstrip("/")
 
     # Tavily Search
     TAVILY_API_KEY = _cfg("TAVILY_API_KEY")
@@ -110,37 +106,16 @@ class Config:
     GOOGLE_SHEET_ID = _cfg("GOOGLE_SHEET_ID")
     GOOGLE_SHEETS_TEST_ID = _cfg("GOOGLE_SHEETS_TEST_ID")
 
-    # Deepgram STT & Cartesia TTS
-    DEEPGRAM_API_KEY = _cfg("DEEPGRAM_API_KEY")
-    CARTESIA_API_KEY = _cfg("CARTESIA_API_KEY")
-    CARTESIA_VOICE_ID = _cfg("CARTESIA_VOICE_ID")
-
-    # Optional PostgreSQL sync; no remote database is assumed.
-    PG_HOST = _cfg("PG_HOST")
-    PG_PORT = int(_cfg("PG_PORT", "5432") or "5432")
-    PG_DATABASE = _cfg("PG_DATABASE")
-    PG_USER = _cfg("PG_USER")
-    PG_PASSWORD = _cfg("PG_PASSWORD")
-
-    # Local-first AI defaults (cloud providers off by default, manual fallback)
-    LOCAL_FIRST_MODE = _cfg("JARVIS_LOCAL_FIRST", "true").lower() in ("1", "true", "yes")
-    ALLOW_CLOUD_FALLBACK = _cfg("JARVIS_ALLOW_CLOUD_FALLBACK", "false").lower() in ("1", "true", "yes")
-    ENABLE_DEEPGRAM = _cfg("JARVIS_ENABLE_DEEPGRAM", "false").lower() in ("1", "true", "yes")
-    ENABLE_CARTESIA = _cfg("JARVIS_ENABLE_CARTESIA", "false").lower() in ("1", "true", "yes")
-    DEFAULT_LOCAL_LLM = _cfg("JARVIS_DEFAULT_LOCAL_LLM", "llama3.2:3b")
+    # AI routing defaults (cloud LLM catalogs active; local STT/TTS defaults)
+    LOCAL_FIRST_MODE = _cfg("JARVIS_LOCAL_FIRST", "false").lower() in ("1", "true", "yes")
+    ALLOW_CLOUD_FALLBACK = _cfg("JARVIS_ALLOW_CLOUD_FALLBACK", "true").lower() in ("1", "true", "yes")
     DEFAULT_LOCAL_STT = _cfg("JARVIS_DEFAULT_LOCAL_STT", "base.en")
-    DEFAULT_LOCAL_TTS = _cfg("JARVIS_DEFAULT_LOCAL_TTS", "piper")
+    DEFAULT_LOCAL_TTS = _cfg("JARVIS_DEFAULT_LOCAL_TTS", "kokoro")
 
-    # Optional / legacy subsystems disabled by default (Phase 6)
-    ENABLE_SPECULATIVE = _cfg("JARVIS_ENABLE_SPECULATIVE", "false").lower() in ("1", "true", "yes")
-    ENABLE_PGVECTOR = _cfg("JARVIS_ENABLE_PGVECTOR", "false").lower() in ("1", "true", "yes")
-    ENABLE_LLAMAINDEX = _cfg("JARVIS_ENABLE_LLAMAINDEX", "false").lower() in ("1", "true", "yes")
-    ENABLE_MEDIAPIPE = _cfg("JARVIS_ENABLE_MEDIAPIPE", "false").lower() in ("1", "true", "yes")
-    ENABLE_EXPLABS_COARENA = _cfg("JARVIS_ENABLE_EXPLABS_COARENA", "false").lower() in ("1", "true", "yes")
+    # Active vision & hardware subsystems
+    ENABLE_MEDIAPIPE = _cfg("JARVIS_ENABLE_MEDIAPIPE", "true").lower() in ("1", "true", "yes")
 
     # Optional local model services
-    OLLAMA_BASE_URL = (_cfg("OLLAMA_BASE_URL") or "http://127.0.0.1:11434").rstrip("/")
-    MOONSHINE_MODEL = _cfg("MOONSHINE_MODEL")
     OFFLINE_STT_MODEL = _cfg("OFFLINE_STT_MODEL")
     PIPER_MODEL_PATH = _discover_piper_model()
 

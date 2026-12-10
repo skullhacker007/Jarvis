@@ -10,7 +10,6 @@ from core.llm_client import LLMRouter
 from core.model_selector import DynamicModelSelector, ModelCandidate
 from core.persona import build_system_prompt, SYSTEM_PERSONA
 from core.telemetry import PipelineTelemetry
-from core.speculative import SpeculativeTurnAgent
 from core.task_planner import TaskPlanner
 from core.skills_registry import SkillsRegistry, CustomSkill
 from core.swarm_engine import DEFAULT_AGENTS, SwarmEngine
@@ -47,17 +46,13 @@ class TestCoreModules(unittest.TestCase):
         with patch.object(Config, "GROQ_API_KEY", ""), \
                 patch.object(Config, "GROQ_BASE_URL", "https://api.groq.com/openai/v1"), \
                 patch.object(Config, "GOOGLE_API_KEY", ""), \
-                patch.object(Config, "FREEMODEL_API_KEY", ""), \
-                patch.object(Config, "EXPLABS_API_KEY", ""), \
-                patch.object(Config, "COARENA_API_KEY", ""):
+                patch.object(Config, "FREEMODEL_API_KEY", ""):
             self.assertEqual(DynamicModelSelector._provider_specs(), [])
 
         with patch.object(Config, "GROQ_API_KEY", "configured-key"), \
                 patch.object(Config, "GROQ_BASE_URL", "https://api.groq.com/openai/v1"), \
                 patch.object(Config, "GOOGLE_API_KEY", ""), \
-                patch.object(Config, "FREEMODEL_API_KEY", ""), \
-                patch.object(Config, "EXPLABS_API_KEY", ""), \
-                patch.object(Config, "COARENA_API_KEY", ""):
+                patch.object(Config, "FREEMODEL_API_KEY", ""):
             providers = DynamicModelSelector._provider_specs()
             self.assertEqual([provider["provider"] for provider in providers], ["GROQ"])
             self.assertEqual(providers[0]["base_url"], "https://api.groq.com/openai/v1")
@@ -66,24 +61,16 @@ class TestCoreModules(unittest.TestCase):
         with patch.object(Config, "GROQ_API_KEY", ""), \
                 patch.object(Config, "GOOGLE_API_KEY", ""), \
                 patch.object(Config, "FREEMODEL_API_KEY", "freemodel-key"), \
-                patch.object(Config, "FREEMODEL_BASE_URL", "https://freemodel.in/v1"), \
-                patch.object(Config, "EXPLABS_API_KEY", "explabs-key"), \
-                patch.object(Config, "EXPLABS_BASE_URL", "https://explabs.example/v1"), \
-                patch.object(Config, "COARENA_API_KEY", "coarena-key"), \
-                patch.object(Config, "COARENA_BASE_URL", "https://coarena.example/v1"):
+                patch.object(Config, "FREEMODEL_BASE_URL", "https://freemodel.in/v1"):
             providers = DynamicModelSelector._provider_specs()
 
         self.assertEqual(
             [provider["provider"] for provider in providers],
-            ["FREEMODEL", "EXPLABS", "COARENA"],
+            ["FREEMODEL"],
         )
         self.assertEqual(
             [provider["base_url"] for provider in providers],
-            [
-                "https://freemodel.in/v1",
-                "https://explabs.example/v1",
-                "https://coarena.example/v1",
-            ],
+            ["https://freemodel.in/v1"],
         )
 
     def test_ranked_models_returns_at_most_ten_by_default_and_respects_limit(self):
@@ -114,10 +101,6 @@ class TestCoreModules(unittest.TestCase):
             with patch.object(Config, "GROQ_API_KEY", "groq-key"), \
                     patch.object(Config, "FREEMODEL_API_KEY", "freemodel-key"), \
                     patch.object(Config, "FREEMODEL_BASE_URL", "https://freemodel.in/v1"), \
-                    patch.object(Config, "EXPLABS_API_KEY", "explabs-key"), \
-                    patch.object(Config, "EXPLABS_BASE_URL", "https://explabs.example/v1"), \
-                    patch.object(Config, "COARENA_API_KEY", "coarena-key"), \
-                    patch.object(Config, "COARENA_BASE_URL", "https://coarena.example/v1"), \
                     patch("core.swarm_engine._probe_http", return_value={"online": True, "latency_ms": 1}):
                 engine = SwarmEngine.__new__(SwarmEngine)
                 engine.root = Path(root)
@@ -127,7 +110,7 @@ class TestCoreModules(unittest.TestCase):
         model_providers = [item for item in integrations if item["category"] == "Model Provider"]
         self.assertEqual(
             [item["name"] for item in model_providers],
-            ["Groq AI", "FreeModel AI", "ExpLabs AI", "CoArena AI"],
+            ["Groq AI", "FreeModel AI"],
         )
         self.assertTrue(all(item["status"] == "connected" for item in model_providers))
 
@@ -230,25 +213,6 @@ class TestCoreModules(unittest.TestCase):
         tel.mark_first_token()
         tel.mark_first_audio()
         self.assertGreater(tel.t_first_audio, 0.0)
-
-    def test_speculative_turn_agent(self):
-        agent = SpeculativeTurnAgent()
-        agent.current_prompt_prefix = "open vs code"
-        agent.draft_text = '{"action":"open_app","target":"code"}'
-        agent.is_drafting = True
-
-        # Test match & promotion
-        promoted = agent.promote_draft_if_matches("open vs code please")
-        self.assertEqual(promoted, '{"action":"open_app","target":"code"}')
-        self.assertFalse(agent.is_drafting)
-
-        # Test mismatch & discard
-        agent.current_prompt_prefix = "open vs code"
-        agent.draft_text = '{"action":"open_app"}'
-        agent.is_drafting = True
-        discarded = agent.promote_draft_if_matches("what is the weather")
-        self.assertIsNone(discarded)
-        self.assertFalse(agent.is_drafting)
 
     def test_task_planner_decomposition(self):
         steps = TaskPlanner.decompose_directive("open notepad and then search for quantum computing")

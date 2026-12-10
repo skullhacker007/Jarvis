@@ -6,17 +6,18 @@ This document details the complete functional skills, system actions, execution 
 
 ## ⚡ 1. Finalized Component Matrix
 
-| Component | Primary (Online) | Fallback (Offline / Failover) | Technical Role |
+| Component | Primary (Local / Active) | Fallback (Failover) | Technical Role |
 | :--- | :--- | :--- | :--- |
-| **Real-Time Voice Pipeline** | **Voice Mode Router + Deepgram/Kokoro** (`voice/mode_router.py`, `src/modules/voicePipeline.js`) | Local Audio Loop | Manages full-duplex audio streams, barge-in, and deterministic turn handling (`pipecat_voice_agent.py` archived). |
-| **Audio Enhancement** | **WebRTC AEC3 (`pyaec`) + RNNoise** (`voice/audio_enhancer.py`) | Direct PCM Pass-Through | Acoustic echo cancellation and noise suppression on 16 kHz mono PCM. |
+| **Real-Time Voice Pipeline** | **Voice Mode Router + Pipecat + Kokoro** (`voice/mode_router.py`, `voice/pipecat_voice_agent.py`, `src/modules/voicePipeline.js`) | Local Audio Loop | Manages full-duplex audio streams, Silero VAD, `openWakeWord` (`hey_jarvis`), barge-in, and deterministic turn handling. |
+| **Audio Enhancement** | **WebRTC AEC3 (`pyaec`)** (`voice/audio_enhancer.py`) | Direct PCM Pass-Through | Acoustic echo cancellation on 16 kHz mono PCM. |
 | **Speaker Verification** | **ECAPA-TDNN** (`voice/ecapa_verifier.py`) | Open Access (Unenrolled) | 192-d SpeechBrain speaker embeddings with anti-spoofing liveness checks. |
-| **Speech-to-Text (STT)** | **Deepgram Flux** | **Faster-Whisper / Web Speech** (Local) | Real-time streaming transcription with conversational boundary awareness. |
-| **Text-to-Speech (TTS)** | **Cartesia Sonic** | **Kokoro-82M ONNX + Piper TTS** | Primary: ~90ms conversational audio. Fallback: studio-quality local neural synthesis. |
-| **Core LLM** | Configured provider catalogs | Other available configured providers | Models are discovered and evaluated at runtime without pinned model IDs. |
-| **Database & Vectors** | Local SQLite / FTS | Local JSONL buffer | Local memory and retrieval; optional external database sync requires explicit configuration. |
-| **Long-Term Memory** | Central Memory Manager *(SQLite)* | Local JSONL Write-Ahead Log | Stores facts, preferences, conversations, and confirmed actions locally. |
-| **RAG & Citations** | Local document retrieval | Local Document Cache | Optional vector retrieval requires configured local embeddings and database credentials. |
+| **Speech-to-Text (STT)** | **Faster-Whisper** (Local) | **Web Speech API** (Browser) | Local offline & browser transcription. |
+| **Text-to-Speech (TTS)** | **Kokoro-82M ONNX (`kokoro-v0_19.onnx`)** | **Piper ONNX (`en_GB-alan-medium.onnx`) + Windows SAPI5** | Studio-quality local neural synthesis (`kokoro_onnx` -> `piper` -> `pyttsx3`). |
+| **Core LLM** | Configured Cloud Catalogs (Groq, Google, FreeModel) | Other available configured providers | Models are discovered and evaluated at runtime without pinned model IDs. |
+| **Database & Vectors** | Local SQLite / FTS5 + 128-d Hash Embeddings | Local JSONL buffer | Local memory and document retrieval. |
+| **Long-Term Memory** | Central Memory Manager *(SQLite)* | Local JSONL Write-Ahead Log | Stores facts, preferences, conversations, and confirmed actions locally across 5 stores. |
+| **RAG & Citations** | **Hybrid RAG Engine** (`memory/rag_engine.py`, `memory/knowledge_graph.py`) | Local Document Cache + BM25/TF-IDF | BM25/TF-IDF reranking and 1-hop Knowledge Graph expansion with strict citations. |
+| **Vision & Gestures** | **MediaPipe Tasks Vision** (`src/vendor/mediapipe/`) + **WGC / UIA / Native OCR** | CPU Delegate / GDI Fallback | On-device `holistic_landmarker.task`, `efficientdet_lite0.tflite`, `efficientnet_lite0.tflite`, One-Euro Filter PC control, and Win32 screen intelligence. |
 | **Live Web Research** | **Tavily Search API** (`tools/web_search.py`) | DuckDuckGo | Real-time news and factual validation with cited URLs and TTL caching. |
 | **Browser Automation** | **Playwright Controller** (`tools/playwright_browser.py`) | Default System Browser | Persistent Chromium automation via local HTTP control on port `5006`. |
 | **Telemetry & Metrics** | **Custom Pipeline Profiler** (`core/telemetry.py`) | Built-in | Tracks live Time-To-First-Audio (TTFA) and probes local service health. |
@@ -91,9 +92,9 @@ Hot-loaded by `core/skills_registry.py` without binary recompilation:
 * **Modules:** [`src-tauri/src/lib.rs`](src-tauri/src/lib.rs), [`src-tauri/src/permissions.rs`](src-tauri/src/permissions.rs), [`config.py`](config.py)
 * **Capability:** Encrypts API keys using `CryptProtectData` (`crypt32.dll`) into `data/vault.enc` and enforces `Allow` / `Ask` / `Deny` permissions on sensitive actions.
 
-### 6. Local Memory & Optional Document Retrieval
-* **Modules:** [`memory/memory_manager.py`](memory/memory_manager.py), [`memory/rag_engine.py`](memory/rag_engine.py), [`memory/db_postgres.py`](memory/db_postgres.py), [`memory/sync_queue.py`](memory/sync_queue.py)
-* **Capability:** SQLite-backed memory by default. Optional PostgreSQL retrieval/sync is disabled unless complete credentials and explicit enablement are provided in `.env.local`.
+### 6. Local Memory & Document Retrieval
+* **Modules:** [`memory/memory_manager.py`](memory/memory_manager.py), [`memory/rag_engine.py`](memory/rag_engine.py), [`memory/knowledge_graph.py`](memory/knowledge_graph.py), [`memory/sync_queue.py`](memory/sync_queue.py)
+* **Capability:** SQLite-backed memory (`data/jarvis_memory.db` with FTS5 + 128-d hash embeddings) paired with local BM25/TF-IDF and Knowledge Graph document retrieval.
 
 ### 7. Desktop Intelligence, WGC Capture & Native OCR
 * **Module:** [`src-tauri/src/desktop_intel.rs`](src-tauri/src/desktop_intel.rs)
@@ -107,9 +108,9 @@ Hot-loaded by `core/skills_registry.py` without binary recompilation:
 * **Modules:** [`tools/playwright_browser.py`](tools/playwright_browser.py), [`tools/dev_tools.py`](tools/dev_tools.py), [`tools/web_search.py`](tools/web_search.py), [`memory/knowledge_graph.py`](memory/knowledge_graph.py)
 * **Capability:** Persistent Chromium automation on port `5006`, environment health diagnostics, Tavily + DuckDuckGo live web search with TTL caching, and Graphify AST knowledge graph queries (`graph_stats`, `graph_explain`, `graph_path`, `graph_update`).
 
-### 10. Speculative Generation, Task Planner & Kernel Job Objects
-* **Modules:** [`core/speculative.py`](core/speculative.py), [`core/task_planner.py`](core/task_planner.py), [`src/modules/planner.js`](src/modules/planner.js), [`src-tauri/src/lib.rs`](src-tauri/src/lib.rs)
-* **Capability:** Preemptive speculative turn drafting, compound directive decomposition with rollback tracking, and kernel `JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE` lifecycle management.
+### 10. Task Planner & Kernel Job Objects
+* **Modules:** [`core/task_planner.py`](core/task_planner.py), [`src/modules/planner.js`](src/modules/planner.js), [`src-tauri/src/lib.rs`](src-tauri/src/lib.rs)
+* **Capability:** Compound directive decomposition with rollback tracking, and kernel `JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE` lifecycle management.
 
 ### 11. Voice Mode Router, Global Push-to-Talk & Delayed-Render Clipboard
 * **Modules:** [`voice/mode_router.py`](voice/mode_router.py), [`voice/text_postprocess.py`](voice/text_postprocess.py), [`src-tauri/src/hotkey_ptt.rs`](src-tauri/src/hotkey_ptt.rs), [`src-tauri/src/paste_tx.rs`](src-tauri/src/paste_tx.rs)
@@ -118,3 +119,7 @@ Hot-loaded by `core/skills_registry.py` without binary recompilation:
 ### 12. Department & Swarm Agents (Legal & BizDev)
 * **Modules:** [`core/swarm_engine.py`](core/swarm_engine.py), [`src-tauri/src/swarm.rs`](src-tauri/src/swarm.rs), [`agents/legal/`](agents/legal/), [`agents/bizdev/`](agents/bizdev/), [`src/modules/tirupatiWorkflow.js`](src/modules/tirupatiWorkflow.js)
 * **Capability:** Multi-agent swarm task dispatch (`data/swarm_state.db` + `http://127.0.0.1:5008`), Legal department workflows (`LEG-01` High Court Case, `LEG-02` Tirupati Court Case, `LEG-03` Company Policies + Playwright court scrapers), and BizDev agents (`BIZ-01` Job Scout, `BIZ-02` Company Project Manager, `BIZ-03` Freelance Scout).
+
+### 13. On-Device MediaPipe Vision, Webcam Gesture PC Control & Soundscape
+* **Modules:** [`src/modules/gestureControl.js`](src/modules/gestureControl.js), [`src/modules/soundscape.js`](src/modules/soundscape.js), [`src/main.js`](src/main.js), [`src/vendor/mediapipe/models/`](src/vendor/mediapipe/models/)
+* **Capability:** Runs local MediaPipe WASM models (`holistic_landmarker.task` for face/pose/hand landmarks, `efficientdet_lite0.tflite` for 2D object detection, `efficientnet_lite0.tflite` for image classification), smooths hand coordinates via a One-Euro Filter + clutch/hysteresis state machine for hands-free cursor/scroll control, and synthesizes sci-fi HUD audio cues purely via Web Audio API oscillators.

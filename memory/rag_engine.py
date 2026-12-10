@@ -30,52 +30,10 @@ class HybridRAGEngine:
         self.initialize_index()
 
     def initialize_index(self):
-        """Builds or connects to the PostgreSQL vector store via LlamaIndex when configured."""
-        postgres_configured = all((
-            Config.PG_HOST,
-            Config.PG_DATABASE,
-            Config.PG_USER,
-            Config.PG_PASSWORD,
-        ))
-        if not postgres_configured:
-            logger.info("Vector RAG is disabled because external database configuration is not set.")
-            self.is_cloud_rag = False
-            return False
-
-        try:
-            from llama_index.core import SimpleDirectoryReader, VectorStoreIndex, StorageContext
-            from llama_index.vector_stores.postgres import PGVectorStore
-
-            pg_vector_store = PGVectorStore.from_params(
-                database=Config.PG_DATABASE,
-                host=Config.PG_HOST,
-                password=Config.PG_PASSWORD,
-                port=Config.PG_PORT,
-                user=Config.PG_USER,
-                table_name="rag_documents_index",
-                embed_dim=1536
-            )
-
-            storage_context = StorageContext.from_defaults(vector_store=pg_vector_store)
-
-            # Ingest local documents if present
-            documents = SimpleDirectoryReader(str(self.documents_dir), recursive=True).load_data()
-            if documents:
-                index = VectorStoreIndex.from_documents(documents, storage_context=storage_context)
-            else:
-                index = VectorStoreIndex.from_vector_store(pg_vector_store)
-
-            self.query_engine = index.as_query_engine(
-                similarity_top_k=3,
-                response_mode="compact"
-            )
-            self.is_cloud_rag = True
-            logger.info("Hybrid RAG Engine online with OCI pgvector backend.")
-            return True
-        except Exception as e:
-            logger.info(f"Operating in resilient local document RAG mode: {e}")
-            self.is_cloud_rag = False
-            return False
+        """Initializes local BM25/TF-IDF and Knowledge Graph document retrieval."""
+        self.query_engine = None
+        self.is_cloud_rag = False
+        return False
 
     def expand_query(self, query: str) -> list[str]:
         """Expands query terms, stripping conversational filler and adding key tokens."""

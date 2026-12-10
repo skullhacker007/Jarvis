@@ -48,13 +48,10 @@ class PiperTTSFallback:
         except Exception as e:
             logger.debug(f"Local Neural TTS service on port 5000 unreachable: {e}")
 
-        # 2. Direct Kokoro-ONNX int8 in-process synthesis
+        # 2. Direct Kokoro-ONNX in-process synthesis
         try:
-            kokoro_model = Path(Config.BASE_DIR) / "models" / "kokoro" / "kokoro-v1.0.int8.onnx"
-            kokoro_voices = Path(Config.BASE_DIR) / "models" / "kokoro" / "voices-v1.0.bin"
-            if not kokoro_model.exists():
-                kokoro_model = Path(Config.BASE_DIR) / "models" / "kokoro" / "kokoro-v0_19.onnx"
-                kokoro_voices = Path(Config.BASE_DIR) / "models" / "kokoro" / "voices.bin"
+            kokoro_model = Path(Config.BASE_DIR) / "models" / "kokoro" / "kokoro-v0_19.onnx"
+            kokoro_voices = Path(Config.BASE_DIR) / "models" / "kokoro" / "voices.bin"
             if kokoro_model.exists() and kokoro_voices.exists():
                 from kokoro_onnx import Kokoro
                 import soundfile as sf
