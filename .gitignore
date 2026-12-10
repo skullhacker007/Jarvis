@@ -70,4 +70,7 @@ pnpm-lock.yaml
 *.exe
 Jarvis.exe
 
+# Generated Knowledge Graph output
+graphify-out/
+
 credentials/

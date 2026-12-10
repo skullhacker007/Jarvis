@@ -168,20 +168,19 @@ Each executable rule row uses pipe-delimited columns:
 | `BIZ-02` | Company Project Manager | `agents/bizdev/project_manager.py` | `agents/bizdev/base.py` |
 | `BIZ-03` | Freelance Scout | `agents/bizdev/freelance_scout.py` | `agents/bizdev/base.py` |
 
-### 5.3 Core Multi-Agent Orchestration Roster
+### 5.3 Core Multi-Agent Orchestration Roster (9 Subsystem Agents)
 | Tier | Agent | Key Paths |
 | :--- | :--- | :--- |
 | Agent 1 | Voice & Anti-Collision Arbiter | `voice/mode_router.py`, `voice/audio_enhancer.py`, `voice/ecapa_verifier.py`, `voice/text_postprocess.py`, `scripts/neural_tts_service.py`, `src/modules/voicePipeline.js`, `src-tauri/src/hotkey_ptt.rs` |
-| Agent 2 | Speculative Turn Agent | `core/speculative.py`, `src-tauri/src/lib.rs` |
-| Agent 3 | Memory, RAG & Knowledge Graph | `memory/memory_manager.py`, `memory/rag_engine.py`, `memory/knowledge_graph.py`, `memory/sync_queue.py`, `memory/db_postgres.py` |
-| Agent 4 | Web Research Agent | `tools/web_search.py`, `src-tauri/src/lib.rs` |
-| Agent 5 | Desktop Intel, UIA & Permissions | `src-tauri/src/desktop_intel.rs`, `src-tauri/src/permissions.rs`, `src-tauri/src/paste_tx.rs`, `src-tauri/src/lib.rs` |
-| Agent 6 | Phone Sync & Device Radar | `src-tauri/src/lib.rs`, `tools/pair_qr.bat`, `data/telephone_directory.json` |
-| Agent 7 | Sentinel Hardware & Telemetry | `core/telemetry.py`, `core/context.py`, `src/main.js`, `src-tauri/src/lib.rs` |
-| Agent 8 | Multimodal Vision & MediaPipe | `src-tauri/src/lib.rs`, `src/vendor/mediapipe/models/` |
-| Agent 9 | Autonomous Task Planner | `core/task_planner.py`, `src/modules/planner.js`, `src-tauri/src/lib.rs` |
-| Agent 10 | Dynamic Skills, Swarm & Browser | `core/skills_registry.py`, `skills/`, `core/swarm_engine.py`, `src-tauri/src/swarm.rs`, `src/modules/agentRing.js`, `src/modules/agentSwarm.js`, `tools/playwright_browser.py`, `tools/dev_tools.py` |
+| Agent 2 | Memory, RAG & Knowledge Graph | `memory/memory_manager.py`, `memory/rag_engine.py`, `memory/knowledge_graph.py`, `memory/sync_queue.py` |
+| Agent 3 | Web Research Agent | `tools/web_search.py`, `src-tauri/src/lib.rs` |
+| Agent 4 | Desktop Intel, UIA & Permissions | `src-tauri/src/desktop_intel.rs`, `src-tauri/src/permissions.rs`, `src-tauri/src/paste_tx.rs`, `src-tauri/src/lib.rs` |
+| Agent 5 | Phone Sync & Device Radar | `src-tauri/src/lib.rs`, `tools/pair_qr.bat`, `data/telephone_directory.json` |
+| Agent 6 | Sentinel Hardware & Telemetry | `core/telemetry.py`, `core/context.py`, `src/main.js`, `src-tauri/src/lib.rs` |
+| Agent 7 | Multimodal Vision & MediaPipe | `src-tauri/src/lib.rs`, `src/vendor/mediapipe/models/` |
+| Agent 8 | Autonomous Task Planner | `core/task_planner.py`, `src/modules/planner.js`, `src-tauri/src/lib.rs` |
+| Agent 9 | Dynamic Skills, Swarm & Browser | `core/skills_registry.py`, `skills/`, `core/swarm_engine.py`, `src-tauri/src/swarm.rs`, `src/modules/agentRing.js`, `src/modules/agentSwarm.js`, `tools/playwright_browser.py`, `tools/dev_tools.py` |
 
-### 5.4 Registered Skills (`skills/`) & MCP Servers
+### 5.4 Registered Skills (`skills/`) & MCP Discovery
 - **Skills (`skills/*.json`)**: `build_jarvis_exe.json`, `developer_workspace.json`, `dev_terminal.json`, `git_status_check.json`, `run_tests_suite.json`, `system_diagnostics.json`
-- **MCP Servers**: `jarvis-tauri-ipc` (18 Tauri IPC commands), `jarvis-playwright` (`http:5006`), `jarvis-web-research` (`tools/web_search.py`), `jarvis-skills-registry` (`core/skills_registry.py`), `jarvis-memory-rag` (`memory/memory_manager.py`, `memory/rag_engine.py`)
+- **MCP Discovery (`src-tauri/src/swarm.rs#discover_mcp`)**: Enumerates internal capability surfaces (`jarvis-tauri-ipc`, `jarvis-playwright` on `:5006`, `jarvis-web-research` via `tools/web_search.py`, `jarvis-skills-registry` via `core/skills_registry.py`, `jarvis-memory-rag` via `memory/memory_manager.py` + `memory/rag_engine.py`) for the Agent Mode HUD.

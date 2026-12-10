@@ -1,0 +1,11 @@
+# Real-Time Voice, STT, TTS & Speaker Verification Stack
+pipecat-ai==1.17.0
+kokoro-onnx==0.6.1
+piper-tts==1.8.0
+faster-whisper==1.2.1
+torch==2.15.0
+torchaudio==2.11.1
+onnxruntime==1.32.0
+speechbrain==1.1.2
+sounddevice==0.5.6
+pyaec==1.0.1

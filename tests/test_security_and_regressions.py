@@ -133,6 +133,17 @@ class TestSecurityAndRegressions(unittest.TestCase):
             ok, _conf, _msg = verifier.verify(np.zeros(16000, dtype=np.int16))
             self.assertFalse(ok)
 
+        with patch("voice.ecapa_verifier.os.path.exists", return_value=False):
+            verifier = EcapaSpeakerVerifier.__new__(EcapaSpeakerVerifier)
+            verifier.threshold = 0.65
+            verifier._owner_emb = None
+            verifier._classifier = None
+            ok_strict, conf_strict, _msg_strict = verifier.verify(
+                np.zeros(16000, dtype=np.int16), require_enrolled=True
+            )
+            self.assertFalse(ok_strict)
+            self.assertEqual(conf_strict, 0.0)
+
     def test_swarm_unique_ids_and_non_destructive_init(self):
         with tempfile.TemporaryDirectory() as tmp:
             db_path = Path(tmp) / "swarm.db"

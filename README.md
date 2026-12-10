@@ -9,26 +9,13 @@
 
 ---
 
-## ⚡ 1. Component & Technology Matrix
+## ⚡ 1. Architecture Overview
 
-| Component | Primary (Local / Active) | Fallback (Failover) | Technical Role & Stack |
-| :--- | :--- | :--- | :--- |
-| **Desktop Shell & Native Runtime** | **Tauri v2 + Rust (Edition 2024)** (`src-tauri/src/*.rs`) | — | Win32 APIs, `windows` 0.58, `webview2-com`, `sysinfo`, `rusqlite`, `handy-keys`, kernel Job Objects. |
-| **Desktop Intel & Safety** | **WGC + Win32 UIA + Native OCR** (`desktop_intel.rs`, `win_control.rs`, `safety.rs`, `control_bus.rs`) | GDI Screen Capture | Multi-monitor capture, coordinate-free UIA targeting, `Media_Ocr`, `jarvis.<domain>.<action>` control bus, emergency abort, and delete/format guards. |
-| **Frontend Holographic HUD** | **HTML5 / CSS3 / ES Modules** (`src/index.html`, `src/main.js`, `src/modules/*.js`) | — | Dual System/Agent Mode HUD, Web Audio soundscape, drag-and-drop center dock, and modal workflows. |
-| **On-Device Vision & Gestures** | **MediaPipe Tasks Vision WASM/WebGL** (`@mediapipe/tasks-vision`, `src/modules/gestureControl.js`) | — | `efficientdet_lite0.tflite`, `efficientnet_lite0.tflite`, `holistic_landmarker.task` + One-Euro Filter & clutch/hysteresis state machine. |
-| **Real-Time Voice Pipeline** | **Voice Mode Router + Pipecat + Silero VAD + openWakeWord** (`voice/mode_router.py`, `voice/pipecat_voice_agent.py`, `src/modules/voicePipeline.js`) | Local Audio Loop | Full-duplex 16 kHz audio, `hey_jarvis` wake word (80 ms frames), Silero VAD (32 ms frames), barge-in, and deterministic command/discussion routing. |
-| **Audio Enhancement** | **WebRTC AEC3 (`pyaec`)** (`voice/audio_enhancer.py`) | Direct PCM Pass-Through | Acoustic echo cancellation & RNNoise enhancement on 16 kHz mono PCM. |
-| **Speaker Verification** | **SpeechBrain ECAPA-TDNN** (`voice/ecapa_verifier.py`) | Open Access (Unenrolled) | 192-d speaker embeddings with anti-spoofing liveness checks. |
-| **Speech-to-Text (STT)** | **Faster-Whisper / Moonshine** (Local) | **Web Speech API** (Browser) | Local offline & browser transcription via `:5008` WebSocket & frontend pipeline. |
-| **Text-to-Speech (TTS)** | **Kokoro-82M ONNX** (`models/kokoro/kokoro-v0_19.onnx` on `:5000`) | **Piper ONNX** (`en_GB-alan-medium.onnx`) + **Windows SAPI5** | Studio-quality local neural synthesis (`kokoro_onnx` -> `piper` -> `pyttsx3`). |
-| **Core LLM Router** | **Dynamic Provider Discovery** (`core/model_selector.py`, `core/llm_client.py` on `:5008`) | Next ranked provider (`GROQ` -> `GOOGLE` -> `FREEMODEL`) | Runtime catalog discovery, latency/capability probing, sliding-window compression, and prompt-injection sanitization. |
-| **Long-Term Memory & Vectors** | **Central SQLite + FTS5 + 128-d Hash Embeddings** (`memory/memory_manager.py`, `data/jarvis_memory.db`) | JSONL Write-Ahead Log (`memory/sync_queue.py`) | 5-store local persistence for facts, preferences, conversations, and confirmed actions. |
-| **RAG & Knowledge Graph** | **Hybrid RAG + Graphify AST** (`memory/rag_engine.py`, `memory/knowledge_graph.py`, `graphify-out/`) | Local Document Cache | BM25/TF-IDF reranking + 1-hop entity graph & Tree-sitter codebase graph queries. |
-| **Live Web Research** | **Tavily Search API** (`tools/web_search.py`) | DuckDuckGo | Real-time research with cited URLs, webpage extraction, and TTL caching. |
-| **Browser Automation** | **Playwright Chromium Controller** (`tools/playwright_browser.py` on `:5006`) | Default System Browser | Persistent Chromium automation with emergency stop & download support. |
-| **Multi-Agent Swarm & Domain Agents** | **Swarm Engine** (`core/swarm_engine.py`, `data/swarm_state.db`, `agents/`) | — | 11 departments, 33 agents, approval gates, plus Legal (`LEG-01`–`03`) & BizDev (`BIZ-01`–`03`) agents. |
-| **Telemetry & Security** | **Pipeline Profiler + Windows DPAPI Vault** (`core/telemetry.py`, `core/local_auth.py`, `crypt32.dll`) | `.env.local` / `.env` | Live TTFA/hardware profiling, per-session `:5008` token auth, and hardware-bound credential encryption (`data/vault.enc`). |
+For the full component matrix, pipeline flows, and active/fallback stack details, see [`LOGIC.md`](LOGIC.md). Key layers:
+
+- **Desktop Shell & Safety (`src-tauri/`)**: Tauri v2 + Rust (Edition 2024), WGC/GDI capture, Win32 UIA, Native OCR, `control_bus.rs`, `safety.rs` (delete/format/memory-clear guards), `permissions.rs` (`Allow`/`Ask`/`Deny`), and Windows DPAPI (user/machine-scoped) vault (`data/vault.enc`).
+- **Holographic HUD (`src/`)**: Vanilla HTML5/CSS3/ES Modules in WebView2, dual System/Agent Mode, MediaPipe Tasks Vision (`src/vendor/mediapipe/`), and Web Audio soundscape.
+- **Voice, AI, Memory & Tools (`core/`, `voice/`, `memory/`, `tools/`, `agents/`)**: Pipecat + Silero VAD + `openWakeWord` (`hey_jarvis`), `pyaec` AEC3, ECAPA-TDNN speaker verification (fail-closed for sensitive actions when `require_enrolled=True`), Faster-Whisper/Moonshine STT (local STT requires cached `base.en` weights), Kokoro-82M (`kokoro-v0_19.onnx` on `:5000`) with Piper/SAPI5 fallbacks, dynamic LLM discovery (Groq, Google, FreeModel) + local Ollama (`core/local_router.py`), SQLite FTS5 + 128-d lightweight hashed vectors, Playwright (`:5006`), Tavily/DuckDuckGo, and 11-department / 33-agent swarm (`:5008`).
 
 ---
 
@@ -143,7 +130,7 @@ Jarvis/
 │   ├── web_search.py               # Tavily real-time research with DuckDuckGo fallback
 │   ├── dev_tools.py                # Git, venv/uv/Node/Cargo doctor, test runner & Graphify tools
 │   ├── playwright_browser.py       # Persistent Chromium Playwright controller (port 5006)
-│   ├── platform-tools/             # Android ADB binaries (adb.exe, AdbWinApi.dll, etc.)
+│   ├── platform-tools/             # Android ADB binaries (gitignored; download locally)
 │   └── pair_qr.bat                 # Wireless ADB pairing script
 │
 ├── skills/                         # Dynamic user-extensible JSON skill macros
@@ -154,23 +141,23 @@ Jarvis/
 │   ├── run_tests_suite.json        # Run automated unit tests
 │   └── system_diagnostics.json     # Full hardware telemetry report macro
 │
-├── models/                         # Local Neural Models
-│   ├── kokoro/                     # Kokoro-82M ONNX weights, voices & tokenizer
+├── models/                         # Local Neural Models (gitignored; download locally)
+│   ├── kokoro/                     # Kokoro-82M ONNX (`kokoro-v0_19.onnx`, `voices.bin`, `voices.json`)
 │   └── piper/                      # Piper ONNX fallback voice (`en_GB-alan-medium.onnx` + `.json`)
 │
 ├── data/                           # Runtime State, Databases & Cache
 │   ├── jarvis_memory.db            # Central SQLite memory database
 │   ├── swarm_state.db              # Swarm departments, agents, tasks & activity database
 │   ├── telephone_directory.json    # Dynamic user-managed contact directory
-│   ├── vault.enc                   # Windows DPAPI encrypted secrets vault
+│   ├── vault.enc                   # Windows DPAPI (user/machine-scoped) encrypted secrets vault
 │   ├── ack_clips/                  # Instant acknowledgment WAV clips
 │   ├── backups/                    # Automated memory backups & tombstones
 │   ├── browser_profile/            # Persistent Playwright Chromium profile
 │   └── cache/                      # Write-ahead sync buffers, audio samples & local auth token
 │
-├── docs/                           # Audit & Baseline Reports (`BASELINE_REPORT.md`, `PHASE6_CLEANUP_AUDIT.md`)
-├── graphify-out/                   # Graphify Tree-sitter AST codebase knowledge graph (`graph.json`, `GRAPH_REPORT.md`)
-├── JarvisDB/                       # Domain agent SQLite databases (`AgentMode/agents/legal/`)
+├── docs/                           # Audit, ADR & Baseline Reports (`adr/`, `BASELINE_REPORT.md`, `PHASE6_CLEANUP_AUDIT.md`)
+├── graphify-out/                   # Graphify Tree-sitter AST knowledge graph (gitignored; generated via `graphify update .`)
+├── JarvisDB/AgentMode/agents/legal/ # Legal agent SQLite databases (gitignored; generated at runtime)
 │
 ├── scripts/                        # Automation & Native Workers
 │   ├── neural_tts_service.py       # Kokoro-82M ONNX local HTTP synthesis daemon (port 5000)
@@ -210,7 +197,7 @@ Jarvis/
 │   ├── main.js                     # Master coordinator and lifecycle orchestration
 │   ├── styles.css                  # Sci-fi holographic neon styling
 │   ├── assets/                     # Visual assets & human_particles_preset.js
-│   ├── vendor/mediapipe/           # Local MediaPipe Tasks Vision WASM & TFLite models
+│   ├── vendor/mediapipe/           # Local MediaPipe Tasks Vision WASM & TFLite models (models gitignored)
 │   └── modules/                    # Focused ES Modules:
 │       ├── agentRing.js            # Agent Mode voice ring visualizer
 │       ├── agentSwarm.js           # 11-dept / 33-agent orbital swarm UI
@@ -245,37 +232,61 @@ Jarvis/
 
 ## 🚀 Quickstart Guide
 
+### Prerequisites (Tested Versions)
+- **Windows 10 / 11**
+- **Python 3.14+** (baseline tested with `3.14.2` in `.venv`)
+- **Node.js 24.x** (baseline tested with `v24.22.0` / npm `11.19.1`)
+- **Rust 1.96+** (Edition 2024; baseline tested with `1.96.1`)
+- **Ollama 0.40+** (optional for local LLM routing via `core/local_router.py`, e.g., `llama3.2:3b`, `qwen3.6:35b-a3b`)
+
 ### 1. Python Neural Backend Setup
 ```powershell
-cd C:\Users\Chowdary\Desktop\Project\Jarvis
+cd Jarvis
 python -m venv .venv
 .\.venv\Scripts\Activate.ps1
 pip install -r requirements.txt
+# Or for core-only without voice/ML stack:
+# pip install -r requirements-core.txt
 ```
 
-### 2. Configure Environment
+### 2. Model File Placement (Not Committed)
+Place local neural TTS models (gitignored) in:
+- `models/kokoro/kokoro-v0_19.onnx` (plus `voices.bin` and `voices.json`) — primary Kokoro-82M TTS
+- `models/piper/en_GB-alan-medium.onnx` (plus `.onnx.json`) — Piper fallback TTS
+
+### 3. Configure Environment & Google Sheets
 Copy `.env.example` to `.env.local` and add credentials for the providers you intend to use:
 * `GROQ_API_KEY` (optional `GROQ_BASE_URL`): discovers Groq's OpenAI-compatible model catalog.
 * `GOOGLE_API_KEY` (optional `GOOGLE_BASE_URL`): discovers Google Gemini models.
 * `FREEMODEL_API_KEY` (optional `FREEMODEL_BASE_URL`): FreeModel catalog; defaults to `https://freemodel.in/v1`.
 * `TAVILY_API_KEY`: Tavily web search API key.
 * `JARVIS_DEFAULT_LOCAL_TTS`: Local neural TTS (`kokoro` primary, `piper` fallback).
+* **Google Sheets (Legal Agents `LEG-01`, `LEG-02`)**: Create a Google Cloud service account, download the JSON key into `credentials/` (gitignored), and share the target Google Sheet with the service account email.
 
-### 3. Run Automated Tests
+### 4. Automated Test Status (23 Suites: 21 Python + 2 Node.js)
 ```powershell
-# Python test suite
+# Python test suite (119 tests; 118 passed, 1 skipped unless GOOGLE_SHEETS_TEST_ID is set)
 .\.venv\Scripts\python.exe -m unittest discover -s tests -v
 
-# Rust backend library tests
-cargo test --manifest-path src-tauri\Cargo.toml --lib
-
-# Frontend JS controller tests
+# Frontend JS controller tests (2/2 passing)
 node tests/test_voice_pipeline_controller.mjs
 node tests/test_jarvis_brain.mjs
+
+# Rust backend library tests (compiles cleanly; runtime may fail with 0xc0000139 if DLLs are missing from PATH)
+cargo test --manifest-path src-tauri\Cargo.toml --lib
 ```
 
-### 4. Build & Run Desktop Application
+### 5. Build & Run Desktop Application
 ```powershell
 npm run build:exe
 .\Run_Jarvis.bat
 ```
+
+---
+
+## ⚠️ Known Issues & Troubleshooting
+- **Rust `cargo test` (`0xc0000139 STATUS_ENTRYPOINT_NOT_FOUND`)**: `cargo test --no-run` compiles cleanly, while test execution can fail on Windows if WebView2/runtime DLLs are not on `PATH`.
+- **Voice E2E Test (`tests/test_voice_pipeline_e2e.py`)**: Standalone E2E calls `127.0.0.1:5091/v1/audio/ack` and requires a valid `:5008`/audio auth token (returns HTTP 401 without one).
+- **Local STT (`Faster-Whisper`)**: Requires `base.en` cached locally before `local_files_only=True` succeeds.
+- **Missing `.onnx` Models**: If Kokoro/Piper `.onnx` files are absent, TTS falls back to Windows SAPI5 (`pyttsx3`).
+- **Rebuilding `Jarvis.exe`**: Stop any running `Jarvis.exe` process before running `npm run build:exe`.

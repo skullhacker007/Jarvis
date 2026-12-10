@@ -271,7 +271,6 @@ async def serve_ai_router(port: int = 5008):
         return web.json_response({
             "status": "ok",
             "service": "unified-llm-router",
-            "speculative_enabled": os.getenv("JARVIS_ENABLE_SPECULATIVE", "0").strip().lower() in ("1", "true", "yes", "on"),
         })
 
     async def handle_models(req):

@@ -140,7 +140,7 @@ Tauri v2 Rust Shell (Jarvis.exe)
 | Technology | Purpose (What we use it for) | Where it is used |
 | :--- | :--- | :--- |
 | **SQLite + FTS5** | Local primary database (`data/jarvis_memory.db`) with full-text search across 5 stores (`explicit`, `conversation`, `project`, `action`, `session`) | `memory/memory_manager.py`, `src-tauri/src/swarm.rs` (`rusqlite`) |
-| **128-d Hash Embeddings** | Local lightweight semantic vector similarity inside SQLite memory | `memory/memory_manager.py` |
+| **128-d Lightweight Hashed Vectors** | Local lexical/bag-of-features similarity inside SQLite memory | `memory/memory_manager.py` |
 | **BM25 / TF-IDF Reranker** | Reranks retrieved document chunks with exact file/page citations | `memory/rag_engine.py` |
 | **Local Knowledge Graph** | Zero-LLM entity/concept graph (`data/knowledge_graph.json`) for 1-hop query expansion | `memory/knowledge_graph.py` |
 | **Graphify (Tree-sitter AST)** | Codebase knowledge graph (`graphify-out/graph.json`) for symbol/path/architecture queries | `memory/knowledge_graph.py`, `tools/dev_tools.py` |
@@ -167,7 +167,7 @@ Tauri v2 Rust Shell (Jarvis.exe)
 
 | Technology | Purpose (What we use it for) | Where it is used |
 | :--- | :--- | :--- |
-| **Windows DPAPI (`crypt32.dll`)** | Hardware-bound encryption at rest for API keys (`data/vault.enc`) | `src-tauri/src/lib.rs`, `config.py` |
+| **Windows DPAPI (`crypt32.dll`)** | Windows DPAPI (user/machine-scoped) encryption at rest for API keys (`data/vault.enc`) | `src-tauri/src/lib.rs`, `config.py` |
 | **Local Session Bearer Token** | Secures localhost HTTP/WS endpoints on `:5008` (`data/cache/.local_token`) | `core/local_auth.py`, `src/modules/tauriBridge.js` |
 | **Safety & Control Bus** | Validated `jarvis.<domain>.<action>` routing, emergency abort (`ABORT_SIGNAL`), audit log, permanent delete/format/memory-clear blocks | `src-tauri/src/control_bus.rs`, `src-tauri/src/safety.rs` |
 | **Permissions Policy Engine** | Enforces `Allow` / `Ask` / `Deny` rules before system/desktop actions | `src-tauri/src/permissions.rs`, `core/permissions.py` |
@@ -198,7 +198,7 @@ Tauri v2 Rust Shell (Jarvis.exe)
 | **Tauri v2 + Rust (Edition 2024) + WebView2** | Native Windows desktop app (`Jarvis.exe`), IPC bridge, safety/control bus, and web UI host |
 | **Vanilla JS (ES Modules) + HTML5/CSS3** | Dual-mode holographic HUD, controls, particle canvas, swarm ring, and modular client logic |
 | **Python 3 + `aiohttp`** | Async local HTTP & WebSocket backend servers (`:5008`, `:5000`, `:5006`) |
-| **Groq / Google Gemini / FreeModel** | Active cloud LLM providers (discovered and ranked dynamically) |
+| **Groq / Google Gemini / FreeModel / Ollama** | Active cloud & local LLM providers (`core/local_router.py` routes to Ollama `llama3.2:3b` / `qwen3.6:35b-a3b`) |
 | **Faster-Whisper / Moonshine / Web Speech API** | Local/browser Speech-to-Text (STT) |
 | **Kokoro-82M ONNX (`kokoro-v0_19.onnx`)** | Primary local neural Text-to-Speech (TTS) |
 | **Web Audio API (`AudioContext`) + `sounddevice`** | Mic capture, 16 kHz PCM audio, TTS playback, and synthesized UI sound effects |
@@ -207,13 +207,13 @@ Tauri v2 Rust Shell (Jarvis.exe)
 | **SpeechBrain ECAPA-TDNN** | 192-d speaker verification to authenticate the owner's voice |
 | **Pipecat** | Full-duplex frame-based voice pipeline orchestration |
 | **SQLite + FTS5 + `rusqlite`** | Primary local database (`jarvis_memory.db`, `swarm_state.db`, legal DBs) with full-text search |
-| **128-d Hash Embeddings + BM25 / TF-IDF** | Local semantic similarity, document search, and citation ranking |
+| **128-d Hashed Vectors + BM25 / TF-IDF** | Local lexical similarity, document search, and citation ranking |
 | **Local Knowledge Graph + Graphify (Tree-sitter AST)** | Zero-LLM entity graph (`knowledge_graph.json`) and codebase AST graph (`graphify-out/graph.json`) |
 | **Playwright (Chromium)** | Browser automation (`:5006`) and legal court update scrapers |
 | **Tavily API + DuckDuckGo** | Live web search with URL citations and offline/free fallback |
 | **Windows Graphics Capture (WGC) + GDI + Native OCR + UIA** | Screen capture, offline OCR, and coordinate-free desktop control |
 | **`handy-keys` (Rust)** | Global Push-to-Talk hotkey (`ctrl+shift+space`) |
-| **Windows DPAPI (`crypt32.dll`)** | Hardware-bound secret encryption (`data/vault.enc`) |
+| **Windows DPAPI (`crypt32.dll`)** | Windows DPAPI (user/machine-scoped) secret encryption (`data/vault.enc`) |
 | **ADB + mDNS + 37×37 QR** | Wireless/USB Android phone discovery, calls, and notifications |
 | **MediaPipe (`HolisticLandmarker`, `EfficientDet-Lite0`, `EfficientNet-Lite0`) + One-Euro Filter** | Active on-device webcam face/pose/hand tracking, object detection, classification, and gesture PC control |
 | **`google-auth` (Google Sheets API v4)** | Active service-account auth for Legal court case Google Sheets sync (`agents/legal/tirupati_court_case.py`) |
@@ -224,6 +224,6 @@ Tauri v2 Rust Shell (Jarvis.exe)
 
 | Technology / File | Where it sits in project | Status |
 | :--- | :--- | :--- |
-| **Piper TTS (`en_GB-alan-medium.onnx`)** | `models/piper/`, `voice/tts_piper.py` | **Idle fallback** — only runs if Kokoro-82M (`kokoro-v0_19.onnx`) fails or is disabled |
-| **Windows SAPI5 (`pyttsx3`)** | `scripts/neural_tts_service.py`, `voice/tts_piper.py` | **Idle emergency fallback** — only runs if both Kokoro and Piper fail |
+| **Piper TTS (`en_GB-alan-medium.onnx`)** | `models/piper/`, `voice/tts_piper.py` | **Tested working, not default** — runs as fallback if Kokoro-82M (`kokoro-v0_19.onnx`) fails or is disabled |
+| **Windows SAPI5 (`pyttsx3`)** | `scripts/neural_tts_service.py`, `voice/tts_piper.py` | **Tested working, not default** — emergency fallback if both Kokoro and Piper fail |
 | **Archived Asset Generators** | `scripts/_archive/asset_generators/` | **Archived** — one-off offline scripts moved out of active runtime scripts |

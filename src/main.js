@@ -5353,7 +5353,6 @@ let lastAckKey = null;
 let discussionHistory = [];
 let lastProcessedVoice = "";
 let lastProcessedTime = 0;
-let speculativeDraftTimer = null;
 
 const voicePipeline = new VoicePipelineController({
   onStateChange: (state, detail) => {
@@ -5363,26 +5362,8 @@ const voicePipeline = new VoicePipelineController({
     if (visorStatusLabel && interimText) {
       visorStatusLabel.textContent = `LISTENING // "${interimText.slice(0, 64)}"`;
     }
-    if (speculativeDraftTimer) {
-      clearTimeout(speculativeDraftTimer);
-      speculativeDraftTimer = null;
-    }
-    if (window.__jarvisSpeculativeEnabled && interimText && interimText.trim().length >= 6) {
-      const snapshot = interimText.trim();
-      speculativeDraftTimer = setTimeout(() => {
-        authFetch("http://127.0.0.1:5008/speculative/draft", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ partial_text: snapshot, history: discussionHistory.slice(-10) }),
-        }).catch(() => {});
-      }, 350);
-    }
   },
   onFinalTranscript: (finalText) => {
-    if (speculativeDraftTimer) {
-      clearTimeout(speculativeDraftTimer);
-      speculativeDraftTimer = null;
-    }
     const normalized = normalizeVoiceTranscription(finalText);
     if (!normalized) return;
     if (/\babort\b/i.test(normalized)) {
@@ -5669,10 +5650,6 @@ async function streamDiscussionAndSpeak(promptText, source = "voice") {
       const hResp = await authFetch("http://127.0.0.1:5008/health", { signal: healthCtrl.signal });
       clearTimeout(hTimer);
       if (hResp.ok) {
-        try {
-          const hJson = await hResp.clone().json();
-          window.__jarvisSpeculativeEnabled = Boolean(hJson?.speculative_enabled);
-        } catch (e) {}
         const resp = await authFetch("http://127.0.0.1:5008/chat/stream", {
           method: "POST",
           headers: { "Content-Type": "application/json" },

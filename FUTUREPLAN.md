@@ -1,79 +1,61 @@
-Desktop control tools
-Active screen control (capture, recording, multi-monitor, DPI)
-Click UI (named buttons, fields, menus, tabs)
-Scan active window (control tree and text)
-Capture, scan, and control (screenshots, OCR, vision model)
-Playwright browser controller
-Page controls (click, type, scroll, forms, downloads, uploads)
-Browser launch (Chrome, Edge, Firefox, headless)
-Chrome attach to your everyday browser over CDP
-Browser tabs, history, cookies, and PDFs
-JARVIS self-control (show, hide, focus its own window)
-JARVIS self-control (read and change its settings)
-JARVIS self-control (restart, reload modules, update)
-Shell and scripting (PowerShell, cmd, Python, elevated)
-Files: read, write, create, move, copy, search, and watch
-File and folder deletion, the Recycle Bin, and shell deletes (allowed)
-Open, edit, and convert documents, PDFs, and spreadsheets
-Archive compress and extract
-Clipboard: text, images, and files
-Launch apps by name, path, or Start menu
-List running processes and check whether one is running
-Close apps and force-quit unresponsive ones
-Office automation (Word, Excel, Outlook)
-Install software and updates (winget or installers)
-Silent uninstall (registry strings, msiexec, or winget)
-Services: start, stop, check, and delete
-Scheduled tasks: create, run, list, and delete
-Registry: read, write, and delete keys
-Environment variables: read and set
-Audio: volume, mute, and output device
-Display: brightness, resolution, and layout
-Wi-Fi, Bluetooth, and network adapters
-Power: sleep, shutdown, restart, lock, and battery
-Printers
-Microphone and camera (for voice and vision)
-Windows Settings pages and notifications
-Date, time, and time zone
-Network: HTTP requests, API calls, connectivity, ping, and open ports
-Windows event logs and error reports
-System monitoring: CPU, memory, disk, and network
-JARVIS's own action log and state backup
-Abort: global hotkey, plus typed or spoken "abort"
-Deny list: format, diskpart, bcdedit, and memory-clear blocked
-Admin rights: elevated launch and autostart with highest privileges at logon
-Handle dialogs, popups, and file pickers
-Window management: switch, minimize, maximize, resize, move, and close
-Mouse and keyboard: click, drag, scroll, type, and hotkeys
-Connectors: email, calendar, messaging, and cloud storage
-UI Automation Engine – Windows UI Automation (UIA), accessibility tree, element detection.
+# JARVIS Future Capabilities Roadmap
 
-Smart Visual Recognition – Identify buttons, icons, menus, dialogs and application elements using AI vision.
+This document tracks planned and proposed desktop, browser, and system-automation capabilities. All items are subject to `src-tauri/src/safety.rs` guards and the `Allow` / `Ask` / `Deny` policy in `src-tauri/src/permissions.rs`.
 
-Multi-step Task Execution – Execute complex tasks through sequential actions.
+## 1. Read-Only & Monitoring
 
-Task Memory – Remember previous actions, workflows and user preferences.
+| Capability | Status | Guard Required | Notes |
+| :--- | :--- | :--- | :--- |
+| Active screen control (capture, multi-monitor, DPI) | Implemented | `Allow` (local) | WGC + GDI fallback in `desktop_intel.rs` |
+| Scan active window (control tree and text) | Implemented | `Allow` (local) | Win32 UIA (`EnumChildWindows`) |
+| Capture, scan, and control (screenshots, OCR, vision) | Implemented | `Allow` / `Ask` | Windows Native OCR + Vision LLM |
+| Application inspection (installed apps, windows, versions) | Planned | `Allow` | Read-only inventory |
+| System monitoring (CPU, memory, disk, network) | Implemented | `Allow` | `core/telemetry.py` |
+| Windows event logs and error reports | Planned | `Ask` | Read-only diagnostics |
+| Network diagnostics (HTTP, connectivity, ping, open ports) | Planned | `Ask` | SSRF validation via `core/url_safety.py` |
+| Date, time, and time zone | Implemented | `Allow` | Dynamic host context (`core/context.py`) |
+| Network device discovery | Implemented | `Allow` | ADB USB + mDNS |
 
-Workflow Recorder – Record mouse, keyboard and application actions and replay them.
+## 2. Reversible & Interactive Automation
 
-Background Automation – Run tasks without interrupting the user's active workflow.
+| Capability | Status | Guard Required | Notes |
+| :--- | :--- | :--- | :--- |
+| Desktop control (click UI, mouse, keyboard, hotkeys) | Implemented | `Allow` / `Ask` | Routed via `control_bus.rs` |
+| Window management (switch, minimize, maximize, resize, move, close) | Implemented | `Allow` / `Ask` | `win_control.rs` |
+| Dialogs, popups, and file pickers | Planned | `Ask` | UIA dialog handling |
+| Playwright browser controller (click, type, scroll, forms, downloads, uploads) | Implemented | `Ask` | Persistent Chromium on `:5006` |
+| Browser launch (Chrome, Edge, Firefox, headless) & CDP attach | Planned | `Ask` | CDP attach to everyday browser |
+| Browser tabs, history, cookies, and PDFs | Planned | `Ask` | Requires explicit permission |
+| Clipboard (text, images, files) | Implemented | `Allow` / `Ask` | `paste_tx.rs` |
+| Files (read, write, create, move, copy, search, watch) | Partial | `Ask` | Write/move requires policy |
+| Open, edit, and convert documents, PDFs, and spreadsheets | Planned | `Ask` | Office / document automation |
+| Archive compress and extract | Planned | `Ask` | Local archive helper |
+| Launch, list, and close apps | Implemented | `Allow` / `Ask` | Force-quit requires `Ask` |
+| Audio (volume, mute, output device) & Display (brightness, layout) | Partial | `Allow` / `Ask` | System audio ducking active |
+| Microphone and camera (voice and vision) | Implemented | `Allow` | Local audio + MediaPipe |
+| Windows Settings pages, notifications, printers | Planned | `Ask` | OS integration |
+| Wi-Fi, Bluetooth, and network adapters | Planned | `Ask` | Adapter state changes require `Ask` |
+| JARVIS self-control (window, settings, restart, reload, action log, backup) | Partial | `Allow` / `Ask` | Core window/log active |
+| Multi-step task execution, workflow recorder, scheduler, session management | Partial | `Ask` | `core/task_planner.py` |
+| Error detection and recovery, permission manager, Automation API | Implemented | `Allow` / `Ask` | `permissions.rs` + `swarm.rs` |
+| Connectors (email, calendar, messaging, cloud storage) | Planned | `Ask` | OAuth / scoped credentials |
 
-Multi-application Control – Coordinate actions between multiple Windows applications.
+## 3. Destructive, Privileged & Remote Operations
 
-Error Detection and Recovery – Detect failed actions, retry and recover automatically.
+> [!IMPORTANT]
+> Items below are **not allowed by default**. Each requires explicit policy design, `safety.rs` / `permissions.rs` guard implementation, and user approval before enabling.
 
-Permission and Approval Manager – Ask permission before sensitive operations.
-
-Automation Scheduler – Schedule tasks and execute them automatically.
-
-Application Inspection – Detect installed applications, windows, versions and application states.
-
-Session Management – Manage active sessions, automation tasks and multiple desktops.
-
-Network Device Discovery – Discover and manage devices on the local network.
-
-Remote PC Control – Securely control another Windows PC.
-
-Voice Command Engine – Control Windows and applications through voice commands.
-
-Automation API – Allow other JARVIS agents to request desktop and browser actions.
+| Capability | Status | Guard Required | Notes |
+| :--- | :--- | :--- | :--- |
+| File/folder deletion & Recycle Bin | Requires policy design | `Ask` + hard-block on system/root paths | Currently hard-blocked (`delete_file`, `rmdir`) in `safety.rs` |
+| Shell and scripting (PowerShell, cmd, Python, elevated) | Partial | `Ask` + `safety.rs` deny list | Obfuscated payloads, `format`, `diskpart`, `bcdedit` blocked |
+| Install software and updates (`winget` / installers) | Planned | `Ask` + UAC confirmation | Requires explicit approval |
+| Silent uninstall (`msiexec`, `winget`, registry strings) | Planned | `Ask` + policy design | Destructive; requires approval |
+| Windows Services (start, stop, check, delete) | Planned | `Ask` + `Deny` on `delete` | Service deletion requires policy design |
+| Scheduled tasks (create, run, list, delete) | Planned | `Ask` | Persistent execution guard |
+| Registry (read, write, and delete keys) | Planned | `Ask` (write/delete) | High-risk; requires policy design |
+| Environment variables (read and set) | Planned | `Ask` (write) | System/user scope guard |
+| Power (sleep, shutdown, restart, lock) | Planned | `Ask` + confirmation | Prevents accidental shutdown |
+| Admin rights (elevated launch, autostart at logon) | Partial | `Ask` + UAC | `set_auto_startup` active |
+| Remote PC Control | Planned | `Ask` + mTLS / token auth + policy design | Out of scope until security review |
+| Hard-blocked operations (`format`, `diskpart`, `bcdedit`, `clear_memory_items`) | **Rejected / Hard-Blocked** | `Deny` (`safety.rs`) | Permanently blocked |

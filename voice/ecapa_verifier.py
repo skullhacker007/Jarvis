@@ -79,11 +79,18 @@ class EcapaSpeakerVerifier:
         self._owner_emb = vec
         return True, "Owner ECAPA-TDNN voiceprint enrolled successfully."
 
-    def verify(self, audio_data: np.ndarray) -> tuple[bool, float, str]:
+    @property
+    def is_enrolled(self) -> bool:
+        return self._owner_emb is not None
+
+    def verify(self, audio_data: np.ndarray, require_enrolled: bool = False) -> tuple[bool, float, str]:
         if self._owner_emb is None:
             if os.path.exists(EMBEDDING_PATH):
                 return False, 0.0, "ACCESS DENIED: Enrolled owner voiceprint could not be loaded."
-            return True, 1.0, "ECAPA-TDNN: No owner voiceprint enrolled yet (open access)."
+            strict = require_enrolled or os.getenv("JARVIS_ECAPA_STRICT", "").strip().lower() in ("1", "true", "yes")
+            if strict:
+                return False, 0.0, "ACCESS DENIED: No owner voiceprint enrolled (fail-closed)."
+            return True, 0.0, "ECAPA-TDNN: No owner voiceprint enrolled yet (unenrolled; sensitive actions blocked)."
         if len(audio_data) < 4800:
             return False, 0.0, "ECAPA-TDNN: Speech segment too short for verification."
         vec = self.extract_embedding(audio_data)
@@ -94,15 +101,16 @@ class EcapaSpeakerVerifier:
             return True, conf_pct, f"AUTHENTICATED: ECAPA-TDNN match ({conf_pct}%)"
         return False, conf_pct, f"ACCESS DENIED: ECAPA-TDNN mismatch ({conf_pct}%)"
 
-    def verify_with_antispoof(self, audio_data: np.ndarray) -> dict:
+    def verify_with_antispoof(self, audio_data: np.ndarray, require_enrolled: bool = False) -> dict:
         """Runs ECAPA-TDNN speaker verification combined with SpeechBrain-compatible anti-spoofing."""
-        verified, conf, msg = self.verify(audio_data)
+        verified, conf, msg = self.verify(audio_data, require_enrolled=require_enrolled)
         is_live, spoof_score, spoof_msg = AntiSpoofDetector.check_liveness(audio_data)
         if not is_live:
             verified = False
             msg = f"SPOOF BLOCKED: {spoof_msg}"
         return {
             "verified": verified,
+            "enrolled": self.is_enrolled,
             "confidence": conf,
             "is_live": is_live,
             "spoof_score": spoof_score,

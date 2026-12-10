@@ -10,7 +10,7 @@ logger = logging.getLogger("NAVI_RAG")
 
 class HybridRAGEngine:
     """
-    Hybrid RAG Engine (LlamaIndex + PostgreSQL pgvector + Local Document & Knowledge Graph Engine).
+    Hybrid RAG Engine (Local Document & Knowledge Graph Engine).
     Features:
     - Query Rewriting & Expansion (entity extraction + 1-hop Knowledge Graph expansion)
     - BM25 / TF-IDF Saturation Reranking for high retrieval accuracy
@@ -21,19 +21,10 @@ class HybridRAGEngine:
     def __init__(self, documents_dir: str = "data/documents"):
         self.documents_dir = Path(documents_dir)
         self.documents_dir.mkdir(parents=True, exist_ok=True)
-        self.query_engine = None
-        self.is_cloud_rag = False
         self._doc_mtimes = {}
         self.knowledge_graph = KnowledgeGraphEngine(
             graph_path=self.documents_dir.parent / "knowledge_graph.json"
         )
-        self.initialize_index()
-
-    def initialize_index(self):
-        """Initializes local BM25/TF-IDF and Knowledge Graph document retrieval."""
-        self.query_engine = None
-        self.is_cloud_rag = False
-        return False
 
     def expand_query(self, query: str) -> list[str]:
         """Expands query terms, stripping conversational filler and adding key tokens."""
@@ -60,35 +51,11 @@ class HybridRAGEngine:
     def query(self, query_str: str) -> dict:
         """
         Executes query with term expansion and returns response alongside source citations.
-        Falls back to local document corpus search if cloud RAG is disconnected.
         """
         clean_q = (query_str or "").strip()
         if not clean_q:
             return {"answer": "Query cannot be empty.", "citations": []}
 
-        # 1. Primary: LlamaIndex Cloud RAG Engine
-        if self.query_engine and self.is_cloud_rag:
-            try:
-                response = self.query_engine.query(clean_q)
-                citations = []
-                for node in getattr(response, "source_nodes", []):
-                    metadata = getattr(node, "metadata", {}) or {}
-                    text_excerpt = getattr(node, "text", "")[:150]
-                    citations.append({
-                        "file_name": metadata.get("file_name", "Document"),
-                        "page_label": metadata.get("page_label", "1"),
-                        "score": round(getattr(node, "score", 0.0) or 0.0, 3),
-                        "excerpt": (text_excerpt + "...") if text_excerpt else ""
-                    })
-
-                return {
-                    "answer": str(response),
-                    "citations": citations
-                }
-            except Exception as e:
-                logger.warning(f"Cloud RAG query failed ({e}). Falling back to local document indexer...")
-
-        # 2. Local Document Semantic & Saturation Reranking Fallback
         return self._local_document_search(clean_q)
 
     def _local_document_search(self, query: str) -> dict:

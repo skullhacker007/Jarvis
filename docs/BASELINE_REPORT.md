@@ -1,4 +1,6 @@
-# JARVIS Refactor — Phase 0 Baseline Report
+# JARVIS Refactor — Phase 0 Baseline Report (Snapshot as of 2026-12-04)
+
+> **Historical Snapshot:** Captured on `2026-12-04`. For current cleanup decisions, see [`docs/PHASE6_CLEANUP_AUDIT.md`](PHASE6_CLEANUP_AUDIT.md).
 
 **Date:** 2026-12-04  
 **Git Backup Branch:** `backup/pre-refactor` @ `0b2dd56` (`master`)  
@@ -36,7 +38,7 @@
 | **Browser Automation (`tools/playwright_browser.py`, port 5006)** | `partial` | Imports `core.local_auth`, but parses `PORT = int(sys.argv[1])` at import time (crashes if imported under another runner's `argv`). |
 | **Voice Pipeline Controller (`src/modules/` JS)** | `working` | `tests/test_voice_pipeline_controller.mjs` (10 scenarios) & `test_jarvis_brain.mjs` pass. |
 | **Voice Pipeline E2E (`tests/test_voice_pipeline_e2e.py`)** | `broken` | Fails on `http://127.0.0.1:5091/v1/audio/ack` with `HTTP Error 401: Unauthorized` (test lacks auth token). |
-| **Local TTS (Piper & Kokoro)** | `working` | Both `models/piper/en_GB-alan-medium.onnx` and `models/kokoro/kokoro-v1.0.int8.onnx` load & synthesize locally. |
+| **Local TTS (Piper & Kokoro)** | `working` | Both `models/piper/en_GB-alan-medium.onnx` and Kokoro (`models/kokoro/kokoro-v0_19.onnx` in active runtime; `kokoro-v1.0.int8.onnx` tested in snapshot) load & synthesize locally. |
 | **Local STT (Faster-Whisper)** | `untested` | Package installed (`1.2.1`), but `base.en` model is not cached locally (`local_files_only=True` failed). |
 | **Local LLM (Ollama)** | `working` | `ollama 0.40.21` running with `llama3.2:3b` and `qwen3.6:35b-a3b`. |
 | **Rust / Tauri Backend (`src-tauri/`)** | `partial` | `cargo test --no-run` compiles cleanly (0.70s), but `cargo test` fails at runtime (`0xc0000139 STATUS_ENTRYPOINT_NOT_FOUND`). `Jarvis.exe` exists. |

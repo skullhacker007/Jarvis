@@ -128,7 +128,6 @@ static QR_PAIR_ERROR: Mutex<Option<String>> = Mutex::new(None);
 static ACTIVE_PLAYWRIGHT_PID: AtomicU32 = AtomicU32::new(0);
 static ACTIVE_AI_ROUTER_PID: AtomicU32 = AtomicU32::new(0);
 static ACTIVE_TTS_SERVICE_PID: AtomicU32 = AtomicU32::new(0);
-static SPECULATIVE_DRAFT: Mutex<Option<(String, String, String, String)>> = Mutex::new(None);
 
 const MODEL_NAME: &str = "Dynamic selection";
 
@@ -8724,37 +8723,6 @@ async fn ask_jarvis(
         return Ok(fast_res);
     }
 
-    // 0. Check Speculative Preemptive Generation Match (Agent 2)
-    if let Ok(mut draft_guard) = SPECULATIVE_DRAFT.lock() {
-        if let Some((prefix, draft_reply, action, target)) = draft_guard.take() {
-            if prompt_clean.to_lowercase().starts_with(&prefix.to_lowercase()) {
-                println!("[Speculative] Jumpstarting response from draft for prefix '{}'", prefix);
-                let (action_label, reply_text, output_msg) = dispatch_parsed_action(&action, &target, draft_reply);
-                let mut words: Vec<String> = prompt_clean.split_whitespace().map(|s| s.to_string()).collect();
-                words.push("→".to_string());
-                for w in reply_text.split_whitespace() {
-                    words.push(w.to_string());
-                    let _ = app.emit("jarvis://stream_token", format!("{} ", w));
-                }
-                let _ = app.emit("jarvis://stream_end", ());
-
-                return Ok(JarvisResponse {
-                    reply: reply_text,
-                    action: action_label,
-                    command: if !target.is_empty() { Some(target) } else { None },
-                    output: output_msg,
-                    latency_ms: start_time.elapsed().as_millis(),
-                    prompt_tokens: 30,
-                    eval_tokens: 25,
-                    total_tokens: 55,
-                    tokens_per_sec: 350.0,
-                    model_name: "Speculative Preemptive Stream".to_string(),
-                    token_words: words,
-                });
-            }
-        }
-    }
-
     let lower_prompt = prompt_clean.to_lowercase();
 
     // 1. Vision Agent: Screen inspection directives
@@ -9599,29 +9567,6 @@ async fn run_self_healing_code(app: tauri::AppHandle, code: String, command: Opt
     self_heal_code_execution(&code, &cmd_str).await
 }
 
-#[tauri::command]
-async fn speculative_draft_generate(partial_prompt: String) -> Result<bool, String> {
-    let clean = partial_prompt.trim().to_string();
-    if clean.len() < 4 {
-        return Ok(false);
-    }
-    if let Some(fast) = check_fast_path(&clean) {
-        if let Ok(mut g) = SPECULATIVE_DRAFT.lock() {
-            *g = Some((clean, fast.reply, fast.action.unwrap_or_else(|| "none".to_string()), fast.command.unwrap_or_default()));
-            return Ok(true);
-        }
-    }
-    Ok(false)
-}
-
-#[tauri::command]
-fn speculative_draft_discard() -> Result<bool, String> {
-    if let Ok(mut g) = SPECULATIVE_DRAFT.lock() {
-        *g = None;
-    }
-    Ok(true)
-}
-
 #[derive(Deserialize, Serialize, Clone, Debug)]
 pub struct TaskStepPayload {
     pub step_id: usize,
@@ -9992,8 +9937,6 @@ pub fn run() {
             clear_memory_items,
             get_auto_startup_status,
             set_auto_startup,
-            speculative_draft_generate,
-            speculative_draft_discard,
             execute_task_pipeline,
             scan_skills_registry,
             swarm_get_state,

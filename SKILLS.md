@@ -4,24 +4,9 @@ This document details the complete functional skills, system actions, control-bu
 
 ---
 
-## ⚡ 1. Finalized Component Matrix
+## ⚡ 1. Component Stack
 
-| Component | Primary (Local / Active) | Fallback (Failover) | Technical Role |
-| :--- | :--- | :--- | :--- |
-| **Real-Time Voice Pipeline** | **Voice Mode Router + Pipecat + Kokoro** (`voice/mode_router.py`, `voice/pipecat_voice_agent.py`, `src/modules/voicePipeline.js`) | Local Audio Loop | Manages full-duplex audio streams, Silero VAD, `openWakeWord` (`hey_jarvis`), barge-in, and deterministic turn handling. |
-| **Audio Enhancement** | **WebRTC AEC3 (`pyaec`)** (`voice/audio_enhancer.py`) | Direct PCM Pass-Through | Acoustic echo cancellation on 16 kHz mono PCM. |
-| **Speaker Verification** | **ECAPA-TDNN** (`voice/ecapa_verifier.py`) | Open Access (Unenrolled) | 192-d SpeechBrain speaker embeddings with anti-spoofing liveness checks. |
-| **Speech-to-Text (STT)** | **Faster-Whisper / Moonshine** (Local) | **Web Speech API** (Browser) | Local offline & browser transcription. |
-| **Text-to-Speech (TTS)** | **Kokoro-82M ONNX (`kokoro-v0_19.onnx`)** | **Piper ONNX (`en_GB-alan-medium.onnx`) + Windows SAPI5** | Studio-quality local neural synthesis (`kokoro_onnx` -> `piper` -> `pyttsx3`). |
-| **Core LLM** | Configured Cloud Catalogs (Groq, Google, FreeModel) | Other available configured providers | Models are discovered and evaluated at runtime without pinned model IDs. |
-| **Database & Vectors** | Local SQLite / FTS5 + 128-d Hash Embeddings | Local JSONL buffer | Local memory and document retrieval. |
-| **Long-Term Memory** | Central Memory Manager *(SQLite)* | Local JSONL Write-Ahead Log | Stores facts, preferences, conversations, and confirmed actions locally across 5 stores. |
-| **RAG & Citations** | **Hybrid RAG Engine** (`memory/rag_engine.py`, `memory/knowledge_graph.py`) | Local Document Cache + BM25/TF-IDF | BM25/TF-IDF reranking and 1-hop Knowledge Graph expansion with strict citations. |
-| **Vision & Gestures** | **MediaPipe Tasks Vision** (`src/vendor/mediapipe/`) + **WGC / UIA / Native OCR** | CPU Delegate / GDI Fallback | On-device `holistic_landmarker.task`, `efficientdet_lite0.tflite`, `efficientnet_lite0.tflite`, One-Euro Filter PC control, and Win32 screen intelligence. |
-| **Live Web Research** | **Tavily Search API** (`tools/web_search.py`) | DuckDuckGo | Real-time news and factual validation with cited URLs and TTL caching. |
-| **Browser Automation** | **Playwright Controller** (`tools/playwright_browser.py`) | Default System Browser | Persistent Chromium automation via local HTTP control on port `5006`. |
-| **Telemetry & Metrics** | **Custom Pipeline Profiler** (`core/telemetry.py`) | Built-in | Tracks live Time-To-First-Audio (TTFA) and probes local service health. |
-| **Security & Safety** | **Windows DPAPI Vault + Safety & Control Bus** (`crypt32.dll`, `safety.rs`, `control_bus.rs`, `local_auth.py`) | `.env.local` / `.env` | Hardware-bound credential encryption, `:5008` token auth, emergency abort, and destructive command guards. |
+For the full component matrix and active/fallback stack details, see [`LOGIC.md`](LOGIC.md).
 
 ---
 

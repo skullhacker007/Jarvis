@@ -1,6 +1,6 @@
 # CLAUDE.md
 
-This file provides guidance for AI coding assistants working in the **JARVIS** repository (`C:\Users\Chowdary\Desktop\Project\Jarvis`).
+Guidance for AI coding assistants working in the **JARVIS** repository. For full architecture and pipeline details, see [`LOGIC.md`](LOGIC.md).
 
 ---
 
@@ -30,7 +30,7 @@ This file provides guidance for AI coding assistants working in the **JARVIS** r
 # Python test suite (uses .venv)
 .\.venv\Scripts\python.exe -m unittest discover -s tests -v
 
-# Rust backend library tests
+# Rust backend library tests (compiles cleanly; runtime currently fails on Windows with 0xc0000139 if DLLs are missing from PATH)
 cargo test --manifest-path src-tauri\Cargo.toml --lib
 
 # Frontend JS unit/controller tests
@@ -75,10 +75,9 @@ graphify update .
 4. **Dynamic Runtime State**:
    - Never hardcode timezone, geolocation, weather, phone IPs, or contact lists. These are resolved dynamically via `core/context.py`, IP geolocation (`ipapi.co` / `ipwho.is` / `get.geojs.io`) + Open-Meteo, USB/mDNS ADB discovery, and `data/telephone_directory.json`.
 5. **Local-First Memory & Databases**:
-   - Central SQLite memory lives in `data/jarvis_memory.db` (5 stores + FTS5 + 128-d hash embeddings).
+   - Central SQLite memory lives in `data/jarvis_memory.db` (5 stores + FTS5 + 128-d lightweight hashed vectors).
    - Swarm state (11 departments, 33 agents, tasks, approvals, activity log) lives in `data/swarm_state.db`.
    - Legal workflow SQLite DBs live under `JarvisDB/AgentMode/agents/legal/`.
-   - Optional PostgreSQL sync is disabled unless explicitly configured (`PG_HOST`, `PG_DATABASE`, etc.).
 6. **Windows Build & Verification Gate**:
    - Always update root `Jarvis.exe` via `npm run build:exe` after Rust or frontend changes (stop any running `Jarvis.exe` process before replacing).
 
@@ -86,7 +85,7 @@ graphify update .
 
 ## Documentation Map
 
-- [`AGENTS.md`](AGENTS.md) — Cognitive brain hierarchy, 10-agent orchestration roster, Legal (`LEG-01`–`LEG-03`) and BizDev (`BIZ-01`–`BIZ-03`) department agents, and build/verification rules.
+- [`AGENTS.md`](AGENTS.md) — Cognitive brain hierarchy, 9-agent orchestration roster, Legal (`LEG-01`–`LEG-03`) and BizDev (`BIZ-01`–`BIZ-03`) department agents, and build/verification rules.
 - [`LOGIC.md`](LOGIC.md) — End-to-end technical architecture map across Rust/Tauri, Frontend JS, Voice, Core AI, Memory/KG, Tools, and Domain Agents.
 - [`JARVISFLOW.md`](JARVISFLOW.md) — End-to-end runtime data & control flow.
 - [`README.md`](README.md) — Master project overview, component matrix, HUD pages/panels, technology stack, directory tree, and quickstart guide.
